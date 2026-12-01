@@ -683,7 +683,8 @@ describe('VNext native provider', () => {
     expect(result).toMatchObject({ status: 'interpreted', answer: null, metrics: { calls: 2, repairs: 1 },
       delta: { add: [task('other', '英語')], remove: [{ targetFactId: params.state.graph.workloads[0].id }] } });
     const calls = vi.mocked(params.client.createChatCompletion).mock.calls;
-    const repair = JSON.parse(calls[1][0].messages.at(-1)!.content);
+    const messages = calls[1][0].messages;
+    const repair = JSON.parse(messages[messages.length - 1].content);
     expect(repair.errors).toContainEqual(expect.objectContaining({ path: 'answer', localId: null }));
     expect(params.state).toEqual(before);
   });
@@ -700,7 +701,8 @@ describe('VNext native provider', () => {
     expect(result).toMatchObject({ status: 'interpreted', metrics: { calls: 2, repairs: 1 },
       delta: { add: [task('other', '英語'), expect.objectContaining({ localId: 'other-work', rangeEnd: '7' })] } });
     const calls = vi.mocked(params.client.createChatCompletion).mock.calls;
-    const repair = JSON.parse(calls[1][0].messages.at(-1)!.content);
+    const messages = calls[1][0].messages;
+    const repair = JSON.parse(messages[messages.length - 1].content);
     expect(repair.instruction).toContain('Formal repair only');
     expect(repair.errors).toContainEqual(expect.objectContaining({ path: 'add[1].rangeEnd', localId: 'other-work' }));
   });
