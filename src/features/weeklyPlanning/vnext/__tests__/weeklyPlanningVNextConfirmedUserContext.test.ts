@@ -66,6 +66,32 @@ describe('confirmed user context selection', () => {
     for (const item of context!.records) expect([long, '短い']).toContain(item.value);
   });
 
+  it.each([4095, 4096, 4097])('matches the full JSON envelope at %i UTF-8 bytes', targetBytes => {
+    const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+    const records = Array.from({ length: 4 }, (_, index) =>
+      record(`edge${index}`, { label: '目標"\\\n', value: 'あ😀'.repeat(70) }));
+    const projected = records.map(item => select([item])!.records[0]);
+    let remaining = targetBytes - byteLength({ records: projected });
+    expect(remaining).toBeGreaterThanOrEqual(0);
+    for (const item of projected) {
+      const padding = Math.min(remaining, 600 - item.value!.length);
+      item.value += 'x'.repeat(padding);
+      remaining -= padding;
+    }
+    expect(remaining).toBe(0);
+    expect(byteLength({ records: projected })).toBe(targetBytes);
+    const expected = { records: [] as VNextConfirmedUserContext['records'] };
+    for (const item of projected) {
+      if (byteLength({ records: [...expected.records, item] }) <= VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES) {
+        expected.records.push(item);
+      }
+    }
+    const actual = select(records.map((item, index) => ({ ...item, value: projected[index].value })));
+    expect(actual).toEqual(expected);
+    expect(parseVNextConfirmedUserContext(actual, 'alice')).toEqual(expected);
+    expect(actual!.records).toHaveLength(targetBytes <= VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES ? 4 : 3);
+  });
+
   it('bounds the record count', () => {
     const many = Array.from({ length: 40 }, (_, index) => record(`g${index}`, { label: `g${index}`, value: null }));
     expect(select(many)!.records.length).toBeLessThanOrEqual(VNEXT_CONFIRMED_USER_CONTEXT_MAX_RECORDS);
