@@ -1,7 +1,7 @@
 # User Context
 
 Status: canonical domain index
-Updated: 2026-09-27
+Updated: 2026-12-02
 Owner Issue: #294
 
 このdomainは、アプリ全体で使うdurable user context、semantic/episodic memory、検索、lifecycle/forget、検索した記憶を会話へ出してよいかの判断を所有する。StudyPlannerを開発するエージェントのskills/orchestrationは#212の別scopeであり、ここへ統合しない。
@@ -28,7 +28,11 @@ Jevをmemory retrievalへ使う場合の機能ownerは#294のまま維持する�
 
 ## Current state
 
-#232 / PR #235のfoundationが `src/features/userPlanningContext/` にある。自然言語の追加/編集、origin/authority、source-of-truth routing、revoked tombstone、Firestore transaction/revisionを利用する。件数制限付きprompt selectionと、現在のFact Graphから過去の根拠を回収するweekly-planningのepisodic projectionも既存実装であり、ゼロから再実装しない。
+#232 / PR #235のfoundationが `src/features/userPlanningContext/` にある。自然言語の追加/編集、origin/authority、source-of-truth routing、revoked tombstone、Firestore transaction/revision、sourceを書き換えない読取りと件数制限付きprompt selectionを利用する。これらをゼロから再実装しない。
+
+本番の会話coreは [VNext](../weekly-planning/architecture/vnext-conversation-core.md) である。gatewayが同一ownerの有効な確認済み記憶を選び、globalまたは既存task名・UI選択対象とのscope一致を使って、件数とbytesを制限した読取り専用の背景をturnへ固定する。この背景は通常の意味解釈に加え、学習相談の助言入力にも投影される。過去の記憶を今回のfactや承認の根拠にはしない。入力上限とtraceの扱いはVNext contractと実装を参照する。
+
+V5には会話からのuser-context候補のstagingと、現在のFact Graphから過去の根拠を回収するepisodic projectionがあるが、その存在をVNextの自動記憶抽出や会話横断episode検索の実装済み証拠にしない。VNextの復元用checkpoint、画面に表示する会話履歴、AIへ渡す直近会話、確認済み長期記憶は別の経路である。会話を保存・同期できることだけでは、別の会話から過去の経緯を検索して利用できることを意味しない。
 
 PR #302でcanonical文書の導入は完了した。旧documentation branchは削除済みであり、現在の作業queueではない。Phase 0の実コードcharacterization・実測は、設計文書のmergeだけでは完了していない。
 
