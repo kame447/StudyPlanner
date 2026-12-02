@@ -25,7 +25,7 @@ const select = (records: UserPlanningContextRecordV1[], relevantScopeKeys: strin
 const ids = (context: VNextConfirmedUserContext | null) => context?.records.map(item => item.id) ?? [];
 
 describe('confirmed user context selection', () => {
-  it('keeps only confirmed, owned, active records and reuses the V5 selector for the rest', () => {
+  it('keeps only confirmed, owned, active records and uses exact-scope candidate selection', () => {
     const context = select([
       record('goal'), record('inferred', { origin: 'ai_inferred' }), record('stated', { origin: 'user_stated' }),
       record('foreign', { ownerId: 'bob' }), record('revoked', { status: 'revoked' }), record('historical', { status: 'historical' }),

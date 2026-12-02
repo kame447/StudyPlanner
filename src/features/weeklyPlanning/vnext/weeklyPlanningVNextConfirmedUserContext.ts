@@ -1,7 +1,5 @@
 import {
-  normalizeUserPlanningContextScopeKeyV2,
-  projectUserPlanningContextScopeV2,
-  selectUserPlanningContextPromptRecordsV2,
+  selectUserPlanningContextCandidatesV2,
   USER_PLANNING_CONTEXT_SCOPE_TYPES_V2,
   type UserPlanningContextScopeV2,
 } from '../../userPlanningContext/userPlanningContextPromptSelectionV2Core';
@@ -36,30 +34,25 @@ export interface VNextConfirmedUserContext { records: VNextConfirmedUserContextR
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 
 /**
- * Reuses V5's selector (global at most 10, scoped at most 10) over records that are already confirmed, owned and active.
- * Only global records and records whose typed scope key matches a typed relevant key enter the pool, and the selector's
- * unrelated "recent" top-up is discarded. A record that does not fit the byte/count bound is left out whole.
+ * Shares the bounded candidate selector (global at most 10, scoped at most 10).
+ * VNext uses only confirmed, owned, active records and exact typed scope matches, without V5's recent fallback.
+ * A record that does not fit the byte/count bound is left out whole.
  */
 export function selectVNextConfirmedUserContext(params: {
   ownerId: string;
   records: readonly UserPlanningContextRecordV1[];
   relevantScopeKeys: readonly string[];
 }): VNextConfirmedUserContext | null {
-  const relevant = new Set(params.relevantScopeKeys.map(normalizeUserPlanningContextScopeKeyV2).filter(Boolean));
-  const pool = params.records.filter(record => {
-    if (record.ownerId !== params.ownerId || record.origin !== 'user_confirmed' || record.status !== 'active') return false;
-    const scope = projectUserPlanningContextScopeV2(record);
-    return scope.type === 'global' || (scope.key !== null && relevant.has(normalizeUserPlanningContextScopeKeyV2(scope.key)));
+  const ownedConfirmed = params.records.filter(record =>
+    record.ownerId === params.ownerId && record.origin === 'user_confirmed');
+  const candidates = selectUserPlanningContextCandidatesV2({
+    records: ownedConfirmed, relevantScopeKeys: params.relevantScopeKeys, scopePolicy: 'exact_only',
   });
-  const byId = new Map(pool.map(record => [record.id, record]));
   const selected: VNextConfirmedUserContextRecord[] = [];
-  for (const prompt of selectUserPlanningContextPromptRecordsV2({ records: pool, relevantScopeKeys: params.relevantScopeKeys })) {
-    const record = byId.get(prompt.id);
-    // The selector tops its "relevant" tier up with unrelated recent records; this channel takes none of them.
-    const typedMatch = prompt.scope.key !== null && relevant.has(normalizeUserPlanningContextScopeKeyV2(prompt.scope.key));
-    if (!record || (prompt.relevanceTier !== 'core' && !typedMatch) || selected.length >= VNEXT_CONFIRMED_USER_CONTEXT_MAX_RECORDS) continue;
+  for (const { record, scope } of candidates) {
+    if (selected.length >= VNEXT_CONFIRMED_USER_CONTEXT_MAX_RECORDS) break;
     const projected: VNextConfirmedUserContextRecord = { id: record.id, ownerId: record.ownerId, kind: record.kind,
-      label: record.label, value: record.value, dateExpression: record.dateExpression, scope: prompt.scope,
+      label: record.label, value: record.value, dateExpression: record.dateExpression, scope,
       origin: 'user_confirmed', observedDate: record.observedDate, recordedAt: record.recordedAt,
       sourceConversationId: record.sourceConversationId, sourceTurnId: record.sourceTurnId };
     if (bytes({ records: [...selected, projected] }) <= VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES) selected.push(projected);

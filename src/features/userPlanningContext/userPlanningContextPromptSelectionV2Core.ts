@@ -50,10 +50,13 @@ export function projectUserPlanningContextScopeV2(
   }
 }
 
-function toPromptRecord(
-  record: UserPlanningContextRecordV1,
-  relevanceTier: 'core' | 'relevant',
-): UserPlanningContextPromptRecordV2 {
+type ContextCandidateV2 = {
+  record: UserPlanningContextRecordV1;
+  scope: UserPlanningContextScopeV2;
+  relevanceTier: UserPlanningContextPromptRecordV2['relevanceTier'];
+};
+
+function toPromptRecord({ record, scope, relevanceTier }: ContextCandidateV2): UserPlanningContextPromptRecordV2 {
   return {
     id: record.id,
     kind: record.kind,
@@ -62,16 +65,20 @@ function toPromptRecord(
     dateExpression: record.dateExpression,
     status: record.status,
     origin: record.origin,
-    scope: projectUserPlanningContextScopeV2(record),
+    scope,
     relevanceTier,
   };
 }
 
-export function selectUserPlanningContextPromptRecordsV2(params: {
+/** Select bounded source records without conflating candidate discovery and prompt projection. */
+export function selectUserPlanningContextCandidatesV2(params: {
   records: readonly UserPlanningContextRecordV1[];
   relevantScopeKeys?: readonly string[];
-}): UserPlanningContextPromptRecordV2[] {
-  const active = params.records.filter((record) => record.status === 'active');
+  scopePolicy: 'exact_only' | 'allow_recent';
+}): ContextCandidateV2[] {
+  const active = params.records
+    .filter(record => record.status === 'active')
+    .map(record => ({ record, scope: projectUserPlanningContextScopeV2(record) }));
   const relevantKeys = new Set(
     (params.relevantScopeKeys ?? [])
       .map(normalizeUserPlanningContextScopeKeyV2)
@@ -79,25 +86,27 @@ export function selectUserPlanningContextPromptRecordsV2(params: {
   );
 
   const core = active
-    .filter((record) => projectUserPlanningContextScopeV2(record).type === 'global')
+    .filter(candidate => candidate.scope.type === 'global')
     .slice(0, MAX_CORE_CONTEXT_RECORDS);
-  const coreIds = new Set(core.map((record) => record.id));
-
-  const scoped = active.filter((record) => !coreIds.has(record.id));
-  const exactRelevant = scoped.filter((record) => {
-    const scope = projectUserPlanningContextScopeV2(record);
-    return scope.key !== null && relevantKeys.has(normalizeUserPlanningContextScopeKeyV2(scope.key));
-  });
-  const exactIds = new Set(exactRelevant.map((record) => record.id));
-  const recentFallback = scoped
-    .filter((record) => !exactIds.has(record.id))
-    .slice(0, MAX_RECENT_FALLBACK_RECORDS);
-
-  const relevant = [...exactRelevant, ...recentFallback]
-    .slice(0, MAX_RELEVANT_CONTEXT_RECORDS);
+  const coreIds = new Set(core.map(candidate => candidate.record.id));
+  const scoped = active.filter(candidate => !coreIds.has(candidate.record.id));
+  const exact = scoped.filter(({ scope }) =>
+    scope.key !== null && relevantKeys.has(normalizeUserPlanningContextScopeKeyV2(scope.key)));
+  const exactIds = new Set(exact.map(candidate => candidate.record.id));
+  const recent = params.scopePolicy === 'allow_recent'
+    ? scoped.filter(candidate => !exactIds.has(candidate.record.id)).slice(0, MAX_RECENT_FALLBACK_RECORDS)
+    : [];
 
   return [
-    ...core.map((record) => toPromptRecord(record, 'core')),
-    ...relevant.map((record) => toPromptRecord(record, 'relevant')),
+    ...core.map(candidate => ({ ...candidate, relevanceTier: 'core' as const })),
+    ...[...exact, ...recent].slice(0, MAX_RELEVANT_CONTEXT_RECORDS)
+      .map(candidate => ({ ...candidate, relevanceTier: 'relevant' as const })),
   ];
+}
+
+export function selectUserPlanningContextPromptRecordsV2(params: {
+  records: readonly UserPlanningContextRecordV1[];
+  relevantScopeKeys?: readonly string[];
+}): UserPlanningContextPromptRecordV2[] {
+  return selectUserPlanningContextCandidatesV2({ ...params, scopePolicy: 'allow_recent' }).map(toPromptRecord);
 }
