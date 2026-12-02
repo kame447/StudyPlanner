@@ -18,6 +18,9 @@ interface FieldRule {
   schema: Record<string, unknown>;
   accepts: (value: unknown) => boolean;
 }
+type PatchFieldRules = {
+  [Kind in VNextPatch['kind']]: Record<keyof Extract<VNextPatch, { kind: Kind }>['changes'], FieldRule>;
+};
 // Pure construction reads shared vocabularies and creates only local data; do not add I/O or
 // mutate shared inputs here. Export comparison and disabled-build module proof guard this boundary.
 const {
@@ -100,7 +103,7 @@ const {
     relation: { relationKind: described(enumeration(VNEXT_TASK_RELATION_KINDS), VNEXT_TASK_RELATION_REQUIREMENT) },
     constraint_source_request: { sourceKind: described(enumeration(SEMANTIC_CONSTRAINT_SOURCE_KINDS_V5), VNEXT_CONSTRAINT_SOURCE_REQUIREMENT),
       selector: enumeration(['active']), requestedAction: described(enumeration(['use', 'stop_using']), VNEXT_CONSTRAINT_SOURCE_REQUIREMENT) },
-  } satisfies Record<VNextPatch['kind'], Record<string, FieldRule>>;
+  } satisfies PatchFieldRules;
 
   function objectSchema(properties: Record<string, unknown>): Record<string, unknown> {
     return { type: 'object', additionalProperties: false, required: Object.keys(properties), properties };
@@ -133,6 +136,11 @@ export {
   VNEXT_TASK_DATE_RULE_REQUIREMENT, VNEXT_AVAILABILITY_REQUIREMENT, VNEXT_TASK_RELATION_REQUIREMENT,
   VNEXT_CONSTRAINT_SOURCE_REQUIREMENT, VNEXT_CORRECTION_RESPONSE_FORMAT, VNEXT_PLANNING_YEAR_BASIS_SCHEMA,
 };
+
+/** The transaction enforces the same closed field set as the wire contract. */
+export function isVNextPatchField(kind: VNextPatch['kind'], field: string): boolean {
+  return Object.prototype.hasOwnProperty.call(changesByKind[kind], field);
+}
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object'
   && value !== null && !Array.isArray(value);
