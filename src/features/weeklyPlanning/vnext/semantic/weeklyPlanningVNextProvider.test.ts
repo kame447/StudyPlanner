@@ -651,6 +651,62 @@ describe('VNext native provider', () => {
     expect(params.state).toEqual(original);
   });
 
+  function estimateQuestionInput(): WeeklyPlanningVNextInterpretationInput {
+    const params = input([]);
+    const seed = applyWeeklyPlanningVNextTurn(params.state, { ...emptyDelta(), add:
+      VNEXT_PROVIDER_SCENARIOS.find(scenario => scenario.id === 'estimate-answer')!.seed }, {
+      expectedRevision: 0, turnKey: 'answer-seed', conversationId: 'synthetic', turnId: 'seed', sourceText: 'synthetic',
+      acceptedDate: params.clock.currentDate, weekStartsOn: params.clock.weekStartsOn,
+      planningHorizon: { startDate: params.clock.planningStartDate, endDate: params.clock.planningEndDate },
+      defaultPlanningHorizon: params.clock.defaultPlanningHorizon,
+    });
+    if (seed.status !== 'applied') throw new Error(JSON.stringify(seed));
+    params.state = seed.state;
+    params.projection = projectWeeklyPlanningVNext(seed.state);
+    params.presentedQuestion = params.projection.questions[0];
+    params.presentedText = '数学プリントは何分かかりますか？';
+    expect(params.presentedQuestion).toMatchObject({ code: 'missing_effort_estimate' });
+    return params;
+  }
+
+  it('validates a bound answer together with the same-turn removal before accepting the reading', async () => {
+    const params = estimateQuestionInput();
+    const before = structuredClone(params.state);
+    params.userText = '20分くらいですが、数学プリントはやめて英語を追加してください。';
+    params.client = { createChatCompletion: vi.fn(async request => {
+      const context = JSON.parse(request.messages[1].content);
+      const answer = request.messages.length === 2 ? { kind: 'estimate_minutes', optionId: null, minutes: 20, per: 'whole_work' } : null;
+      const reading = output([task('other', '英語')], answer);
+      return JSON.stringify({ ...reading, delta: { ...reading.delta, remove: [{ targetFactId: context.activeFacts.workloads[0].id }] } });
+    }) };
+    const result = await createWeeklyPlanningVNextProviderInterpreter()(params);
+    expect(result).toMatchObject({ status: 'interpreted', answer: null, metrics: { calls: 2, repairs: 1 },
+      delta: { add: [task('other', '英語')], remove: [{ targetFactId: params.state.graph.workloads[0].id }] } });
+    const calls = vi.mocked(params.client.createChatCompletion).mock.calls;
+    const messages = calls[1][0].messages;
+    const repair = JSON.parse(messages[messages.length - 1].content);
+    expect(repair.errors).toContainEqual(expect.objectContaining({ path: 'answer', localId: null }));
+    expect(params.state).toEqual(before);
+  });
+
+  it('addresses the original independent clause when a bound answer prepends an operation', async () => {
+    const params = estimateQuestionInput();
+    params.userText = '数学は全部で20分です。英語の問題集は1ページから7ページまで。';
+    params.client = { createChatCompletion: vi.fn(async request => JSON.stringify(output([
+      task('other', request.messages.length === 2 ? '英語' : '物理'),
+      { ...workload('other-work'), taskRef: { localId: 'other' }, unitCode: 'page', unitLabel: 'ページ',
+        rangeStart: '1', rangeEnd: request.messages.length === 2 ? null : '7', quantityRole: 'target' },
+    ], { kind: 'estimate_minutes', optionId: null, minutes: 20, per: 'whole_work' }))) };
+    const result = await createWeeklyPlanningVNextProviderInterpreter()(params);
+    expect(result).toMatchObject({ status: 'interpreted', metrics: { calls: 2, repairs: 1 },
+      delta: { add: [task('other', '英語'), expect.objectContaining({ localId: 'other-work', rangeEnd: '7' })] } });
+    const calls = vi.mocked(params.client.createChatCompletion).mock.calls;
+    const messages = calls[1][0].messages;
+    const repair = JSON.parse(messages[messages.length - 1].content);
+    expect(repair.instruction).toContain('Formal repair only');
+    expect(repair.errors).toContainEqual(expect.objectContaining({ path: 'add[1].rangeEnd', localId: 'other-work' }));
+  });
+
   it.each(['add', 'patch'] as const)('rereads an estimate answer duplicated by %s once, preserving independent facts', async collection => {
     const params = changedUnitInput();
     params.userText += 'Englishも追加してください。';
