@@ -1,7 +1,7 @@
 # Weekly Planning real-API evaluation policy
 
 Status: supporting quality policy
-Updated: 2026-10-12
+Updated: 2026-12-03
 
 Parent test policy: [test-philosophy.md](test-philosophy.md)
 
@@ -49,13 +49,23 @@ Run only scenarios affected by the checkpoint plus a small invariant smoke set. 
 
 The repository supports repeated real-Luna execution from an AI-assisted GitHub workflow without requiring a person to open the Actions UI.
 
-The canonical trigger is `.github/weekly-planning-real-api-command.json`. Updating that file on an `agent/**` branch starts `Weekly Planning Real API Checkpoint`. Change `profile` to either `checkpoint` or `merge-gate`, and change `request_id` for each requested run so the trigger commit is explicit and auditable. `reason` records why the run was requested.
+The canonical command-file trigger is `.github/weekly-planning-real-api-command.json` on a pull request targeting `main`. The workflow checks that the command file changed in the triggering commit; a branch name alone does not trigger an audit. Change `profile` and `request_id` for each requested run so the trigger commit is explicit and auditable. `reason` records why the run was requested. `workflow_dispatch` can also run a reviewed branch with an explicit profile; it does not require a command-file edit.
 
 This command-file trigger is the preferred route when ChatGPT is actively auditing a PR. `workflow_dispatch` remains available for manual use. A normal source push still does not run the full real-API matrix unless the command file itself is updated.
 
 The adversarial security suites established under Issue #152 use a separate, dispatch-only workflow: `.github/workflows/weekly-planning-issue152-adversarial.yml`. It has no push or pull_request trigger. The dispatcher passes suite keys, a `request_id` and a full 40-hex `ref`. Branch names and short SHAs are rejected. Anyone who can dispatch it can run the code at `ref` with the OpenAI credential, so `ref` must be a commit the dispatcher has reviewed. The credential is scoped to the provider smoke and Real suite steps only. A requested suite whose file does not exist at `ref` fails the run before any credentialed step.
 
 After each run, inspect the workflow conclusion and uploaded observation artifact. A green workflow is not sufficient by itself for a merge gate; visible transcripts and resulting machine state still require review.
+
+## Renderer history comparison — Issue #294
+
+The `renderer-history` profile is an isolated comparison of the renderer input representation. It keeps the production default unchanged. Run one workflow repetition: the observation itself performs three paired repetitions of ten fixed synthetic study conversations (60 initial generations, at most 120 renderer requests including existing bounded repair). The first comparison request also checks provider availability; this profile skips the separate smoke request. Do not multiply these internal repetitions using the workflow matrix.
+
+Both arms receive the same prior public utterances, current utterance, accepted state, application decision, system instructions, response schema, model and output budgets. The candidate moves only the prior `recentConversation` entries out of the last user JSON into native `user` / `assistant` messages, preserving their order. It does not invent turns, extend history, retrieve new memories, alter the current utterance or change question selection. This compares serialization, not long-term-memory retention or full-application success.
+
+Artifacts retain the synthetic inputs, actual requests and raw responses, final renderer result and fallback reason, request metrics, and a blinded transcript packet. Judge the first response as well as the final result after repair, so a repair cannot hide a new failure. Compare grounded meaning, correction/negation, the requested question, repeated or unnecessary questions, acknowledgement, naturalness, and unsupported save/approval claims. Record measured tokens/cache/latency and missing cost data separately; bytes are not tokens and a small-sample percentile is not a population guarantee.
+
+Use independent transcript review against the fixed obligations, not a model-judge score alone. Synthetic fixtures are not human-reviewed gold. A new authority/meaning regression rejects the candidate; absent or ambiguous quality improvement leaves it unadopted. An API-access failure is missing evidence, not a pass or evidence of equal quality. A green observation run means that comparison evidence was collected, not that the candidate was adopted. Any later production-default change still needs the applicable final application-path and real-model gates below.
 
 ## Tier 3 — merge gate
 

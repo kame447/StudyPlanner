@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createWeeklyPlanningStableV5DialoguePrompt } from '../dialogue/weeklyPlanningStableV5DialoguePrompt';
+import { createWeeklyPlanningStableV5DialogueRendererCore } from '../dialogue/weeklyPlanningStableV5AiDialogueRendererCore';
+import type { WeeklyPlanningStableV5DialogueRenderInput } from '../dialogue/weeklyPlanningStableV5DialogueContracts';
+import type { OpenAiCompatibleClient } from '../../../services/ai/openAiCompatibleClientTypes';
+import { createRoleHistoryRendererMessages } from '../evals/__tests__/weeklyPlanningRendererRoleHistory';
+import { rendererTraceMessages } from '../testUtils/__tests__/weeklyPlanningRendererTraceMessages';
 import { prepareWeeklyPlanningTraceServerWrite } from '../../../../workers/ai-proxy/src/weeklyPlanningTracePrivacy';
 import {
   WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS,
@@ -253,6 +258,108 @@ describe('renderer prompt trace storage contract', () => {
     }, '2026-10-15T00:00:00.000Z');
     expect(prepared.entries).toHaveLength(1);
     expect(JSON.stringify(prepared.entries[0])).toContain('conversationReferences');
+    expect(measureWeeklyPlanningTraceJsonBytes(prepared.entries[0]))
+      .toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.maxDocumentBytes);
+  });
+
+  it.each([false, true])('persists actual role-history requests and repair through retry and Worker (oversized=%s)', async (oversized) => {
+    const previousQuestion = '数学の30ページは、今回進める量ですか、それとも残っている全体量ですか？';
+    const renderInput: WeeklyPlanningStableV5DialogueRenderInput = {
+      actionId: 'stable-v5:storage-contract:quantity_role_unresolved',
+      currentUserMessage: 'どういうこと？',
+      recentConversation: [
+        { role: 'user', content: '数学を30ページ進めたい' },
+        { role: 'assistant', content: previousQuestion },
+      ],
+      planningInformation: { tasks: [{ id: 'task-math', title: '数学' }] },
+      actionKind: 'question',
+      questionCode: 'quantity_role_unresolved',
+      requiredLabels: ['数学'],
+      fallbackText: previousQuestion,
+      previewCount: 0,
+    };
+    type Request = Parameters<OpenAiCompatibleClient['createChatCompletion']>[0];
+    const sent: Request[] = [];
+    let captured: Record<string, unknown> = {};
+    const client: OpenAiCompatibleClient = {
+      async createChatCompletion(request) {
+        sent.push(structuredClone(request));
+        return JSON.stringify({
+          actionId: renderInput.actionId,
+          actionKind: renderInput.actionKind,
+          questionCode: renderInput.questionCode,
+          groundingAcknowledgement: null,
+          text: sent.length === 1 ? previousQuestion
+            : '数学の予定に入れる範囲を確認しています。30ページは今回の目標ですか、残り全部の量ですか？',
+        });
+      },
+    };
+    const renderer = createWeeklyPlanningStableV5DialogueRendererCore(client, {
+      createMessages: createRoleHistoryRendererMessages,
+      rememberPrompt: (_actionId, context) => { captured = context; },
+    });
+    expect(await renderer.render(renderInput)).toMatchObject({ status: 'rendered' });
+    expect(sent).toHaveLength(2);
+    expect(captured.messages).toEqual(rendererTraceMessages(sent[0].messages));
+    const repair = captured.repair as { appendedMessages: Request['messages']; requestBytes: number };
+    expect([...sent[0].messages, ...repair.appendedMessages]).toEqual(sent[1].messages);
+    expect(repair.requestBytes).toBe(new TextEncoder().encode(JSON.stringify(sent[1].messages)).byteLength);
+    const promptContext = {
+      ...captured,
+      futurePromptFieldAddedWithoutTraceSchemaChange: FUTURE_FIELD_SENTINEL,
+      ...(oversized ? { largeFutureField: 'renderer-role-history-large-value-'.repeat(8_000) } : {}),
+    };
+    const harness = createRepositoryHarness();
+    harness.failNext();
+    setWeeklyPlanningTraceRepositoryForTests(harness.repository);
+    const firstInput = traceInput('conversation-1:request:role-history', promptContext);
+    await recordWeeklyPlanningStableV5TurnTrace(firstInput);
+    expect(harness.writes).toHaveLength(0);
+    const pending = listWeeklyPlanningTraceOutboxItems({
+      userId: firstInput.userId, conversationId: firstInput.conversationId,
+    });
+    expect(pending).toHaveLength(1);
+    const expected = firstInput.dialogueRendererTrace.request?.promptContext;
+    expect(pending[0].input.dialogueRendererTrace?.request?.promptContext).toEqual(expected);
+    if (oversized) {
+      expect(expected).toMatchObject({ traceTruncated: true, originalBytes: expect.any(Number) });
+    } else {
+      expect(expected).toMatchObject({
+        messages: rendererTraceMessages(sent[0].messages),
+        repair,
+        futurePromptFieldAddedWithoutTraceSchemaChange: FUTURE_FIELD_SENTINEL,
+      });
+    }
+    resetWeeklyPlanningStableV5TraceRuntimeMemoryForTest();
+    await recordWeeklyPlanningStableV5TurnTrace(traceInput('conversation-1:request:after-role-history', { replay: true }));
+    expect(harness.writes).toHaveLength(2);
+    expect(listWeeklyPlanningTraceOutboxItems({
+      userId: firstInput.userId, conversationId: firstInput.conversationId,
+    })).toEqual([]);
+    const replayed = harness.writes[0].entries[0];
+    expect(replayed.requestId).toBe(firstInput.requestId);
+    expect(promptContextFromEntry(replayed)).toEqual(expected);
+    expect(measureWeeklyPlanningTraceJsonBytes(replayed))
+      .toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.clientDocumentTargetBytes);
+    const prepared = prepareWeeklyPlanningTraceServerWrite({
+      session: harness.writes[0].session as unknown as Record<string, unknown>,
+      entries: harness.writes[0].entries as unknown as Record<string, unknown>[],
+    }, { token: `wpt_${'f'.repeat(43)}`, epoch: '691' }, {
+      sessionId: 'weekly-trace-323e4567-e89b-52d3-a456-426614174000',
+      logicalConversationId: 'weekly-conversation-323e4567-e89b-52d3-a456-426614174000',
+    }, '2026-12-03T00:00:00.000Z');
+    expect(prepared.entries).toHaveLength(1);
+    const stored = JSON.stringify(prepared.entries[0]);
+    expect(stored).toContain(oversized ? 'traceTruncated' : FUTURE_FIELD_SENTINEL);
+    if (!oversized) {
+      expect(prepared.entries[0]).toMatchObject({
+        diagnostics: { dialogueRenderer: { request: { promptContext: {
+          messages: rendererTraceMessages(sent[0].messages),
+          repair,
+          futurePromptFieldAddedWithoutTraceSchemaChange: FUTURE_FIELD_SENTINEL,
+        } } } },
+      });
+    }
     expect(measureWeeklyPlanningTraceJsonBytes(prepared.entries[0]))
       .toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.maxDocumentBytes);
   });
