@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { parseVNextCorrections, VNEXT_CORRECTION_RESPONSE_FORMAT } from './weeklyPlanningVNextCorrectionSchema';
-import { VNEXT_PATCH_FIELDS } from './weeklyPlanningVNextTransaction';
+import { isVNextPatchField } from './weeklyPlanningVNextCorrectionSchema';
+
+// Independent wire-contract expectations, including fields required to be nullable.
+const EXPECTED_PATCH_FIELDS = {
+  task: ['category', 'title'], component: ['role', 'label'],
+  study_context: ['purpose', 'contextLabel', 'activityKind'],
+  workload: ['quantityRole', 'amount', 'unitCode', 'unitLabel', 'rangeStart', 'rangeEnd', 'perOccurrence', 'periodExpression'],
+  effort_estimate: ['effortKind', 'minutes', 'unitCode', 'unitLabel', 'precision'],
+  temporal_constraint: ['constraintKind', 'constraintLevel', 'dateExpression', 'namedTimePeriod', 'startTime', 'endTime', 'precision'],
+  planning_window: ['windowKind', 'value', 'start', 'end', 'yearBasis'],
+  recurrence: ['recurrenceKind', 'count', 'days'],
+  task_date_rule: ['ruleKind', 'dateExpression', 'constraintLevel'],
+  availability_declaration: ['availabilityKind', 'dateExpression', 'namedTimePeriod', 'startTime', 'endTime', 'recurrenceKind', 'days', 'capacityMinutes', 'constraintLevel'],
+  relation: ['relationKind'],
+  constraint_source_request: ['sourceKind', 'selector', 'requestedAction'],
+} as const;
 
 const workload = () => ({ kind: 'workload', localId: 'r8', targetFactId: 'r', amountDelta: null,
   changes: { amount: 8, unitCode: null, unitLabel: null, quantityRole: null, rangeStart: null,
@@ -42,10 +57,14 @@ describe('VNext experimental provider correction fragment', () => {
     const variants = root.properties!.patch.items!.anyOf!;
     expect(variants).toHaveLength(12);
     for (const variant of variants) {
-      const kind = variant.properties!.kind.enum![0] as keyof typeof VNEXT_PATCH_FIELDS;
+      const kind = variant.properties!.kind.enum![0] as keyof typeof EXPECTED_PATCH_FIELDS;
       const changes = variant.properties!.changes;
-      expect(changes.required!.sort()).toEqual([...VNEXT_PATCH_FIELDS[kind]].sort());
+      expect(changes.required!.sort()).toEqual([...EXPECTED_PATCH_FIELDS[kind]].sort());
       expect(changes.additionalProperties).toBe(false);
+      for (const key of changes.required!) expect(isVNextPatchField(kind, key)).toBe(true);
+      for (const key of ['id', 'taskId', 'componentId', 'source', 'workBinding', 'constructor', '__proto__']) {
+        expect(isVNextPatchField(kind, key)).toBe(false);
+      }
       for (const field of Object.values(changes.properties!)) expect(field.anyOf).toContainEqual({ type: 'null' });
     }
   });

@@ -3,6 +3,7 @@ import {
   type WeeklyPlanningFactGraphV5,
   type WeeklyPlanningFactKindV5,
 } from '../weeklyPlanningVNextV5Boundary';
+import { isVNextPatchField } from './weeklyPlanningVNextCorrectionSchema';
 import { validateWeeklyPlanningFactGraphValueV5 } from '../../semantic/weeklyPlanningFactGraphValidatorV5';
 import {
   type VNextAddFact,
@@ -43,21 +44,6 @@ const collections = {
   availability_declaration: 'availabilityDeclarations', constraint_source_request: 'constraintSourceRequests',
   correction_intent: 'correctionIntents', decision_intent: 'decisionIntents',
 } as const satisfies Record<WeeklyPlanningFactKindV5, keyof WeeklyPlanningVNextGraph>;
-
-/** Closed field sets: identities and ownership are never writable through a patch. */
-export const VNEXT_PATCH_FIELDS = {
-  task: ['category', 'title'], component: ['role', 'label'],
-  study_context: ['purpose', 'contextLabel', 'activityKind'],
-  workload: ['quantityRole', 'amount', 'unitCode', 'unitLabel', 'rangeStart', 'rangeEnd', 'perOccurrence', 'periodExpression'],
-  effort_estimate: ['effortKind', 'minutes', 'unitCode', 'unitLabel', 'precision'],
-  temporal_constraint: ['constraintKind', 'constraintLevel', 'dateExpression', 'namedTimePeriod', 'startTime', 'endTime', 'precision'],
-  planning_window: ['windowKind', 'value', 'start', 'end', 'yearBasis'],
-  recurrence: ['recurrenceKind', 'count', 'days'],
-  task_date_rule: ['ruleKind', 'dateExpression', 'constraintLevel'],
-  availability_declaration: ['availabilityKind', 'dateExpression', 'namedTimePeriod', 'startTime', 'endTime', 'recurrenceKind', 'days', 'capacityMinutes', 'constraintLevel'],
-  relation: ['relationKind'],
-  constraint_source_request: ['sourceKind', 'selector', 'requestedAction'],
-} as const;
 
 const payloadKindFields: Partial<Record<VNextAddFact['kind'], string>> = {
   effort_estimate: 'effortKind', temporal_constraint: 'constraintKind', planning_window: 'windowKind',
@@ -300,10 +286,9 @@ export function applyWeeklyPlanningVNextTurn(
     const found = target(patch.targetFactId, `${path}.targetFactId`, patch.localId);
     if (!found) return;
     if (found.kind !== patch.kind) { error('kind_mismatch', `${path}.kind`, patch.targetFactId, patch.localId); return; }
-    const allowed = VNEXT_PATCH_FIELDS[patch.kind] as readonly string[];
     const changes: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(patch.changes)) {
-      if (!allowed.includes(key)) {
+      if (!isVNextPatchField(patch.kind, key)) {
         // Even null identity fields are invalid: they are not part of this wire schema.
         error('invalid_value', `${path}.changes.${key}`, patch.targetFactId, patch.localId);
       } else if (value !== null) changes[key === payloadKindFields[patch.kind] ? 'kind' : key] = value;
