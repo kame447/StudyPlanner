@@ -1,6 +1,6 @@
 // Synthetic observation inputs and typed oracles. No actual user conversation data.
 import type { WeeklyPlanningVNextInterpretation, WeeklyPlanningVNextInterpretationClock } from '../weeklyPlanningVNextInterpretationContract';
-import type { VNextAddFact, VNextQuestionCode, WeeklyPlanningVNextState } from '../weeklyPlanningVNextTypes';
+import type { VNextAddFact, VNextAmountBasis, VNextQuestionCode, WeeklyPlanningVNextState } from '../weeklyPlanningVNextTypes';
 import { projectWeeklyPlanningVNext } from '../projection/weeklyPlanningVNextProjection';
 import { computeVNextWorkUnits, createVNextLineageResolver, vnextQuantityBasisKey, vnextUnitIdentity } from '../weeklyPlanningVNextWorkIdentity';
 
@@ -14,6 +14,8 @@ interface Expected {
   questions?: VNextQuestionCode[];
   /** Complete active workload role/amount multiset, including facts that are not schedulable. */
   roles: { role: string; amount: number }[];
+  /** Quantity provenance must survive acceptance, not just produce the right number by chance. */
+  amountBases?: { role: string; basis: VNextAmountBasis }[];
   taskCount?: number;
   workloadLabels?: { role: string; label: string; changesUnit?: boolean }[];
   category?: string;
@@ -46,6 +48,13 @@ const rate: VNextAddFact = { kind: 'effort_estimate', localId: 'rate', taskRef: 
 const remainingSeed = [task, work('remaining', 7), total(45)];
 
 export const VNEXT_PROVIDER_SCENARIOS: VNextProviderScenario[] = [
+  { id: '1148-range-derived-target', seed: [], turns: [{ text: '数学の問題集の30ページから50ページまで全部を今回進めたいです。',
+    expected: { roles: [{ role: 'target', amount: 21 }], amountBases: [{ role: 'target', basis: 'range_derived' }], taskCount: 1 } }] },
+  { id: '1148-independent-per-sitting', seed: [], turns: [{ text: '数学の問題集の1〜10ページを対象に、1回5ページずつ週2回進めたいです。',
+    expected: { roles: [{ role: 'target', amount: 5 }], amountBases: [{ role: 'target', basis: 'stated' }], taskCount: 1 } }] },
+  { id: '1148-independent-completed', seed: [], turns: [{ text: '数学の問題集の30〜50ページが今回の全範囲で、そのうち5ページは既に終えています。',
+    expected: { roles: [{ role: 'scope_total', amount: 21 }, { role: 'completed', amount: 5 }],
+      amountBases: [{ role: 'scope_total', basis: 'range_derived' }, { role: 'completed', basis: 'stated' }], taskCount: 1, questionWork: { amount: 16, unitLabel: 'ページ' } } }] },
   { id: 'native-multiturn-rate', seed: [], turns: [
     { text: '数学プリントを残り7枚やりたいです。1枚あたり5分かかります。', expected: { roles: [{ role: 'remaining', amount: 7 }], amounts: [7], minutes: [35], questions: [], taskCount: 1, efforts: [{ kind: 'duration_per_unit', minutes: 5, about: 'work' }] } },
     { text: '数学プリントの残りを8枚に訂正してください。', expected: { roles: [{ role: 'remaining', amount: 8 }], amounts: [8], minutes: [40], questions: [], taskCount: 1 } },
@@ -139,6 +148,7 @@ export function checkVNextProviderScenario(expected: Expected, before: WeeklyPla
   if (expected.questions) check('questions', projection.questions.map(question => question.code).sort(), [...expected.questions].sort());
   check('tasks', tasks.length, expected.taskCount ?? oldTasks.length);
   check('workload roles/cardinality', multiset(workloads.map(fact => ({ role: fact.quantityRole, amount: quantity(fact) }))), multiset(expected.roles));
+  if (expected.amountBases) check('workload amount provenance', multiset(workloads.map(fact => ({ role: fact.quantityRole, basis: fact.amountBasis ?? null }))), multiset(expected.amountBases));
   for (const prior of oldTasks) {
     const current = tasks.find(fact => resolver.lineageOf(fact.id) === oldResolver.lineageOf(prior.id));
     if (!current) { failures.push('missing preserved task lineage'); continue; }

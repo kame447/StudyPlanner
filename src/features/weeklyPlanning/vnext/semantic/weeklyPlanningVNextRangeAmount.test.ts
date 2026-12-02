@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { VNextAddFact, VNextTurnDelta, WeeklyPlanningVNextState } from '../weeklyPlanningVNextTypes';
+import type { VNextAddFact, VNextAddWorkload, VNextTurnDelta, WeeklyPlanningVNextState } from '../weeklyPlanningVNextTypes';
 import { vnextRangeFixedAmount } from '../weeklyPlanningVNextWorkIdentity';
 import { applyWeeklyPlanningVNextTurn, createEmptyWeeklyPlanningVNextState } from './weeklyPlanningVNextTransaction';
 import { projectWeeklyPlanningVNext } from '../projection/weeklyPlanningVNextProjection';
@@ -9,9 +9,9 @@ import { projectWeeklyPlanningVNext } from '../projection/weeklyPlanningVNextPro
 const horizon = { startDate: '2026-11-02', endDate: '2026-11-08' };
 const empty = (): VNextTurnDelta => ({ add: [], patch: [], remove: [], relate: [], defer: [] });
 const task: VNextAddFact = { kind: 'task', localId: 'task', category: 'study', title: '数学' };
-const ranged = (amount: number, start: string | null, end: string | null, unitCode: 'page' | 'chapter' | 'minute' | 'custom' = 'page', unitLabel = 'ページ'): VNextAddFact => ({
+const ranged = (amount: number, start: string | null, end: string | null, unitCode: 'page' | 'chapter' | 'minute' | 'custom' = 'page', unitLabel = 'ページ'): VNextAddWorkload => ({
   kind: 'workload', localId: 'w', taskRef: { localId: 'task' }, componentRef: null, quantityRole: 'target', amount, unitCode, unitLabel,
-  rangeStart: start, rangeEnd: end, perOccurrence: false, periodExpression: null });
+  amountBasis: 'range_derived', rangeStart: start, rangeEnd: end, perOccurrence: false, periodExpression: null });
 function apply(delta: VNextTurnDelta, state = createEmptyWeeklyPlanningVNextState()) {
   return applyWeeklyPlanningVNextTurn(state, delta, { expectedRevision: state.graph.revision, acceptedDate: '2026-11-02', weekStartsOn: 'monday',
     planningHorizon: horizon, defaultPlanningHorizon: horizon, conversationId: 'c', turnKey: `t${state.graph.revision}`, turnId: `t${state.graph.revision}`, sourceText: 'synthetic' });
@@ -62,7 +62,7 @@ describe('a range stated in a later turn', () => {
   const base = () => applied({ ...empty(), add: [task, ranged(10, null, null)] });
 
   it('fixes the amount when the patch states the range', () => {
-    expect(stored(patched(base(), { rangeStart: '31', rangeEnd: '50' }))).toEqual([20]);
+    expect(stored(patched(base(), { rangeStart: '31', rangeEnd: '50', amountBasis: 'range_derived' }))).toEqual([20]);
   });
 
   it('keeps an explicit amount stated in the same patch', () => {
@@ -74,6 +74,34 @@ describe('a range stated in a later turn', () => {
     expect(stored(withRange)).toEqual([21]);
     expect(stored(patched(withRange, { amount: 15 }))).toEqual([15]);
     expect(stored(patched(withRange, {}, -6))).toEqual([15]);
+  });
+});
+
+describe('independent quantities in a range (#1148)', () => {
+  it('preserves stated per-occurrence quantity inside a larger numbered scope', () => {
+    const work = { ...ranged(5, '1', '10'), amountBasis: 'stated', perOccurrence: true } as const;
+    expect(stored(applied({ ...empty(), add: [task, work] }))).toEqual([5]);
+  });
+  it('preserves completed quantity inside a larger numbered scope and projects the remaining work', () => {
+    const total = { ...ranged(21, '30', '50'), quantityRole: 'scope_total' } as const;
+    const completed = { ...ranged(5, '30', '50'), amountBasis: 'stated', quantityRole: 'completed', localId: 'done' } as const;
+    const state = applied({ ...empty(), add: [task, total, completed] });
+    expect(stored(state)).toEqual([21, 5]);
+    expect(projectWeeklyPlanningVNext(state).questions[0]).toMatchObject({ code: 'missing_effort_estimate', forWork: { amount: 16 } });
+  });
+  it('preserves an independently stated amount across a range-only correction', () => {
+    const state = applied({ ...empty(), add: [task, { ...ranged(5, '1', '10'), amountBasis: 'stated' }] });
+    expect(stored(patched(state, { rangeEnd: '20' }))).toEqual([5]);
+  });
+  it('recalculates a range-derived quantity on correction and keeps a later stated amount', () => {
+    const state = applied({ ...empty(), add: [task, ranged(5, '1', '10')] });
+    expect(stored(patched(state, { rangeEnd: '20' }))).toEqual([20]);
+    const corrected = patched(state, { amount: 5 });
+    expect(corrected.graph.workloads[corrected.graph.workloads.length - 1]?.amountBasis).toBe('stated');
+  });
+  it('does not infer range authority from an older typed reading', () => {
+    const { amountBasis, ...old } = ranged(5, '1', '10');
+    expect(stored(applied({ ...empty(), add: [task, old] }))).toEqual([5]);
   });
 });
 

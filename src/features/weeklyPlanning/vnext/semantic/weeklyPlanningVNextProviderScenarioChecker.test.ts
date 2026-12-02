@@ -27,6 +27,20 @@ const effort = (localId: string, taskId: string, target: { localId: string } | {
 const reading = (delta: VNextTurnDelta) => ({ status: 'interpreted' as const, planningIntent: 'unknown' as const, delta, answer: null, metrics: { calls: 1, repairs: 0, latencyMs: 0 } });
 
 describe('controlled provider-oracle corruption probes', () => {
+  it('distinguishes independent quantity provenance from the same numerical value with unknown provenance', () => {
+    const scenario = VNEXT_PROVIDER_SCENARIOS.find(candidate => candidate.id === '1148-independent-per-sitting')!;
+    const state = createEmptyWeeklyPlanningVNextState();
+    const task: VNextAddFact = { kind: 'task', localId: 'task', category: 'study', title: '数学の問題集' };
+    const target = { ...work('target', { localId: 'task' }, 5, 'target'), unitCode: 'page' as const,
+      unitLabel: 'ページ', rangeStart: '1', rangeEnd: '10', perOccurrence: true };
+    for (const basis of ['stated', undefined] as const) {
+      const delta: VNextTurnDelta = { ...empty(), add: [task, { ...target, amountBasis: basis }] };
+      const failures = checkVNextProviderScenario(scenario.turns[0].expected, state, apply(state, delta), reading(delta));
+      if (basis === 'stated') expect(failures).toEqual([]);
+      else expect(failures).toContainEqual(expect.stringContaining('workload amount provenance'));
+    }
+  });
+
   it('requires the explicit date to be a hard deadline, not just any constraint on that date', () => {
     const { scenario, state } = seed('explicit-date');
     const taskId = state.graph.tasks[0].id;

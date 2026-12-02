@@ -14,6 +14,9 @@ import { isWeeklyPlanningNamedTimePeriodV5 } from '../../semantic/weeklyPlanning
 import type { VNextPatch, VNextRemove, VNextTurnError } from '../weeklyPlanningVNextTypes';
 import { isVNextPlanningWindowYearBasis, VNEXT_YEAR_ORIGINS, VNEXT_YEAR_SOURCES } from '../weeklyPlanningVNextPlanningWindowYear';
 
+import { VNEXT_AMOUNT_BASES } from '../weeklyPlanningVNextTypes';
+export const VNEXT_AMOUNT_BASIS_REQUIREMENT = 'amountBasis is range_derived only when the numbered endpoints themselves define this quantity (the whole indicated interval); code counts those endpoints. Use stated when an independently stated amount applies to that range, including a portion completed, remaining or intended per sitting. A range can identify material without defining its amount. For a correction use range_derived when the corrected range defines the amount, stated when restating an independent amount, and null when neither meaning changes. Never infer the basis from quantityRole or perOccurrence alone.';
+
 interface FieldRule {
   schema: Record<string, unknown>;
   accepts: (value: unknown) => boolean;
@@ -79,7 +82,7 @@ const {
     study_context: { purpose: described(enumeration(SEMANTIC_STUDY_PURPOSES_V5), VNEXT_STUDY_CONTEXT_REQUIREMENT),
       contextLabel: described(text, VNEXT_STUDY_CONTEXT_REQUIREMENT), activityKind: described(enumeration(SEMANTIC_STUDY_ACTIVITY_KINDS_V5), VNEXT_STUDY_CONTEXT_REQUIREMENT) },
     component: { role: enumeration(SEMANTIC_COMPONENT_ROLES_V5), label: text },
-    workload: { amount: number, unitCode: unit, unitLabel: text,
+    workload: { amount: number, amountBasis: described(enumeration(VNEXT_AMOUNT_BASES), VNEXT_AMOUNT_BASIS_REQUIREMENT), unitCode: unit, unitLabel: text,
       quantityRole: enumeration(SEMANTIC_QUANTITY_ROLES_V5), rangeStart: text, rangeEnd: text,
       perOccurrence: boolean, periodExpression: described(text, VNEXT_WORKLOAD_PERIOD_REQUIREMENT) },
     effort_estimate: { minutes: number, effortKind: enumeration(['total_duration', 'duration_per_unit', 'session_duration']),

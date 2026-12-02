@@ -77,7 +77,19 @@ export type VNextPlanningWindowFact = WeeklyPlanningFactGraphV5['planningWindows
   yearBasis?: { start: VNextBoundPlanningYearBasis; end: VNextBoundPlanningYearBasis } | null;
 };
 
+/** Quantity meaning is independent of the material range and of its target/completed role. */
+export const VNEXT_AMOUNT_BASES = ['range_derived', 'stated'] as const;
+export type VNextAmountBasis = typeof VNEXT_AMOUNT_BASES[number];
+export function isVNextAmountBasis(value: unknown): value is VNextAmountBasis {
+  return VNEXT_AMOUNT_BASES.some(basis => basis === value);
+}
+export type VNextWorkloadFact = WeeklyPlanningFactGraphV5['workloads'][number] & {
+  /** Absent on older checkpoints; never infer provenance from numeric equality. */
+  amountBasis?: VNextAmountBasis;
+};
+
 export interface WeeklyPlanningVNextGraph extends WeeklyPlanningFactGraphV5 {
+  workloads: VNextWorkloadFact[];
   effortEstimates: VNextEffortEstimateFact[];
   studyContexts: VNextStudyContextFact[];
   planningWindows: VNextPlanningWindowFact[];
@@ -157,6 +169,7 @@ export interface VNextAddWorkload {
   componentRef: VNextFactRef | null;
   quantityRole: SemanticQuantityRoleV5;
   amount: number;
+  amountBasis?: VNextAmountBasis | null;
   unitCode: SemanticWorkloadUnitCodeV5;
   unitLabel: string;
   rangeStart: string | null;
@@ -262,6 +275,7 @@ export type VNextConstraintSourceChanges = NullableChanges<Omit<VNextAddConstrai
 // componentId, targetFactId, id) are not patchable: change them by remove + add.
 export interface VNextWorkloadChanges {
   amount: number | null;
+  amountBasis?: VNextAmountBasis | null;
   unitCode: SemanticWorkloadUnitCodeV5 | null;
   unitLabel: string | null;
   quantityRole: SemanticQuantityRoleV5 | null;
