@@ -27,27 +27,30 @@ describe('Worker toolchain security and launcher pin contract', () => {
   });
 
   it('uses the patched transport from the real Miniflare installation', () => {
-    expect(manifest.overrides['miniflare@5.20261012.0-beta']).toEqual({ undici: '7.30.1' });
     const miniflareRequire = createRequire(require.resolve('miniflare'));
-    expect(miniflareRequire('undici/package.json').version).toBe('7.30.1');
+    expect(miniflareRequire('undici/package.json').version).toBe('7.30.2');
+    expect(miniflareRequire('ws/package.json').version).toBe('8.23.1');
   });
 
   it('resolves the patched native image dependency from the pinned Miniflare', () => {
     const miniflareRequire = createRequire(require.resolve('miniflare'));
-    expect(manifest.overrides['miniflare@5.20261001.0-alpha']).toEqual({ sharp: '0.35.5' });
     const sharp = miniflareRequire('sharp');
     expect(sharp.versions.sharp).toBe('0.35.5');
     expect(sharp.versions.rsvg).toBe('2.63.2');
   });
 
-  it('uses the patched transport embedded in the Wrangler CLI bundle', () => {
+  it('uses the patched external transport from the audited Wrangler CLI', () => {
     const wranglerPackagePath = require.resolve('wrangler/package.json');
     const installed = JSON.parse(fs.readFileSync(wranglerPackagePath, 'utf8'));
     expect(installed.version).toBe(pinnedVersion);
-    const cli = fs.readFileSync(resolve(dirname(wranglerPackagePath), 'wrangler-dist/cli.js'), 'utf8');
-    // A scoped override cannot rewrite Wrangler's embedded dependency, so read the version from the published bundle's
-    // module paths (the copy npm audit cannot see). The pinned Wrangler 4.156.0 embeds 7.30.1.
-    const embeddedVersions = [...new Set([...cli.matchAll(/\.pnpm\/undici@([^/]+)\/node_modules\/undici\//g)].map((match) => match[1]))];
-    expect(embeddedVersions).toEqual(['7.30.1']);
+    const cliPath = resolve(dirname(wranglerPackagePath), 'wrangler-dist/cli.js');
+    const cli = fs.readFileSync(cliPath, 'utf8');
+    // 4.166.0 uses an external Undici dependency. Fail closed if packaging
+    // changes: npm audit cannot inspect an embedded copy.
+    expect(cli).toMatch(/\brequire\(["']undici["']\)/);
+    expect(cli).not.toMatch(/\.pnpm\/undici@[^/]+\/node_modules\/undici\//);
+    expect(installed.dependencies.undici).toBe('7.30.2');
+    const cliRequire = createRequire(cliPath);
+    expect(cliRequire('undici/package.json').version).toBe('7.30.2');
   });
 });

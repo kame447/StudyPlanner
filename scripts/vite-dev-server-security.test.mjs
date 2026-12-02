@@ -48,7 +48,9 @@ async function startVite(root) {
     configFile,
     root,
     logLevel: 'silent',
-    server: { host: '127.0.0.1', port: 0, strictPort: true },
+    // Vite 6 treats port 0 as the default port, not an OS-assigned port.
+    // Allow Vite to select another port when a local dev server is running.
+    server: { host: '127.0.0.1', strictPort: false },
   });
   runningServers.add(server);
   await server.listen();

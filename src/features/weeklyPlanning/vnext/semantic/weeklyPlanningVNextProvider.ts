@@ -1,6 +1,6 @@
 import type { WeeklyPlanningVNextInterpretation, WeeklyPlanningVNextInterpretationInput,
   WeeklyPlanningVNextInterpreter } from '../weeklyPlanningVNextInterpretationContract';
-import type { VNextTurnError } from '../weeklyPlanningVNextTypes';
+import type { VNextTurnDelta, VNextTurnError } from '../weeklyPlanningVNextTypes';
 import { expandProvisionalDeferScope, resolveWeeklyPlanningVNextTurnDelta } from '../application/weeklyPlanningVNextAnswerBinding';
 import { applyWeeklyPlanningVNextTurn } from './weeklyPlanningVNextTransaction';
 import { buildWeeklyPlanningVNextProviderMessages } from './weeklyPlanningVNextProviderPrompt';
@@ -75,6 +75,22 @@ function spliceRepair(original: unknown, repaired: unknown, errors: VNextTurnErr
   return next;
 }
 
+/** The transaction uses the bound turn; repair addresses must still name the provider's original clauses.
+ * The answer resolver prepends its own operations. Its generated clauses have no editable wire field.
+ * Deferral expansion may also change indices, but deferrals are never eligible for field splicing.
+ */
+function readingErrors(errors: VNextTurnError[], bound: VNextTurnDelta, original: VNextTurnDelta): VNextTurnError[] {
+  return errors.map(error => {
+    if (error.path === 'proposalDecision') return { ...error, path: 'answer', localId: null };
+    const match = /^(add|patch|remove|relate)\[(\d+)\](.*)$/.exec(error.path);
+    if (!match) return error;
+    const collection = match[1] as 'add' | 'patch' | 'remove' | 'relate';
+    const index = Number(match[2]) - (bound[collection].length - original[collection].length);
+    return index < 0 ? { ...error, path: 'answer', localId: null }
+      : { ...error, path: `${collection}[${index}]${match[3]}` };
+  });
+}
+
 // Dry-run through the session's shared answer resolver and transaction with the
 // same clock/horizons. A second validity rule here would admit readings the session
 // rejects. Provider.test.ts guards answer conflicts and dry-run/final date agreement.
@@ -87,23 +103,21 @@ function validateReading(input: WeeklyPlanningVNextInterpretationInput, reading:
     || !input.userText.includes(evidence.quote))) {
     return [{ code: 'invalid_value', path: 'planningRequestEvidence', localId: null, factId: null }];
   }
-  if (reading.answer) {
-    const resolved = resolveWeeklyPlanningVNextTurnDelta({ presentationFresh: true,
-      presented: input.presentedQuestion
-        ? { questionKey: input.presentedQuestion.key, graphRevision: input.projection.graphRevision } : null,
-      projection: input.projection, graph: input.state.graph, interpreted: reading });
-    if (resolved.status === 'conflict') return resolved.errors;
-  }
+  const resolved = resolveWeeklyPlanningVNextTurnDelta({ presentationFresh: true,
+    presented: input.presentedQuestion
+      ? { questionKey: input.presentedQuestion.key, graphRevision: input.projection.graphRevision } : null,
+    projection: input.projection, graph: input.state.graph, interpreted: reading });
+  if (resolved.status === 'conflict') return resolved.errors;
   if (reading.studyRecords?.length || reading.studyRestDays?.length) {
     // The same pure rule the session applies, so a reading the session would reject is repaired here.
     const records = applyVNextStudyRecords({ records: [], readings: reading.studyRecords ?? [], restDays: reading.studyRestDays, acceptedDate: input.clock.currentDate, ownerId: 'native-provider-dry-run' });
     if (records.status === 'rejected') return records.errors;
   }
-  // The session expands "the same for every remaining question" before the transaction; so does this dry run, or a reading
-  // that only defers would be rejected here for a scope the session accepts (the shared answer resolver alone does not run
-  // for a reading without an answer).
-  const delta = expandProvisionalDeferScope(reading.delta, input.projection);
-  const result = !Object.values(delta).some(items => items.length) ? { status: 'noop' as const, state: input.state } : applyWeeklyPlanningVNextTurn(input.state, delta, {
+  // Validate the same combined turn the session would apply. An unbound answer remains a
+  // presentation concern; keep validating its independent reading without inventing a binding.
+  const delta = resolved.status === 'delta' ? resolved.delta : expandProvisionalDeferScope(reading.delta, input.projection);
+  const result = !delta.proposalDecision && ![delta.add, delta.patch, delta.remove, delta.relate, delta.defer].some(items => items.length)
+    ? { status: 'noop' as const, state: input.state } : applyWeeklyPlanningVNextTurn(input.state, delta, {
     observedMemoryPace: input.observedMemoryPace,
     expectedRevision: input.state.graph.revision,
     acceptedDate: input.clock.currentDate,
@@ -113,7 +127,7 @@ function validateReading(input: WeeklyPlanningVNextInterpretationInput, reading:
     turnKey: `native-dry-run:${input.state.graph.revision}`,
     conversationId: 'native-provider-dry-run', turnId: 'native-provider-dry-run', sourceText: input.userText,
   });
-  if (result.status === 'rejected') return result.errors;
+  if (result.status === 'rejected') return readingErrors(result.errors, delta, reading.delta);
   const registration = resolveVNextEventRegistrationActs({ state: result.state, delta,
     acts: reading.conversationActs, currentTurnId: 'native-provider-dry-run' });
   return registration.status === 'rejected' ? registration.errors : [];
