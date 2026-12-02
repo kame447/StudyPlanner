@@ -40,7 +40,7 @@ const EMPTY_CONTEXT_BYTES = bytes({ records: [] });
 /**
  * Shares the bounded candidate selector (global at most 10, scoped at most 10).
  * VNext uses only confirmed, owned, active records and exact typed scope matches, without V5's recent fallback.
- * A record that does not fit the byte/count bound is left out whole.
+ * A record that does not fit the existing wire field or byte/count bounds is left out whole.
  */
 export function selectVNextConfirmedUserContext(params: {
   ownerId: string;
@@ -60,6 +60,8 @@ export function selectVNextConfirmedUserContext(params: {
       label: record.label, value: record.value, dateExpression: record.dateExpression, scope,
       origin: 'user_confirmed', observedDate: record.observedDate, recordedAt: record.recordedAt,
       sourceConversationId: record.sourceConversationId, sourceTurnId: record.sourceTurnId };
+    // Storage accepts longer text than the durable wire. Omit only unrepresentable memory, not the turn.
+    if (!isVNextConfirmedUserContextRecord(projected, params.ownerId)) continue;
     // The JSON envelope is fixed; every additional record contributes its own UTF-8 bytes and, after the first, a comma.
     // Do not reserialize the previously accepted records or charge a comma for a rejected candidate.
     const nextBytes = selectedBytes + bytes(projected) + (selected.length === 0 ? 0 : 1);
@@ -77,6 +79,16 @@ const isRecord = (value: unknown): value is Record<string, unknown> => !!value &
 const text = (value: unknown) => typeof value === 'string' && value.length <= 600;
 const nullableText = (value: unknown) => value === null || text(value);
 
+function isVNextConfirmedUserContextRecord(entry: unknown, ownerId: string): entry is VNextConfirmedUserContextRecord {
+  if (!isRecord(entry) || Object.keys(entry).length !== RECORD_KEYS.length || RECORD_KEYS.some(key => !(key in entry))) return false;
+  return text(entry.id) && !!entry.id && entry.ownerId === ownerId && entry.origin === 'user_confirmed'
+    && USER_PLANNING_CONTEXT_SEMANTIC_KINDS_V1.some(kind => kind === entry.kind) && text(entry.label) && !!entry.label && nullableText(entry.value)
+    && nullableText(entry.dateExpression) && text(entry.observedDate) && text(entry.recordedAt)
+    && text(entry.sourceConversationId) && text(entry.sourceTurnId)
+    && isRecord(entry.scope) && Object.keys(entry.scope).length === 2
+    && USER_PLANNING_CONTEXT_SCOPE_TYPES_V2.includes(entry.scope.type as never) && nullableText(entry.scope.key);
+}
+
 /** Structural and owner validation of the wire shape; it never interprets the stored words. */
 export function parseVNextConfirmedUserContext(value: unknown, ownerId: string): VNextConfirmedUserContext | null {
   if (!isRecord(value) || Object.keys(value).length !== 1 || !Array.isArray(value.records)
@@ -84,14 +96,8 @@ export function parseVNextConfirmedUserContext(value: unknown, ownerId: string):
     || bytes(value) > VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES) return null;
   const ids = new Set<string>();
   for (const entry of value.records) {
-    if (!isRecord(entry) || Object.keys(entry).length !== RECORD_KEYS.length || RECORD_KEYS.some(key => !(key in entry))
-      || !text(entry.id) || !entry.id || ids.has(entry.id as string) || entry.ownerId !== ownerId || entry.origin !== 'user_confirmed'
-      || !USER_PLANNING_CONTEXT_SEMANTIC_KINDS_V1.some(kind => kind === entry.kind) || !text(entry.label) || !entry.label || !nullableText(entry.value)
-      || !nullableText(entry.dateExpression) || !text(entry.observedDate) || !text(entry.recordedAt)
-      || !text(entry.sourceConversationId) || !text(entry.sourceTurnId)
-      || !isRecord(entry.scope) || Object.keys(entry.scope).length !== 2
-      || !USER_PLANNING_CONTEXT_SCOPE_TYPES_V2.includes(entry.scope.type as never) || !nullableText(entry.scope.key)) return null;
-    ids.add(entry.id as string);
+    if (!isVNextConfirmedUserContextRecord(entry, ownerId) || ids.has(entry.id)) return null;
+    ids.add(entry.id);
   }
   return value as unknown as VNextConfirmedUserContext;
 }
