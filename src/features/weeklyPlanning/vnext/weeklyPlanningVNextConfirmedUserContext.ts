@@ -3,7 +3,10 @@ import {
   USER_PLANNING_CONTEXT_SCOPE_TYPES_V2,
   type UserPlanningContextScopeV2,
 } from '../../userPlanningContext/userPlanningContextPromptSelectionV2Core';
-import type { UserPlanningContextRecordV1 } from '../../userPlanningContext/userPlanningContextTypes';
+import {
+  USER_PLANNING_CONTEXT_SEMANTIC_KINDS_V1,
+  type UserPlanningContextRecordV1,
+} from '../../userPlanningContext/userPlanningContextTypes';
 
 /**
  * Stored memory the user confirmed, offered to the generic VNext interpreter as read-only background (#294).
@@ -32,6 +35,7 @@ export interface VNextConfirmedUserContextRecord {
 export interface VNextConfirmedUserContext { records: VNextConfirmedUserContextRecord[] }
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+const EMPTY_CONTEXT_BYTES = bytes({ records: [] });
 
 /**
  * Shares the bounded candidate selector (global at most 10, scoped at most 10).
@@ -49,20 +53,26 @@ export function selectVNextConfirmedUserContext(params: {
     records: ownedConfirmed, relevantScopeKeys: params.relevantScopeKeys, scopePolicy: 'exact_only',
   });
   const selected: VNextConfirmedUserContextRecord[] = [];
+  let selectedBytes = EMPTY_CONTEXT_BYTES;
   for (const { record, scope } of candidates) {
     if (selected.length >= VNEXT_CONFIRMED_USER_CONTEXT_MAX_RECORDS) break;
     const projected: VNextConfirmedUserContextRecord = { id: record.id, ownerId: record.ownerId, kind: record.kind,
       label: record.label, value: record.value, dateExpression: record.dateExpression, scope,
       origin: 'user_confirmed', observedDate: record.observedDate, recordedAt: record.recordedAt,
       sourceConversationId: record.sourceConversationId, sourceTurnId: record.sourceTurnId };
-    if (bytes({ records: [...selected, projected] }) <= VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES) selected.push(projected);
+    // The JSON envelope is fixed; every additional record contributes its own UTF-8 bytes and, after the first, a comma.
+    // Do not reserialize the previously accepted records or charge a comma for a rejected candidate.
+    const nextBytes = selectedBytes + bytes(projected) + (selected.length === 0 ? 0 : 1);
+    if (nextBytes <= VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES) {
+      selected.push(projected);
+      selectedBytes = nextBytes;
+    }
   }
   return selected.length ? { records: selected } : null;
 }
 
 const RECORD_KEYS = ['id', 'ownerId', 'kind', 'label', 'value', 'dateExpression', 'scope', 'origin', 'observedDate',
   'recordedAt', 'sourceConversationId', 'sourceTurnId'];
-const KINDS = ['study_goal', 'goal_event', 'concern', 'learning_preference'];
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown) => typeof value === 'string' && value.length <= 600;
 const nullableText = (value: unknown) => value === null || text(value);
@@ -76,7 +86,7 @@ export function parseVNextConfirmedUserContext(value: unknown, ownerId: string):
   for (const entry of value.records) {
     if (!isRecord(entry) || Object.keys(entry).length !== RECORD_KEYS.length || RECORD_KEYS.some(key => !(key in entry))
       || !text(entry.id) || !entry.id || ids.has(entry.id as string) || entry.ownerId !== ownerId || entry.origin !== 'user_confirmed'
-      || !KINDS.includes(entry.kind as string) || !text(entry.label) || !entry.label || !nullableText(entry.value)
+      || !USER_PLANNING_CONTEXT_SEMANTIC_KINDS_V1.some(kind => kind === entry.kind) || !text(entry.label) || !entry.label || !nullableText(entry.value)
       || !nullableText(entry.dateExpression) || !text(entry.observedDate) || !text(entry.recordedAt)
       || !text(entry.sourceConversationId) || !text(entry.sourceTurnId)
       || !isRecord(entry.scope) || Object.keys(entry.scope).length !== 2
