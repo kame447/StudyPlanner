@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'checkpoint = focused stochastic checks; merge-gate = full repeated audit; vnext = #926 native VNext provider and V5/VNext comparison; vnext-worker = #926 real model through the real Worker on the emulator stack (paid, owner-only, one run); renderer-history = paired renderer-only experiment, repetitions=1'
+        description: 'checkpoint = focused stochastic checks; merge-gate = full repeated audit; vnext = #926 native VNext provider and V5/VNext comparison; vnext-worker = #926 real model through the real Worker on the emulator stack (paid, owner-only, one run); renderer-history / renderer-output = paired renderer-only experiments, repetitions=1'
         required: true
         default: checkpoint
         type: choice
@@ -18,6 +18,7 @@ on:
           - vnext
           - vnext-worker
           - renderer-history
+          - renderer-output
       repetitions:
         description: 'Run 1-10 independent repetitions in parallel'
         required: true
@@ -63,7 +64,7 @@ jobs:
             fi
           fi
           case "$profile" in
-            checkpoint|merge-gate|smoke|vnext|vnext-worker|renderer-history) ;;
+            checkpoint|merge-gate|smoke|vnext|vnext-worker|renderer-history|renderer-output) ;;
             *) echo "unsupported profile: $profile" >&2; exit 1 ;;
           esac
           case "$repetitions" in
@@ -73,8 +74,8 @@ jobs:
             echo "repetitions must be between 1 and 10" >&2
             exit 1
           fi
-          if [ "$profile" = "renderer-history" ] && [ "$repetitions" -ne 1 ]; then
-            echo "renderer-history requires repetitions=1; it already contains three paired repetitions" >&2
+          if { [ "$profile" = "renderer-history" ] || [ "$profile" = "renderer-output" ]; } && [ "$repetitions" -ne 1 ]; then
+            echo "renderer comparison requires repetitions=1; it already contains three paired repetitions" >&2
             exit 1
           fi
           iterations=$(jq -cn --argjson n "$repetitions" '[range(1; $n + 1)]')
@@ -127,7 +128,7 @@ jobs:
         run: npm run typecheck
 
       - name: Provider smoke
-        if: ${{ env.REAL_API_PROFILE != 'renderer-history' }}
+        if: ${{ env.REAL_API_PROFILE != 'renderer-history' && env.REAL_API_PROFILE != 'renderer-output' }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
@@ -206,13 +207,14 @@ jobs:
             2>&1 | tee "$WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR/run.log"
 
       # This comparison preserves the production default. Three internal repetitions,
-      # ten synthetic cases, two arms: 60 primary calls, 120 total including bounded retries.
-      - name: Compare renderer history representations
-        if: ${{ env.REAL_API_PROFILE == 'renderer-history' }}
+      # history: ten cases, 60 primary / 120 maximum; output: five cases, 30 primary / 60 maximum.
+      - name: Compare renderer contracts
+        if: ${{ env.REAL_API_PROFILE == 'renderer-history' || env.REAL_API_PROFILE == 'renderer-output' }}
         shell: bash
         env:
-          WEEKLY_PLANNING_RENDERER_HISTORY_REAL_API: '1'
-          VITE_AI_MAX_PROCESS_REQUESTS: '120'
+          WEEKLY_PLANNING_RENDERER_HISTORY_REAL_API: ${{ env.REAL_API_PROFILE == 'renderer-history' && '1' || '0' }}
+          WEEKLY_PLANNING_RENDERER_OUTPUT_REAL_API: ${{ env.REAL_API_PROFILE == 'renderer-output' && '1' || '0' }}
+          VITE_AI_MAX_PROCESS_REQUESTS: ${{ env.REAL_API_PROFILE == 'renderer-output' && '60' || '120' }}
         run: |
           set -euo pipefail
           mkdir -p "$WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR"

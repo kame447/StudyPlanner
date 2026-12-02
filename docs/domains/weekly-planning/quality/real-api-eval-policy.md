@@ -67,6 +67,12 @@ Artifacts retain the synthetic inputs, actual requests and raw responses, final 
 
 Use independent transcript review against the fixed obligations, not a model-judge score alone. Synthetic fixtures are not human-reviewed gold. A new authority/meaning regression rejects the candidate; absent or ambiguous quality improvement leaves it unadopted. An API-access failure is missing evidence, not a pass or evidence of equal quality. A green observation run means that comparison evidence was collected, not that the candidate was adopted. Any later production-default change still needs the applicable final application-path and real-model gates below.
 
+## Renderer output comparison — Issue #294
+
+The `renderer-output` profile reuses the paired observation runner with five synthetic cases and three internal repetitions (30 primary generations, at most 60 renderer requests). Run one workflow repetition. The fixtures use typed synthetic readings, the VNext transaction for changes, projection and the actual renderer input builder. The fact-noop case retains the current state without a transaction. They are not full application-session evidence or human gold.
+
+Both arms retain identical input data, history, decision, live parser and model budgets. The test-only candidate removes auxiliary acknowledgement prose from the output schema and changes only the associated instructions to direct visible meaning into `text`. The existing correction instructions still require the current values. The capture adapter records the actual schema/messages after adaptation. Compare accepted-fact acknowledgement in the visible text, appropriate continuation without redundant restatement, correction and no-op behavior, and usage, latency and failures using the same review rules as the history comparison. Do not change production defaults based only on this isolated experiment.
+
 ## Tier 3 — merge gate
 
 Before merging a PR that materially changes weekly-planning AI behavior, run the full real-API audit on the final product head.

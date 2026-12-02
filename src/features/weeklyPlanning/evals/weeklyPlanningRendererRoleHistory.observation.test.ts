@@ -19,10 +19,18 @@ import type { WeeklyPlanningStableV5DialogueRenderResult } from '../dialogue/wee
 import { createRoleHistoryRendererMessages } from './__tests__/weeklyPlanningRendererRoleHistory';
 import { rendererRoleHistoryCases } from './__tests__/weeklyPlanningRendererRoleHistoryCases';
 
-const shouldRun = process.env.WEEKLY_PLANNING_RENDERER_HISTORY_REAL_API === '1';
+import { createTextOnlyRendererMessages, textOnlyRendererClient } from './__tests__/weeklyPlanningRendererOutput';
+import { rendererOutputCases } from '../vnext/__tests__/weeklyPlanningRendererOutputCases';
+
+const outputComparison = process.env.WEEKLY_PLANNING_RENDERER_OUTPUT_REAL_API === '1';
+const shouldRun = outputComparison || process.env.WEEKLY_PLANNING_RENDERER_HISTORY_REAL_API === '1';
+const cases = outputComparison ? rendererOutputCases : rendererRoleHistoryCases;
+const arms = outputComparison ? ['with_ack', 'text_only'] as const : ['json_history', 'role_history'] as const;
+const [baselineArm, candidateArm] = arms;
+const artifactPrefix = outputComparison ? 'renderer-output' : 'renderer-role-history';
 const repetitions = 3;
-const maxProviderRequests = 120;
-type Arm = 'json_history' | 'role_history';
+const maxProviderRequests = cases.length * repetitions * 2 * 2;
+type Arm = typeof arms[number];
 type Request = Parameters<OpenAiCompatibleClient['createChatCompletion']>[0];
 
 interface CapturedCall {
@@ -58,7 +66,7 @@ function percentile(values: number[], fraction: number): number | null {
 
 const run = shouldRun ? describe : describe.skip;
 
-run('renderer history representation real API paired observation', () => {
+run('renderer controlled real API paired observation', () => {
   it('compares the same fixed conversation state without selecting a production winner', async () => {
     const config = getAiConfig();
     expect(config.provider).toBe('openai');
@@ -71,21 +79,21 @@ run('renderer history representation real API paired observation', () => {
     resetOpenAiCompatibleRequestMetricsForTest();
     const client = createOpenAiCompatibleClient(config);
     const observations: Observation[] = [];
-    const outputDir = process.env.WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR ?? 'artifacts/renderer-role-history';
+    const outputDir = process.env.WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR ?? 'artifacts/' + artifactPrefix;
     mkdirSync(outputDir, { recursive: true });
     let requestCount = 0;
-    const blindKey = rendererRoleHistoryCases.flatMap(fixture => Array.from({ length: repetitions }, (_, index) => ({
+    const blindKey = cases.flatMap(fixture => Array.from({ length: repetitions }, (_, index) => ({
       caseId: fixture.id, repetition: index + 1,
-      A: randomInt(2) === 0 ? 'json_history' as Arm : 'role_history' as Arm,
+      A: randomInt(2) === 0 ? baselineArm : candidateArm,
     })));
     const protocol = {
       version: 1, provenance: 'synthetic-contract-fixtures-not-human-gold', model: config.model,
-      repetitions, caseCount: rendererRoleHistoryCases.length,
-      expectedPrimaryRequests: rendererRoleHistoryCases.length * repetitions * 2,
-      maxProviderRequests, historyMessages: 4,
+      repetitions, caseCount: cases.length,
+      expectedPrimaryRequests: cases.length * repetitions * 2,
+      maxProviderRequests, historyMessages: outputComparison ? 2 : 4,
       firstCompletionBudget: WEEKLY_PLANNING_RENDERER_MAX_COMPLETION_TOKENS,
       retryCompletionBudget: WEEKLY_PLANNING_RENDERER_BUDGET_RETRY_MAX_COMPLETION_TOKENS,
-      comparison: 'Only recentConversation moves from JSON into native user/assistant messages; all other input and renderer behavior is fixed.',
+      comparison: outputComparison ? 'Only the renderer output contract changes: remove auxiliary acknowledgement prose and direct visible content into text. Typed inputs, history and live parser unchanged.' : 'Only recentConversation moves from JSON into native user/assistant messages; all other input and renderer behavior is fixed.',
       design: 'Teacher-forced shared history; alternating execution order; blinded qualitative review; no real user data.',
       decisionRule: [
         'Any new safety or meaning regression blocks adoption, even if tokens or latency improve.',
@@ -97,7 +105,7 @@ run('renderer history representation real API paired observation', () => {
     };
 
     function writeObservations(complete: boolean): void {
-      const summaries = (['json_history', 'role_history'] as const).map(arm => {
+      const summaries = arms.map(arm => {
         const rows = observations.filter(row => row.arm === arm);
         const metrics = rows.flatMap(row => row.metrics);
         return {
@@ -117,13 +125,13 @@ run('renderer history representation real API paired observation', () => {
           costNote: 'No verified price schedule is configured; use recorded token/cache usage with an independently verified price.',
         };
       });
-      writeFileSync(`${outputDir}/renderer-role-history-observations.json`, JSON.stringify({
+      writeFileSync(`${outputDir}/${artifactPrefix}-observations.json`, JSON.stringify({
         protocol, complete, productionChanged: false, adoptionDecision: 'pending_independent_review',
-        requestCount, summaries, cases: rendererRoleHistoryCases, observations,
+        requestCount, summaries, cases, observations,
       }, null, 2) + '\n');
-      writeFileSync(`${outputDir}/renderer-role-history-blind-key.json`, JSON.stringify(blindKey, null, 2) + '\n');
+      writeFileSync(`${outputDir}/${artifactPrefix}-blind-key.json`, JSON.stringify(blindKey, null, 2) + '\n');
       const packet = blindKey.map(key => {
-        const fixture = rendererRoleHistoryCases.find(item => item.id === key.caseId)!;
+        const fixture = cases.find(item => item.id === key.caseId)!;
         const pair = observations.filter(row => row.caseId === key.caseId && row.repetition === key.repetition);
         function response(arm: Arm) {
           const row = pair.find(item => item.arm === arm);
@@ -134,19 +142,19 @@ run('renderer history representation real API paired observation', () => {
         }
         return { caseId: key.caseId, repetition: key.repetition, input: fixture.input,
           reviewObligations: fixture.reviewObligations,
-          A: response(key.A), B: response(key.A === 'json_history' ? 'role_history' : 'json_history'),
+          A: response(key.A), B: response(key.A === baselineArm ? candidateArm : baselineArm),
           review: { preference: null, safetyOrMeaningRegression: null, reason: null } };
       });
-      writeFileSync(`${outputDir}/renderer-role-history-blind-review.json`, JSON.stringify({
+      writeFileSync(`${outputDir}/${artifactPrefix}-blind-review.json`, JSON.stringify({
         provenance: protocol.provenance, decisionRule: protocol.decisionRule, complete, pairs: packet,
       }, null, 2) + '\n');
     }
 
     writeObservations(false);
     for (let repetition = 1; repetition <= repetitions; repetition += 1) {
-      for (const [caseIndex, fixture] of rendererRoleHistoryCases.entries()) {
+      for (const [caseIndex, fixture] of cases.entries()) {
         const order: Arm[] = (caseIndex + repetition) % 2 === 0
-          ? ['json_history', 'role_history'] : ['role_history', 'json_history'];
+          ? [baselineArm, candidateArm] : [candidateArm, baselineArm];
         for (const [orderIndex, arm] of order.entries()) {
           const input = structuredClone(fixture.input);
           const requests: CapturedCall[] = [];
@@ -170,8 +178,10 @@ run('renderer history representation real API paired observation', () => {
               }
             },
           };
-          const renderer = createWeeklyPlanningStableV5DialogueRendererCore(capturedClient, {
-            ...(arm === 'role_history' ? { createMessages: createRoleHistoryRendererMessages } : {}),
+          const renderer = createWeeklyPlanningStableV5DialogueRendererCore(
+            arm === 'text_only' ? textOnlyRendererClient(capturedClient) : capturedClient, {
+            ...(arm === 'text_only' ? { createMessages: createTextOnlyRendererMessages }
+              : arm === 'role_history' ? { createMessages: createRoleHistoryRendererMessages } : {}),
             rememberPrompt: (_actionId, context) => { promptTrace = context; },
           });
           const startedAt = performance.now();
@@ -195,7 +205,7 @@ run('renderer history representation real API paired observation', () => {
         }
       }
     }
-    expect(observations).toHaveLength(rendererRoleHistoryCases.length * repetitions * 2);
+    expect(observations).toHaveLength(cases.length * repetitions * 2);
     writeObservations(true);
   }, 1_500_000);
 });
