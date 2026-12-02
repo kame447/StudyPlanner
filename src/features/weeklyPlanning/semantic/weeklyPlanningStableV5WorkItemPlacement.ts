@@ -68,6 +68,7 @@ function eligibleDates(params: {
     params.dates.includes(date)
     && !excluded.has(date)
     && (!params.item.requiredDate || date === params.item.requiredDate)
+    && (!params.item.recurrenceWeek || (date >= params.item.recurrenceWeek.startDate && date <= params.item.recurrenceWeek.endDate))
     && (!hardDateBound?.startDate || date >= hardDateBound.startDate)
     && (!hardDateBound?.endDate || date <= hardDateBound.endDate));
 }

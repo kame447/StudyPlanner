@@ -173,6 +173,29 @@ describe('accepted memory session projection', () => {
     expect(result.input?.movableWorkItems[0].estimatedMinutes).toBe(20);
   });
 
+  it('keeps a recurring workload allocated to its own week after session projection', () => {
+    const sourceCompilation = compilation();
+    const item = sourceCompilation.input!.movableWorkItems[0];
+    const weeks = [{ startDate: '2026-08-17', endDate: '2026-08-23' },
+      { startDate: '2026-08-24', endDate: '2026-08-30' }];
+    sourceCompilation.input!.horizon.endDate = weeks[1].endDate;
+    sourceCompilation.input!.movableWorkItems = weeks.map((recurrenceWeek, index) => ({
+      ...item, id: `item:${index}`, recurrenceWeek,
+    }));
+    const result = applyAcceptedMemorySessionProjectionV5({
+      compilation: sourceCompilation, graph: graph(),
+      acceptedSpacedProposal: proposal('spaced_memory_practice'), acceptedCalibrationProposal: null,
+    });
+    const items = result.input!.movableWorkItems;
+    expect(new Set(items.map(item => item.id)).size).toBe(14);
+    for (const week of weeks) {
+      const allocated = items.filter(item => item.recurrenceWeek?.startDate === week.startDate);
+      expect(allocated).toHaveLength(7);
+      expect(allocated.every(item => item.recurrenceWeek?.endDate === week.endDate)).toBe(true);
+      expect(allocated.reduce((sum, item) => sum + item.quantity.amount, 0)).toBe(220);
+    }
+  });
+
   it('does not sessionize before the strategy is accepted', () => {
     const result = applyAcceptedMemorySessionProjectionV5({
       compilation: compilation(), graph: graph(), acceptedSpacedProposal: null,

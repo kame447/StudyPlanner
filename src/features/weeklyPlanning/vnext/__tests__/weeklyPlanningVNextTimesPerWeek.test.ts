@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { startOfCalendarWeek } from '../../semantic/weeklyPlanningCalendarResolver';
 import { applyWeeklyPlanningVNextTurn, createEmptyWeeklyPlanningVNextState } from '../semantic/weeklyPlanningVNextTransaction';
 import { projectWeeklyPlanningVNext } from '../projection/weeklyPlanningVNextProjection';
 import { compileWeeklyPlanningVNextSchedulerInput, createWeeklyPlanningVNextSchedulerContext } from '../projection/weeklyPlanningVNextSchedulerGraph';
@@ -10,7 +11,7 @@ import type { VNextAddFact, WeeklyPlanningVNextState } from '../weeklyPlanningVN
 const CURRENT = '2026-11-02';
 const empty = { patch: [], remove: [], relate: [], defer: [] };
 
-function state(options: { kind: string; count: number | null; perOccurrence?: boolean }): WeeklyPlanningVNextState {
+function state(options: { kind: string; count: number | null; perOccurrence?: boolean; start?: string; end?: string; weekStartsOn?: 'monday' | 'sunday' }): WeeklyPlanningVNextState {
   const add: VNextAddFact[] = [
     { kind: 'task', localId: 'kobun', category: 'study', title: '古文単語の暗記' },
     { kind: 'workload', localId: 'w', taskRef: { localId: 'kobun' }, componentRef: null, quantityRole: 'target', amount: 30, unitCode: 'minute',
@@ -18,22 +19,27 @@ function state(options: { kind: string; count: number | null; perOccurrence?: bo
     { kind: 'recurrence', localId: 'r', taskRef: { localId: 'kobun' }, targetRef: { localId: 'kobun' }, recurrenceKind: options.kind as never,
       count: options.count, days: [] },
   ];
+  if (options.start && options.end) {
+    const { start, end } = options;
+    add.push({ kind: 'planning_window', localId: 'window', windowKind: 'absolute', value: `${start}/${end}`, start, end,
+      yearBasis: { start: { origin: 'explicit', source: 'user_text', reference: start }, end: { origin: 'explicit', source: 'user_text', reference: end } } });
+  }
   const result = applyWeeklyPlanningVNextTurn(createEmptyWeeklyPlanningVNextState(), { ...empty, add }, {
-    expectedRevision: 0, acceptedDate: CURRENT, weekStartsOn: 'monday', planningHorizon: { startDate: '2026-11-02', endDate: '2026-11-08' },
-    defaultPlanningHorizon: { startDate: '2026-11-02', endDate: '2026-11-08' }, conversationId: 'times', turnId: 't', turnKey: 't', sourceText: 'synthetic' });
+    expectedRevision: 0, acceptedDate: CURRENT, weekStartsOn: options.weekStartsOn ?? 'monday', planningHorizon: { startDate: '2026-11-02', endDate: '2026-11-08' },
+    defaultPlanningHorizon: { startDate: '2026-11-02', endDate: '2026-11-08' }, conversationId: 'times', turnId: 't', turnKey: 't', sourceText: options.start && options.end ? `${options.start}から${options.end}まで` : 'synthetic' });
   if (result.status !== 'applied') throw new Error(JSON.stringify(result));
   return result.state;
 }
 
-function plan(s: WeeklyPlanningVNextState) {
+function plan(s: WeeklyPlanningVNextState, weekStartsOn: 'monday' | 'sunday' = 'monday', notBeforeDate = CURRENT) {
   const projection = projectWeeklyPlanningVNext(s);
   const context = createWeeklyPlanningVNextSchedulerContext({ state: s, ownerId: 'owner', selectedDate: CURRENT,
     requestContext: { currentDate: CURRENT, currentTime: '09:00', notBeforeDate: CURRENT, notBeforeTime: '09:00', timeZone: 'Asia/Tokyo',
-      weekStartsOn: 'monday', startedAtIso: `${CURRENT}T00:00:00.000Z` } });
+      weekStartsOn, startedAtIso: `${CURRENT}T00:00:00.000Z` } });
   const compiled = compileWeeklyPlanningVNextSchedulerInput({ state: s, projection, context });
   if (compiled.status !== 'compiled' || !compiled.compilation.input) throw new Error(`not compiled: ${compiled.status}`);
   const scheduled = scheduleWeeklyPlanningStableV5Preview({ input: compiled.compilation.input, graph: compiled.placementGraph, plans: [], monthEvents: [],
-    scheduleTemplates: [], notBefore: { date: CURRENT, time: '09:00' } });
+    scheduleTemplates: [], notBefore: { date: notBeforeDate, time: '09:00' } });
   if (scheduled.status !== 'ready') throw new Error(`not scheduled: ${scheduled.status}`);
   return { items: compiled.compilation.input.movableWorkItems, candidates: scheduled.candidates };
 }
@@ -67,5 +73,47 @@ describe('"N times a week" with a known amount per session reaches the plan', ()
     expect(plan(state({ kind: 'times_per_week', count: 4, perOccurrence: false })).items).toHaveLength(1);
     expect(plan(state({ kind: 'daily', count: null })).items).toHaveLength(7);
     expect(plan(state({ kind: 'weekdays', count: null })).items).toHaveLength(5);
+  });
+});
+
+describe('each calendar week owns its own recurring occurrences (#1149)', () => {
+  it.each([
+    { end: '2026-11-15', weeks: 2 },
+    { end: '2026-11-29', weeks: 4 },
+  ])('places four 30-minute sessions in every week of a $weeks-week window', ({ end, weeks }) => {
+    const { items, candidates } = plan(state({ kind: 'times_per_week', count: 4, start: CURRENT, end }));
+    expect(items).toHaveLength(4 * weeks);
+    expect(new Set(items.map(item => item.id)).size).toBe(items.length);
+    expect(candidates).toHaveLength(4 * weeks);
+    expect(candidates.every(candidate => candidate.durationMinutes === 30)).toBe(true);
+    const counts = new Map<string | null, number>();
+    for (const candidate of candidates) {
+      const week = startOfCalendarWeek(candidate.date);
+      counts.set(week, (counts.get(week) ?? 0) + 1);
+    }
+    expect([...counts.values()]).toEqual(Array(weeks).fill(4));
+  });
+
+  it('keeps a weekly count of one across multiple weeks', () => {
+    const { candidates } = plan(state({ kind: 'times_per_week', count: 1, start: CURRENT, end: '2026-11-15' }));
+    expect(candidates.map(candidate => startOfCalendarWeek(candidate.date))).toEqual(['2026-11-02', '2026-11-09']);
+  });
+
+  it('does not reschedule occurrences in an already elapsed week into the next week', () => {
+    const { candidates } = plan(state({ kind: 'times_per_week', count: 4, start: CURRENT, end: '2026-11-15' }),
+      'monday', '2026-11-09');
+    expect(candidates).toHaveLength(4);
+    expect(candidates.every(candidate => startOfCalendarWeek(candidate.date) === '2026-11-09')).toBe(true);
+  });
+
+  it('uses the configured Sunday week boundary and clamps a partial week as before', () => {
+    const { candidates } = plan(state({ kind: 'times_per_week', count: 4, start: '2026-11-05', end: '2026-11-14',
+      weekStartsOn: 'sunday' }), 'sunday');
+    const counts = new Map<string | null, number>();
+    for (const candidate of candidates) {
+      const week = startOfCalendarWeek(candidate.date, 'sunday');
+      counts.set(week, (counts.get(week) ?? 0) + 1);
+    }
+    expect([...counts.entries()]).toEqual([['2026-11-01', 3], ['2026-11-08', 4]]);
   });
 });

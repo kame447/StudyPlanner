@@ -9,7 +9,7 @@ import type {
   WorkloadFact,
 } from './weeklyPlanningFactGraph';
 import type { GenericPlanningWorkItem } from './weeklyPlanningGenericWorkItems';
-import { listCalendarDatesInclusive } from './weeklyPlanningCalendarResolver';
+import { listCalendarDatesInclusive, startOfCalendarWeek, type CalendarWeekStartsOn } from './weeklyPlanningCalendarResolver';
 import {
   resolveWeeklyPlanningCalendarRecurrenceDatesV5,
 } from './weeklyPlanningRecurrenceCalendarV5';
@@ -77,6 +77,7 @@ function recurringPerOccurrenceSlices(params: {
   graph: WeeklyPlanningSchedulerDistributionGraphViewV5;
   item: GenericPlanningWorkItem;
   dates: readonly string[];
+  weekStartsOn: CalendarWeekStartsOn;
   hardDateBounds: readonly WeeklyPlanningSchedulerHardDateBoundV5[];
 }): GenericPlanningWorkItem[] {
   const workload = params.graph.workloads.find(
@@ -110,15 +111,26 @@ function recurringPerOccurrenceSlices(params: {
     dates: boundedDates,
   });
   if (recurrence.kind === 'times_per_week' && recurrenceResolution.invalidDays.length === 0) {
-    // "N times in the period" fixes how many sessions there are but not which days: N copies with no required date, and
-    // placement chooses the days. A count that is not a whole number of at least 2 leaves the single item as it was.
-    const count = Number.isInteger(recurrence.count) ? Math.min(Number(recurrence.count), boundedDates.length) : 0;
-    if (count < 2) return [params.item];
-    return Array.from({ length: count }, (_, index) => ({
-      ...params.item,
-      id: `${params.item.id}:recurrence:${recurrence.id}:${index + 1}`,
-      sourceFactRefs: [...new Set([...params.item.sourceFactRefs, recurrence.id])],
-    }));
+    if (!Number.isInteger(recurrence.count) || Number(recurrence.count) < 1) return [params.item];
+    const weeks = new Map<string, string[]>();
+    for (const date of boundedDates) {
+      const weekStart = startOfCalendarWeek(date, params.weekStartsOn);
+      if (!weekStart) continue;
+      const week = weeks.get(weekStart) ?? [];
+      week.push(date);
+      weeks.set(weekStart, week);
+    }
+    const multiWeek = weeks.size > 1;
+    // Preserve the existing single-week one-item identity and day-count cap.
+    if (!multiWeek && Math.min(Number(recurrence.count), boundedDates.length) < 2) return [params.item];
+    // Each calendar week owns its count, but placement still chooses the actual days.
+    return [...weeks.entries()].flatMap(([weekStart, dates]) =>
+      Array.from({ length: Math.min(Number(recurrence.count), dates.length) }, (_, index) => ({
+        ...params.item,
+        id: `${params.item.id}:recurrence:${recurrence.id}:${multiWeek ? `${weekStart}:` : ''}${index + 1}`,
+        ...(multiWeek ? { recurrenceWeek: { startDate: dates[0], endDate: dates[dates.length - 1] } } : {}),
+        sourceFactRefs: [...new Set([...params.item.sourceFactRefs, recurrence.id])],
+      })));
   }
   if (
     recurrenceResolution.calendarDates === null
@@ -393,6 +405,7 @@ export function distributeGenericSchedulerWorkItemsV5(params: {
   items: readonly GenericPlanningWorkItem[];
   startDate: string;
   endDate: string;
+  weekStartsOn?: CalendarWeekStartsOn;
   hardDateBounds?: readonly WeeklyPlanningSchedulerHardDateBoundV5[];
   preferredSessionMinutes?: number | null;
   sessionDurationEstimates?: readonly EffortEstimateFact[];
@@ -404,18 +417,21 @@ export function distributeGenericSchedulerWorkItemsV5(params: {
         graph: params.graph,
         item,
         dates,
+        weekStartsOn: params.weekStartsOn ?? 'monday',
         hardDateBounds: params.hardDateBounds ?? [],
       }));
   const dayDistributed = dates.length === 0
     ? recurrenceDistributed
     : recurrenceDistributed.flatMap((item) => {
+        const week = item.recurrenceWeek;
+        const itemDates = week ? dates.filter(date => date >= week.startDate && date <= week.endDate) : dates;
         const explicit = explicitContentSessionSlices({
-          graph: params.graph, item, dates, estimates: params.sessionDurationEstimates ?? [],
+          graph: params.graph, item, dates: itemDates, estimates: params.sessionDurationEstimates ?? [],
         });
         if (explicit) return explicit;
         if (item.requiredDate) return [item];
         return isDistributableDiscreteItem(item)
-          ? distributedSlices({ graph: params.graph, item, dates })
+          ? distributedSlices({ graph: params.graph, item, dates: itemDates })
           : [item];
       });
   const sessionDistributed = dayDistributed.flatMap((item) =>

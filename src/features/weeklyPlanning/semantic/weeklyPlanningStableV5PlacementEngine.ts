@@ -47,11 +47,8 @@ function isPastRecurringOccurrence(params: {
   graph: WeeklyPlanningPlacementGraphViewV5;
   notBefore?: WeeklyPlanningPlacementNotBeforeV5;
 }): boolean {
-  if (
-    !params.notBefore
-    || !params.item.requiredDate
-    || params.item.requiredDate >= params.notBefore.date
-  ) {
+  const lastDate = params.item.requiredDate ?? params.item.recurrenceWeek?.endDate;
+  if (!params.notBefore || !lastDate || lastDate >= params.notBefore.date) {
     return false;
   }
   return params.graph.workloads.some((workload) =>
