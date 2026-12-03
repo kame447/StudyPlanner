@@ -85,13 +85,24 @@ const contrastCases: RecallCase[] = [
     rationale: 'An explicit recall request on a new topic without a typed task yet.' },
 ];
 
-type Discovery = 'typed_only' | 'typed_plus_lexical_mention';
+type Discovery = 'typed_only' | 'typed_plus_lexical_mention' | 'typed_plus_semantic';
 
 /** Evaluation only: reuse #732's normalized scope containment idea as a retrieval hint,
  * never as a production semantic/scope authority. Do not include source text or infer intent. */
-function discoverScopeHints(testCase: RecallCase, discovery: Discovery): string[] {
+function discoverScopeHints(testCase: RecallCase, discovery: Discovery, semanticIds: readonly string[] = []): string[] {
   const typed = vnextRelevantScopeKeys([...testCase.activeTitles, testCase.starterTitle]);
   if (discovery === 'typed_only') return typed;
+  if (discovery === 'typed_plus_semantic') {
+    const eligible = new Map(testCase.records
+      .filter(record => record.ownerId === OWNER && record.origin === 'user_confirmed' && record.status === 'active')
+      .map(record => [record.id, record]));
+    const keys = semanticIds.flatMap(id => {
+      const record = eligible.get(id);
+      const key = record ? projectUserPlanningContextScopeV2(record).key : null;
+      return key === null ? [] : [key];
+    });
+    return [...typed, ...keys];
+  }
   const query = normalizeUserPlanningContextScopeKeyV2(testCase.utterance);
   const mentioned = testCase.records
     .filter(record => record.ownerId === OWNER && record.origin === 'user_confirmed' && record.status === 'active')
@@ -104,8 +115,8 @@ function discoverScopeHints(testCase: RecallCase, discovery: Discovery): string[
   return [...typed, ...mentioned];
 }
 
-function observe(testCase: RecallCase, discovery: Discovery = 'typed_only') {
-  const relevantScopeKeys = discoverScopeHints(testCase, discovery);
+function observe(testCase: RecallCase, discovery: Discovery = 'typed_only', semanticIds: readonly string[] = []) {
+  const relevantScopeKeys = discoverScopeHints(testCase, discovery, semanticIds);
   // The production VNext adapter's owner/confirmation filter precedes the shared candidate selector.
   // Run the final production adapter separately; verify candidate-stage eligibility and subset independently.
   const eligibleInput = testCase.records.filter(item => item.ownerId === OWNER && item.origin === 'user_confirmed');
@@ -123,6 +134,21 @@ function observe(testCase: RecallCase, discovery: Discovery = 'typed_only') {
     forbiddenCandidates: candidates.filter(id => testCase.forbidden.includes(id)),
     forbiddenFinal: final.filter(id => testCase.forbidden.includes(id)),
     wireBytes: projected ? new TextEncoder().encode(JSON.stringify(projected)).byteLength : 0,
+  };
+}
+
+function summarize(discovery: Discovery, rows: ReturnType<typeof observe>[]) {
+  const sum = (get: (row: typeof rows[number]) => number) => rows.reduce((total, row) => total + get(row), 0);
+  const required = sum(row => row.required);
+  const candidateMisses = sum(row => row.missingCandidates.length);
+  const projectionMisses = sum(row => row.missingProjection.length);
+  return {
+    discovery, required, candidateHits: required - candidateMisses, finalHits: required - candidateMisses - projectionMisses,
+    candidateMisses, projectionMisses, irrelevantCandidates: sum(row => row.irrelevantCandidates.length),
+    irrelevantFinal: sum(row => row.irrelevantFinal.length),
+    // Some gold labels are intentionally optional. Report unclassified selections separately, not as precision errors.
+    unclassifiedFinal: sum(row => row.final.length - (row.required - row.missingCandidates.length - row.missingProjection.length)
+      - row.irrelevantFinal.length - row.forbiddenFinal.length), totalWireBytes: sum(row => row.wireBytes), rows,
   };
 }
 
@@ -173,20 +199,62 @@ describe('VNext confirmed memory scope discovery comparison (#294)', () => {
         expect(row.forbiddenFinal, row.id).toEqual([]);
         expect(row.final.every(id => row.candidates.includes(id)), row.id).toBe(true);
       }
-      const sum = (get: (row: typeof rows[number]) => number) => rows.reduce((total, row) => total + get(row), 0);
-      const required = sum(row => row.required);
-      const candidateMisses = sum(row => row.missingCandidates.length);
-      const projectionMisses = sum(row => row.missingProjection.length);
-      return {
-        discovery, required, candidateHits: required - candidateMisses, finalHits: required - candidateMisses - projectionMisses,
-        candidateMisses, projectionMisses, irrelevantCandidates: sum(row => row.irrelevantCandidates.length),
-        irrelevantFinal: sum(row => row.irrelevantFinal.length),
-        // Some gold labels are intentionally optional. Report unclassified selections separately, not as precision errors.
-        unclassifiedFinal: sum(row => row.final.length - (row.required - row.missingCandidates.length - row.missingProjection.length)
-          - row.irrelevantFinal.length - row.forbiddenFinal.length), totalWireBytes: sum(row => row.wireBytes), rows,
-      };
+      return summarize(discovery, rows);
     });
     expect(variants[0].required).toBe(variants[1].required);
     console.info('MEMORY_SCOPE_DISCOVERY_COMPARISON', JSON.stringify({ cases: corpus.length, variants }));
   });
+});
+
+
+// The old #732 implementation is intentionally not a production dependency.
+// Supply a local, pinned adapter only for this opt-in comparison on synthetic data.
+interface SemanticRecallAdapter {
+  discover(input: { ownerId: string; records: readonly UserPlanningContextRecordV1[]; query: string }): Promise<readonly string[]>;
+  dispose(): Promise<void>;
+}
+
+const semanticAdapterPath = process.env.LAPLANCE_MEMORY_SEMANTIC_EVAL_ADAPTER;
+const runSemantic = semanticAdapterPath ? describe : describe.skip;
+runSemantic('VNext semantic memory scope discovery comparison (#294)', () => {
+  it('compares the same gold using bounded semantic candidate IDs as scope hints', async () => {
+    const corpus = [...cases, ...contrastCases];
+    validateGold(corpus);
+    const start = performance.now();
+    const module = await import(/* @vite-ignore */ semanticAdapterPath!) as {
+      createSemanticRecallAdapter: () => Promise<SemanticRecallAdapter>;
+    };
+    const adapter = await module.createSemanticRecallAdapter();
+    const setupMs = performance.now() - start;
+    const semanticRows: ReturnType<typeof observe>[] = [];
+    const rawRows: { id: string; ids: readonly string[]; requiredHits: number; irrelevantHits: number; elapsedMs: number }[] = [];
+    try {
+      for (const testCase of corpus) {
+        const eligible = testCase.records.filter(record =>
+          record.ownerId === OWNER && record.origin === 'user_confirmed' && record.status === 'active');
+        const started = performance.now();
+        const ids = await adapter.discover({ ownerId: OWNER, records: eligible, query: testCase.utterance });
+        const elapsedMs = performance.now() - started;
+        expect(ids.length).toBeLessThanOrEqual(5);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(ids.every(id => eligible.some(record => record.id === id)), testCase.id).toBe(true);
+        const row = observe(testCase, 'typed_plus_semantic', ids);
+        expect(row.forbiddenCandidates, row.id).toEqual([]);
+        expect(row.forbiddenFinal, row.id).toEqual([]);
+        expect(row.final.every(id => row.candidates.includes(id)), row.id).toBe(true);
+        rawRows.push({ id: testCase.id, ids, requiredHits: ids.filter(id => testCase.required.includes(id)).length,
+          irrelevantHits: ids.filter(id => testCase.irrelevant.includes(id)).length, elapsedMs });
+        semanticRows.push(row);
+      }
+      console.info('MEMORY_SEMANTIC_SCOPE_COMPARISON', JSON.stringify({
+        setupMs, rawRows, variants: [
+          summarize('typed_only', corpus.map(testCase => observe(testCase))),
+          summarize('typed_plus_lexical_mention', corpus.map(testCase => observe(testCase, 'typed_plus_lexical_mention'))),
+          summarize('typed_plus_semantic', semanticRows),
+        ],
+      }));
+    } finally {
+      await adapter.dispose();
+    }
+  }, 300_000);
 });
