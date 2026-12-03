@@ -4,6 +4,8 @@ import { WEEKLY_PLANNING_STABLE_V5_DIALOGUE_RENDERER_RESPONSE_FORMAT } from '../
 import { createWeeklyPlanningStableV5DialogueRendererCore } from '../dialogue/weeklyPlanningStableV5AiDialogueRendererCore';
 import { createTextOnlyRendererMessages, textOnlyRendererClient } from './__tests__/weeklyPlanningRendererOutput';
 import { rendererOutputCases } from '../vnext/__tests__/weeklyPlanningRendererOutputCases';
+import { createWeeklyPlanningVNextRuntimeRenderer } from '../vnext/application/weeklyPlanningVNextRuntimeRenderer';
+import type { OpenAiCompatibleClient } from '../../../services/ai/openAiCompatibleClientTypes';
 
 describe('renderer output contract controlled comparison', () => {
   it('uses actual accepted facts and preserves the pending target on fact-noop', () => {
@@ -49,6 +51,11 @@ describe('renderer output contract controlled comparison', () => {
     expect(WEEKLY_PLANNING_STABLE_V5_DIALOGUE_RENDERER_RESPONSE_FORMAT.json_schema.schema.required).toContain('groundingAcknowledgement');
     expect(rememberPrompt.mock.calls[0][1]).toMatchObject({ messages: candidate });
     expect(rememberPrompt.mock.calls[0][1]).not.toHaveProperty('fixedInstructions');
+    const actualCall = vi.fn<OpenAiCompatibleClient['createChatCompletion']>().mockResolvedValue(response);
+    const runtime = createWeeklyPlanningVNextRuntimeRenderer({ createChatCompletion: actualCall }, { canDispatchRecovery: () => true });
+    expect(await runtime.render(input)).toEqual(result);
+    expect(actualCall).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(actualCall.mock.calls[0][0])).toBe(JSON.stringify(sent[0][0]));
     expect(input).toEqual(original);
   });
 });

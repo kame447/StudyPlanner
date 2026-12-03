@@ -37,7 +37,8 @@ export function rendererReply(call) {
   const decision = prompt.applicationDecision;
   const labels = [...(decision.relevantLabels ?? []), decision.previewPromotionControlLabel].filter(Boolean);
   return { actionId: prompt.actionId, actionKind: decision.actionKind, questionCode: decision.questionCode ?? null,
-    groundingAcknowledgement: null, text: `${labels.join('、')}について確認しました。` };
+    ...(call.body.response_format.json_schema.schema.required.includes('groundingAcknowledgement')
+      ? { groundingAcknowledgement: null } : {}), text: `${labels.join('、')}について確認しました。` };
 }
 
 /**

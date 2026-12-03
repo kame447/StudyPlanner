@@ -2,6 +2,8 @@ import { providerFailureFromError } from '../../../../shared/aiProviderFailure';
 import type { ChatMessage, OpenAiCompatibleClient, JsonSchemaResponseFormat } from '../../../services/ai/openAiCompatibleClientTypes';
 import {
   WEEKLY_PLANNING_STABLE_V5_DIALOGUE_RENDERER_RESPONSE_FORMAT,
+  WEEKLY_PLANNING_DIALOGUE_TEXT_RESPONSE_FORMAT,
+  type WeeklyPlanningDialogueOutputContract,
   type WeeklyPlanningStableV5DialogueRenderInput,
   type WeeklyPlanningStableV5DialogueRenderResult,
   type WeeklyPlanningStableV5DialogueRenderer,
@@ -10,6 +12,7 @@ import {
   createWeeklyPlanningStableV5DialoguePrompt,
   weeklyPlanningStableV5DialogueMessages,
   WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_VERSION,
+  WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_PROMPT,
   type WeeklyPlanningStableV5DialoguePrompt,
 } from './weeklyPlanningStableV5DialoguePrompt';
 import {
@@ -44,7 +47,8 @@ function rendererPromptTraceContext(
   sent: ChatMessage[],
 ): Record<string, unknown> {
   // Omit only the known fixed instructions; preserve the actual request's remaining messages.
-  const omitFixedInstructions = sent[0]?.role === 'system'
+  const omitFixedInstructions = prompt.instructionPrompt === WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_PROMPT
+    && sent[0]?.role === 'system'
     && sent[0].content === `${prompt.systemPrompt}\n${prompt.instructionPrompt}`;
   const traced = sent.map((message, index) => ({
     ...message,
@@ -67,12 +71,13 @@ async function requestDialogueRender(params: {
   input: WeeklyPlanningStableV5DialogueRenderInput;
   messages: ChatMessage[];
   maxCompletionTokens: number;
+  responseFormat: JsonSchemaResponseFormat;
 }): Promise<WeeklyPlanningStableV5DialogueRenderResult> {
   const rawResponse = await params.client.createChatCompletion({
     messages: params.messages,
     maxCompletionTokens: params.maxCompletionTokens,
     temperature: 0.4,
-    responseFormat: WEEKLY_PLANNING_STABLE_V5_DIALOGUE_RENDERER_RESPONSE_FORMAT,
+    responseFormat: params.responseFormat,
     purpose: 'weekly_planning_renderer',
   });
   return parseWeeklyPlanningStableV5DialogueRendererResponse(rawResponse, params.input);
@@ -162,6 +167,7 @@ async function verifyRecoveryReply(params: {
 export function createWeeklyPlanningStableV5DialogueRendererCore(
   client: OpenAiCompatibleClient,
   options: {
+    outputContract?: WeeklyPlanningDialogueOutputContract;
     canDispatchRecovery?: () => boolean;
     rememberPrompt?: (actionId: string, context: Record<string, unknown>) => void;
     createMessages?: (
@@ -173,7 +179,11 @@ export function createWeeklyPlanningStableV5DialogueRendererCore(
   return {
     async render(input) {
       try {
-        const prompt = createWeeklyPlanningStableV5DialoguePrompt(input);
+        const outputContract = options.outputContract ?? 'legacy_ack';
+        const responseFormat = outputContract === 'text_only'
+          ? WEEKLY_PLANNING_DIALOGUE_TEXT_RESPONSE_FORMAT
+          : WEEKLY_PLANNING_STABLE_V5_DIALOGUE_RENDERER_RESPONSE_FORMAT;
+        const prompt = createWeeklyPlanningStableV5DialoguePrompt(input, outputContract);
         const baseMessages = options.createMessages
           ? options.createMessages(prompt, input)
           : weeklyPlanningStableV5DialogueMessages(prompt);
@@ -190,7 +200,7 @@ export function createWeeklyPlanningStableV5DialogueRendererCore(
         let budgetRetried = false;
         try {
           initial = await requestDialogueRender({
-            client, input, messages: baseMessages, maxCompletionTokens: WEEKLY_PLANNING_RENDERER_MAX_COMPLETION_TOKENS,
+            client, input, messages: baseMessages, responseFormat, maxCompletionTokens: WEEKLY_PLANNING_RENDERER_MAX_COMPLETION_TOKENS,
           });
         } catch (error) {
           const failure = providerFailureFromError(error);
@@ -207,7 +217,7 @@ export function createWeeklyPlanningStableV5DialogueRendererCore(
           };
           try {
             initial = await requestDialogueRender({
-              client, input, messages: baseMessages,
+              client, input, messages: baseMessages, responseFormat,
               maxCompletionTokens: WEEKLY_PLANNING_RENDERER_BUDGET_RETRY_MAX_COMPLETION_TOKENS,
             });
             (promptContext.outputBudgetRetry as Record<string, unknown>).result = initial.status;
@@ -245,6 +255,7 @@ export function createWeeklyPlanningStableV5DialogueRendererCore(
           client,
           input,
           messages: repairMessages,
+          responseFormat,
           maxCompletionTokens: WEEKLY_PLANNING_RENDERER_MAX_COMPLETION_TOKENS,
         });
       } catch (error) {

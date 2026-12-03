@@ -72,12 +72,18 @@ it.each([
       userText: activeUserText, selectedDate: '2026-10-13', plans: [], scheduleTemplates: [],
       requestContext: createWeeklyPlanningTurnRequestContext({ startedAtIso: STARTED, timeZone: 'Asia/Tokyo', weekStartsOn: 'monday' }) } };
   const semantic = ['{}', activeReading];
-  const sent: Array<{ messages: { content: string }[]; response_format?: { json_schema?: { name?: string } } }> = [];
+  const sent: Array<{ messages: { content: string }[]; response_format?: { json_schema?: { name?: string; schema?: { required?: string[] } } } }> = [];
   vi.stubGlobal('fetch', async (_url: RequestInfo | URL, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as (typeof sent)[number];
     sent.push(body);
-    const content = body.response_format?.json_schema?.name === VNEXT_PROVIDER_RESPONSE_FORMAT.json_schema.name
+    let content = body.response_format?.json_schema?.name === VNEXT_PROVIDER_RESPONSE_FORMAT.json_schema.name
       ? semantic.shift() : await successfulWeeklyPlanningRendererCompletion(body);
+    if (body.response_format?.json_schema?.name === 'weekly_planning_stable_v5_dialogue_response') {
+      expect(body.response_format.json_schema.schema?.required).toEqual(['actionId', 'actionKind', 'questionCode', 'text']);
+      expect(body.messages[0].content).not.toContain('groundingAcknowledgement');
+      const { groundingAcknowledgement: _unused, ...visible } = JSON.parse(content!);
+      content = JSON.stringify(visible);
+    }
     return Response.json({ model: 'gpt-6-luna', choices: [{ message: { content } }] });
   });
   const executed = await executeDurableVNextTurn(env, payload, async (_request, send) => send());
@@ -88,6 +94,18 @@ it.each([
   })]);
   expect(checkpoint?.vnext.pendingStudyRecordQuestion).toEqual(recordOnly ? undefined : studyRecordQuestion);
   expect(readWeeklyPlanningStableV5DebugTrace('chat:request:1')).toEqual([]);
+  const rendererRequest = sent.find(body => body.response_format?.json_schema?.name === 'weekly_planning_stable_v5_dialogue_response');
+  const rendererTrace = executed.result.dialogueRendererTrace;
+  if (!recordOnly) {
+    expect(rendererRequest).toBeDefined();
+    expect(rendererTrace?.request?.promptContext).toMatchObject({ rendererOutputContract: 'text_only' });
+    expect(rendererTrace?.response.status).toBe('rendered');
+    expect(JSON.parse(rendererTrace!.response.rawResponse!)).not.toHaveProperty('groundingAcknowledgement');
+    // The actual runtime's selected provider contract survives the same bounded diagnostics path.
+    rendererTrace!.request!.promptContext = { ...rendererTrace!.request!.promptContext as Record<string, unknown>,
+      futureRendererContractField: sentinel,
+      ...(oversized ? { futureLargeRendererField: 'renderer-large-value-'.repeat(8_000) } : {}) };
+  }
   const events = executed.result.debugTraceEvents!;
   expect(events.map(event => event.stage)).toEqual(expect.arrayContaining(['semantic_provider_request', 'semantic_provider_response', 'semantic_validation_result']));
   // A future field must reach storage without any schema being updated for it.
@@ -115,6 +133,12 @@ it.each([
   const queued = listWeeklyPlanningTraceOutboxItems({ userId: 'alice', conversationId: ids.logicalConversationId });
   expect(queued).toHaveLength(1);
   expect(JSON.stringify(queued)).toContain(sentinel);
+  if (!recordOnly && !oversized) {
+    expect(queued[0].input.dialogueRendererTrace?.request?.promptContext).toMatchObject({
+      rendererOutputContract: 'text_only', futureRendererContractField: sentinel,
+    });
+    expect(queued[0].input.dialogueRendererTrace?.response.rawResponse).toBe(rendererTrace!.response.rawResponse);
+  }
   if (recurring) {
     expect(sent[0].messages[0].content).toContain(VNEXT_RECURRENCE_REQUIREMENT);
     expect(JSON.stringify(queued)).toContain(VNEXT_RECURRENCE_REQUIREMENT);
@@ -145,6 +169,16 @@ it.each([
   expect(prepared.entries).toHaveLength(1);
   expect(measureWeeklyPlanningTraceJsonBytes(prepared.entries[0])).toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.maxDocumentBytes);
   expect(JSON.stringify(prepared)).not.toContain('server-key');
+  if (!recordOnly && !oversized) {
+    const stored = (prepared.entries[0].diagnostics as Record<string, unknown>).dialogueRenderer;
+    expect(stored).toMatchObject({ request: { promptContext: {
+      rendererOutputContract: 'text_only', futureRendererContractField: sentinel,
+    } }, response: { rawResponse: rendererTrace!.response.rawResponse } });
+  }
+  if (!recordOnly && oversized) {
+    const stored = (prepared.entries[0].diagnostics as Record<string, unknown>).dialogueRenderer;
+    expect(stored).toMatchObject({ request: { promptContext: { traceTruncated: true } } });
+  }
   if (recurring) {
     expect(entry.aiInterpreter.rawResponses[1].text).toContain('earliest_start');
     expect(JSON.stringify(prepared)).toContain('earliest_start');
