@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { selectUserPlanningContextCandidatesV2 } from '../../userPlanningContext/userPlanningContextPromptSelectionV2Core';
+import { normalizeUserPlanningContextScopeKeyV2, projectUserPlanningContextScopeV2, selectUserPlanningContextCandidatesV2 } from '../../userPlanningContext/userPlanningContextPromptSelectionV2Core';
 import type { UserPlanningContextRecordV1 } from '../../userPlanningContext/userPlanningContextTypes';
 import { selectVNextConfirmedUserContext, vnextRelevantScopeKeys } from '../vnext/weeklyPlanningVNextConfirmedUserContext';
 import { vnextRealApiConversations } from './vnextRealApiConversations';
@@ -71,8 +71,41 @@ const cases: RecallCase[] = [
     rationale: 'No eligible confirmed record remains; a recalled record cannot be revived.' },
 ];
 
-function observe(testCase: RecallCase) {
-  const relevantScopeKeys = vnextRelevantScopeKeys([...testCase.activeTitles, testCase.starterTitle]);
+// Additional fixed contrast cases: mentioning a label is not sufficient evidence of relevance,
+// and a semantically related topic need not contain the label. These are analyst-authored, not human-reviewed.
+const contrastCases: RecallCase[] = [
+  { id: 'explicit-exclusion', utterance: '今日は数学はやらないので、英語の長文を優先したいです。',
+    activeTitles: ['英語'], records: pool, required: [english.id], irrelevant: [math.id], forbidden: blocked,
+    rationale: 'Math is explicitly excluded; a known English concern is relevant to the chosen activity.' },
+  { id: 'subject-paraphrase', utterance: '前に覚えてもらった苦手分野のうち、場合の数や確率の文章題を優先したいです。',
+    activeTitles: [], records: pool, required: [math.id], irrelevant: [english.id], forbidden: blocked,
+    rationale: 'The user requests the stored concern without using its subject label.' },
+  { id: 'explicit-new-english-topic', utterance: '英語の長文を読む練習をしたいです。前に覚えてもらった苦手分野を使ってください。',
+    activeTitles: [], records: pool, required: [english.id], irrelevant: [math.id], forbidden: blocked,
+    rationale: 'An explicit recall request on a new topic without a typed task yet.' },
+];
+
+type Discovery = 'typed_only' | 'typed_plus_lexical_mention';
+
+/** Evaluation only: reuse #732's normalized scope containment idea as a retrieval hint,
+ * never as a production semantic/scope authority. Do not include source text or infer intent. */
+function discoverScopeHints(testCase: RecallCase, discovery: Discovery): string[] {
+  const typed = vnextRelevantScopeKeys([...testCase.activeTitles, testCase.starterTitle]);
+  if (discovery === 'typed_only') return typed;
+  const query = normalizeUserPlanningContextScopeKeyV2(testCase.utterance);
+  const mentioned = testCase.records
+    .filter(record => record.ownerId === OWNER && record.origin === 'user_confirmed' && record.status === 'active')
+    .map(record => projectUserPlanningContextScopeV2(record).key)
+    .filter((key): key is string => key !== null)
+    .filter(key => {
+      const normalized = normalizeUserPlanningContextScopeKeyV2(key);
+      return normalized.length > 0 && query.includes(normalized);
+    });
+  return [...typed, ...mentioned];
+}
+
+function observe(testCase: RecallCase, discovery: Discovery = 'typed_only') {
+  const relevantScopeKeys = discoverScopeHints(testCase, discovery);
   // The production VNext adapter's owner/confirmation filter precedes the shared candidate selector.
   // Run the final production adapter separately; verify candidate-stage eligibility and subset independently.
   const eligibleInput = testCase.records.filter(item => item.ownerId === OWNER && item.origin === 'user_confirmed');
@@ -93,20 +126,24 @@ function observe(testCase: RecallCase) {
   };
 }
 
+function validateGold(corpus: readonly RecallCase[]) {
+  for (const testCase of corpus) {
+    expect(testCase.utterance.length).toBeGreaterThan(0);
+    expect(testCase.rationale.length).toBeGreaterThan(0);
+    const labelled = [...testCase.required, ...testCase.irrelevant, ...testCase.forbidden];
+    expect(new Set(labelled).size).toBe(labelled.length);
+    expect(labelled.every(id => testCase.records.some(record => record.id === id))).toBe(true);
+    for (const id of testCase.required) {
+      const required = testCase.records.find(record => record.id === id);
+      expect(required).toMatchObject({ ownerId: OWNER, status: 'active', origin: 'user_confirmed' });
+    }
+  }
+}
+
 describe('VNext confirmed memory candidate recall baseline (#294)', () => {
   it('measures candidate misses separately from projection loss using fixed necessary-memory gold', () => {
-    for (const testCase of cases) {
-      expect(testCase.utterance.length).toBeGreaterThan(0);
-      expect(testCase.rationale.length).toBeGreaterThan(0);
-      const labelled = [...testCase.required, ...testCase.irrelevant, ...testCase.forbidden];
-      expect(new Set(labelled).size).toBe(labelled.length);
-      expect(labelled.every(id => testCase.records.some(record => record.id === id))).toBe(true);
-      for (const id of testCase.required) {
-        const required = testCase.records.find(record => record.id === id);
-        expect(required).toMatchObject({ ownerId: OWNER, status: 'active', origin: 'user_confirmed' });
-      }
-    }
-    const rows = cases.map(observe);
+    validateGold(cases);
+    const rows = cases.map(testCase => observe(testCase));
     const totalRequired = rows.reduce((sum, row) => sum + row.required, 0);
     const candidateMisses = rows.reduce((sum, row) => sum + row.missingCandidates.length, 0);
     const projectionMisses = rows.reduce((sum, row) => sum + row.missingProjection.length, 0);
@@ -122,5 +159,34 @@ describe('VNext confirmed memory candidate recall baseline (#294)', () => {
       cases: rows.length, totalRequired, candidateHits: totalRequired - candidateMisses,
       finalHits: totalRequired - candidateMisses - projectionMisses, candidateMisses, projectionMisses, rows,
     }));
+  });
+});
+
+describe('VNext confirmed memory scope discovery comparison (#294)', () => {
+  it('compares a lexical mention hint against typed-only scope using the same candidate and wire selectors', () => {
+    const corpus = [...cases, ...contrastCases];
+    validateGold(corpus);
+    const variants = (['typed_only', 'typed_plus_lexical_mention'] as const).map(discovery => {
+      const rows = corpus.map(testCase => observe(testCase, discovery));
+      for (const row of rows) {
+        expect(row.forbiddenCandidates, row.id).toEqual([]);
+        expect(row.forbiddenFinal, row.id).toEqual([]);
+        expect(row.final.every(id => row.candidates.includes(id)), row.id).toBe(true);
+      }
+      const sum = (get: (row: typeof rows[number]) => number) => rows.reduce((total, row) => total + get(row), 0);
+      const required = sum(row => row.required);
+      const candidateMisses = sum(row => row.missingCandidates.length);
+      const projectionMisses = sum(row => row.missingProjection.length);
+      return {
+        discovery, required, candidateHits: required - candidateMisses, finalHits: required - candidateMisses - projectionMisses,
+        candidateMisses, projectionMisses, irrelevantCandidates: sum(row => row.irrelevantCandidates.length),
+        irrelevantFinal: sum(row => row.irrelevantFinal.length),
+        // Some gold labels are intentionally optional. Report unclassified selections separately, not as precision errors.
+        unclassifiedFinal: sum(row => row.final.length - (row.required - row.missingCandidates.length - row.missingProjection.length)
+          - row.irrelevantFinal.length - row.forbiddenFinal.length), totalWireBytes: sum(row => row.wireBytes), rows,
+      };
+    });
+    expect(variants[0].required).toBe(variants[1].required);
+    console.info('MEMORY_SCOPE_DISCOVERY_COMPARISON', JSON.stringify({ cases: corpus.length, variants }));
   });
 });
