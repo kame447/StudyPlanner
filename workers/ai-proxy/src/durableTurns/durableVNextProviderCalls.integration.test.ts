@@ -42,15 +42,15 @@ function harness(turn = payload()) {
       record = structuredClone(next);
     } };
   let dispatchCount = 0;
-  const execute: DurableTurnExecute = (raw, dispatch, ip, deadline) => executeDurableVNextJob(env, JSON.parse(raw),
-    (request, send) => { dispatchCount++; return dispatch(request, send); }, ip, deadline);
+  const execute: DurableTurnExecute = (raw, dispatch, ip, deadline, contract) => executeDurableVNextJob(env, JSON.parse(raw),
+    (request, send) => { dispatchCount++; return dispatch(request, send); }, ip, deadline, contract ?? 'legacy_ack');
   return { input: { ownerId: 'alice', conversationId: 'chat', requestId: turn.input.traceRequestId!,
       baseRevision: turn.input.inputStateRevision ?? 0, startedAt, payload: JSON.stringify(turn) },
     create: () => new DurableTurnJob(storage, () => startedAt), execute,
     read: () => record, dispatches: () => dispatchCount,
     failCompletionOnce: () => { failCompletion = true; } };
 }
-function provider(options: { firstGate?: Promise<void>; onFirstSend?: () => void; failure?: 'semantic' | 'renderer' } = {}) {
+function provider(options: { firstGate?: Promise<void>; onFirstSend?: () => void; legacyRenderer?: boolean; failure?: 'semantic' | 'renderer' } = {}) {
   const calls: { schema: string; fingerprint: string; bytes: number }[] = [];
   const send = vi.fn(async (_url: unknown, init?: RequestInit) => {
     const raw = init!.body as string;
@@ -64,7 +64,10 @@ function provider(options: { firstGate?: Promise<void>; onFirstSend?: () => void
       return Response.json({ error: { message: 'synthetic unavailable' } }, { status: 503 });
     }
     let content = native ? semantic : isFocused ? focused : await successfulWeeklyPlanningRendererCompletion(body);
-    if (schema === rendererSchema) {
+    if (schema === rendererSchema && options.legacyRenderer) {
+      expect(body.response_format.json_schema.schema.required).toContain('groundingAcknowledgement');
+      expect(body.messages[0].content).toContain('groundingAcknowledgement');
+    } else if (schema === rendererSchema) {
       expect(body.response_format.json_schema.schema.required).toEqual(['actionId', 'actionKind', 'questionCode', 'text']);
       expect(Object.keys(body.response_format.json_schema.schema.properties)).toEqual(['actionId', 'actionKind', 'questionCode', 'text']);
       expect(body.messages[0].content).not.toContain('groundingAcknowledgement');
@@ -91,7 +94,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(
 
 it('counts a normal production VNext job', async () => {
   const p = provider(); const h = harness(); const job = h.create();
-  await job.accept(h.input); await job.run(h.execute);
+  await job.accept(h.input, 'text_only'); await job.run(h.execute);
   const checkpoint = parseWeeklyPlanningVNextSessionCheckpoint({ raw: output(h).checkpointAfter!, ownerId: 'alice', weekStartDate: week });
   expect(checkpoint?.vnext.state.graph.tasks.map(t => t.title)).toEqual(['数学']);
   expectRequests(p, h, [nativeSchema, rendererSchema]);
@@ -102,52 +105,73 @@ it('shares simultaneous accept/alarm invocations through the existing job', asyn
   const sent = new Promise<void>(r => { entered = r; });
   const p = provider({ firstGate: new Promise<void>(r => { release = r; }), onFirstSend: entered });
   const h = harness(); const job = h.create();
-  await job.accept(h.input); const first = job.run(h.execute);
+  await job.accept(h.input, 'text_only'); const first = job.run(h.execute);
   await sent;
-  await job.accept(h.input); const second = job.run(h.execute);
+  await job.accept(h.input, 'text_only'); const second = job.run(h.execute);
   expect(second).toBe(first); release(); await Promise.all([first, second]); output(h);
   expectRequests(p, h, [nativeSchema, rendererSchema]);
 });
 it('reuses completed receipt after duplicate acceptance and a fresh job instance', async () => {
   const p = provider(); const h = harness(); const job = h.create();
-  await job.accept(h.input); await job.run(h.execute); const before = h.read()!.result;
+  await job.accept(h.input, 'text_only'); await job.run(h.execute); const before = h.read()!.result;
   const sent = p.calls.length; const resumed = h.create();
-  expect((await resumed.accept(h.input)).status).toBe('completed'); await resumed.run(h.execute);
+  expect((await resumed.accept(h.input, 'text_only')).status).toBe('completed'); await resumed.run(h.execute);
   expect(p.calls).toHaveLength(sent); expect(h.read()!.result).toBe(before);
   expectRequests(p, h, [nativeSchema, rendererSchema]);
 });
 it('replays the real journal after result persistence is interrupted', async () => {
   const p = provider(); const h = harness(); const job = h.create(); h.failCompletionOnce();
-  await job.accept(h.input); await expect(job.run(h.execute)).rejects.toThrow('Durable turn storage operation failed');
+  await job.accept(h.input, 'text_only'); await expect(job.run(h.execute)).rejects.toThrow('Durable turn storage operation failed');
   expect(h.read()?.status).toBe('running'); expect(h.read()?.journal?.every(e => e.status === 'completed')).toBe(true);
+  expect(h.read()?.rendererOutputContract).toBe('text_only');
   const sent = p.calls.length; await h.create().run(h.execute); output(h);
   expect(p.calls).toHaveLength(sent); expectRequests(p, h, [nativeSchema, rendererSchema], 4);
 });
+it('replays a pre-upgrade legacy renderer journal after accepting the duplicate on the new deployment', async () => {
+  const p = provider({ legacyRenderer: true }); const h = harness();
+  const previous = h.create(); h.failCompletionOnce();
+  await previous.accept(h.input);
+  await expect(previous.run(h.execute)).rejects.toThrow('Durable turn storage operation failed');
+  expect(h.read()?.rendererOutputContract).toBeUndefined();
+  expect(h.read()?.journal?.every(entry => entry.status === 'completed')).toBe(true);
+  // Independently captured on 1708f32b (old deployed contract), using this fixture and TZ=UTC.
+  expect(h.read()?.journal?.map(entry => entry.fingerprint)).toEqual([
+    'f8217f686a82d43a67066f58087935320c0556ca4115921ce40bd07c989a8732',
+    '5eb53740dd9e0f0e50d488fbaa3e91113714bf13b3547a8b5e46a97eb062ea89',
+  ]);
+
+  const resumed = h.create();
+  expect((await resumed.accept(h.input, 'text_only')).status).toBe('running');
+  expect(h.read()?.rendererOutputContract).toBeUndefined();
+  await resumed.run(h.execute);
+  output(h);
+  expectRequests(p, h, [nativeSchema, rendererSchema], 4);
+});
 it('sends nothing when cancelled before execution', async () => {
   const p = provider(); const h = harness(); const job = h.create();
-  await job.accept(h.input); await job.cancel(h.input); await job.run(h.execute);
+  await job.accept(h.input, 'text_only'); await job.cancel(h.input); await job.run(h.execute);
   expect(h.read()?.failure).toBe('cancelled'); expectRequests(p, h, []);
 });
 it('does not expose another owner receipt or dispatch for that owner', async () => {
   const p = provider(); const h = harness(); const job = h.create();
-  await job.accept(h.input);
+  await job.accept(h.input, 'text_only');
   await expect(job.accept({ ...h.input, ownerId: 'bob' })).rejects.toThrow('owner_mismatch');
   expect(h.read()?.identity.ownerId).toBe('alice'); expectRequests(p, h, []);
 });
 it.each(['semantic', 'renderer'] as const)('counts %s failure without extra recovery dispatch', async failure => {
   const p = provider({ failure }); const h = harness(); const job = h.create();
-  await job.accept(h.input); await job.run(h.execute); output(h);
+  await job.accept(h.input, 'text_only'); await job.run(h.execute); output(h);
   const sent = p.calls.length; await h.create().run(h.execute);
   expect(p.calls).toHaveLength(sent);
   expectRequests(p, h, failure === 'semantic' ? [nativeSchema] : [nativeSchema, rendererSchema]);
 });
 it('counts the focused next-turn path on its saved checkpoint', async () => {
   const p = provider(); const first = harness(); const job = first.create();
-  await job.accept(first.input); await job.run(first.execute);
+  await job.accept(first.input, 'text_only'); await job.run(first.execute);
   const next = payload(); next.checkpoint = output(first).checkpointAfter;
   next.input.traceRequestId = 'chat:request:2'; next.input.inputStateRevision = 2; next.input.userText = '1枚5分';
   p.calls.length = 0;
   const second = harness(next); const secondJob = second.create();
-  await secondJob.accept(second.input); await secondJob.run(second.execute); output(second);
+  await secondJob.accept(second.input, 'text_only'); await secondJob.run(second.execute); output(second);
   expectRequests(p, second, [focusedSchema, rendererSchema]);
 });

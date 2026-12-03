@@ -1,3 +1,4 @@
+import type { WeeklyPlanningDialogueOutputContract } from '../../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextV5Boundary';
 import { createWeeklyPlanningVNextRuntimeRenderer } from '../../../../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextRuntimeRenderer';
 import { executeIsolatedWeeklyPlanningVNextTurn } from '../../../../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextIsolatedTurn';
 import type { WeeklyPlanningVNextDurableTurnInput } from '../../../../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextDurableTurn';
@@ -18,6 +19,7 @@ export function executeDurableVNextTurn(
   dispatch: Parameters<DurableTurnExecute>[1],
   sourceIp?: string,
   deadlineAt?: number,
+  rendererOutputContract: WeeklyPlanningDialogueOutputContract = 'text_only',
 ) {
   const { userId, conversationId, traceRequestId } = payload.input;
   const client = createDurableTurnProvider(env, userId, dispatch, sourceIp, deadlineAt);
@@ -27,7 +29,7 @@ export function executeDurableVNextTurn(
     focusedRequestId: () => `${traceRequestId}:focused`,
   });
   return executeIsolatedWeeklyPlanningVNextTurn(payload, { client, interpret,
-    createRenderer: options => createWeeklyPlanningVNextRuntimeRenderer(client, options),
+    createRenderer: options => createWeeklyPlanningVNextRuntimeRenderer(client, options, rendererOutputContract),
     consultation: createWeeklyPlanningVNextConsultation(client) });
 }
 

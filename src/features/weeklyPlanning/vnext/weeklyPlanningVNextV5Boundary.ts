@@ -66,6 +66,7 @@ export {
   WEEKLY_PLANNING_PREVIEW_PROMOTION_CONTROL_LABEL,
 } from '../dialogue/weeklyPlanningStableV5DialogueContext';
 export type {
+  WeeklyPlanningDialogueOutputContract,
   WeeklyPlanningStableV5DialogueQuestionIntent,
   WeeklyPlanningStableV5DialogueRenderer,
   WeeklyPlanningStableV5DialogueRenderInput,

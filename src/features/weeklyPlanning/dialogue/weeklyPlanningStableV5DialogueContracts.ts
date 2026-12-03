@@ -265,6 +265,8 @@ export type WeeklyPlanningStableV5DialogueRenderResult =
     };
 
 export interface WeeklyPlanningStableV5DialogueRenderer {
+  /** Optional diagnostic identity of the selected provider contract, not planning authority. */
+  readonly outputContract?: WeeklyPlanningDialogueOutputContract;
   render(
     input: WeeklyPlanningStableV5DialogueRenderInput,
   ): Promise<WeeklyPlanningStableV5DialogueRenderResult>;
