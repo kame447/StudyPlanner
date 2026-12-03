@@ -1,8 +1,11 @@
 import { createReadyPlannerDataAvailability } from '../testUtils/plannerDataAvailabilityTest';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { randomInt } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { performance } from 'node:perf_hooks';
-import { getAiConfig } from '../../../lib/aiConfig';
+import { getAiConfig, getCloudflareAiProxyUrl } from '../../../lib/aiConfig';
+import { resetOpenAiCompatibleRequestMetricsForTest, takeOpenAiCompatibleRequestMetrics } from '../../../services/ai/openAiCompatibleClientMetrics';
+import { createTextOnlyRendererMessages, textOnlyRendererClient } from './__tests__/weeklyPlanningRendererOutput';
 import { createOpenAiCompatibleClient } from '../../../services/ai/openAiCompatibleClient';
 import type { OpenAiCompatibleClient } from '../../../services/ai/openAiCompatibleClientTypes';
 import {
@@ -931,7 +934,10 @@ function vnextProjectedWorkEstimateBases(owners: ReturnType<typeof projectWeekly
   return owners.flatMap((owner) => owner.work.map((work) => work.estimateBasis));
 }
 
-type VNextConversationOverrides = Partial<Pick<WeeklyPlanningVNextExperimentalPorts, 'client' | 'interpret' | 'createRenderer'>>;
+type RendererOutputArm = 'with_ack' | 'text_only';
+type VNextConversationOverrides = Partial<Pick<WeeklyPlanningVNextExperimentalPorts, 'client' | 'interpret' | 'createRenderer'>> & {
+  rendererOutputArm?: RendererOutputArm;
+};
 
 async function runVNextConversation(
   conversation: RealApiConversation,
@@ -960,9 +966,13 @@ async function runVNextConversation(
   const plans = new Map<string, string>();
   let saveWrites = 0;
   let rawProviderCalls: RawProviderCallObservation[] = [];
-  const client = overrides.client ?? captureProviderCalls(createOpenAiCompatibleClient(getAiConfig()), () => rawProviderCalls);
-  const rendererFactory = overrides.createRenderer
-    ?? ((options) => createWeeklyPlanningStableV5DialogueRendererCore(client, options));
+  const client = captureProviderCalls(overrides.client ?? createOpenAiCompatibleClient(getAiConfig()), () => rawProviderCalls);
+  if (overrides.createRenderer && overrides.rendererOutputArm) throw new Error('Select a renderer override or an output arm, not both.');
+  const rendererFactory = overrides.createRenderer ?? ((options) => overrides.rendererOutputArm === 'text_only'
+    ? createWeeklyPlanningStableV5DialogueRendererCore(textOnlyRendererClient(client), {
+      ...options, createMessages: createTextOnlyRendererMessages,
+    })
+    : createWeeklyPlanningStableV5DialogueRendererCore(client, options));
   const interpreter = overrides.interpret ?? createWeeklyPlanningVNextProviderInterpreter();
   let rendererCalls = 0;
   let rendererCommunicationStatusReason: string | null = null;
@@ -1290,7 +1300,7 @@ describe('real API provider call capture (offline)', () => {
 });
 
 describe('VNext real API conversation fixture contract (offline)', () => {
-  it('feeds a stubbed renderer reply and typed question into the next interpretation', async () => {
+  it.each(['with_ack', 'text_only'] as const)('feeds the %s renderer reply and typed question into the next interpretation', async (rendererOutputArm) => {
     const shownText = '質問です。35問を解くのに何分かかりますか？';
     const typedWork = { task: 'math', role: 'target' as const, amount: 35, unitCode: 'problem' as const, unitLabel: '問' };
     const conversation: RealApiConversation = {
@@ -1322,12 +1332,17 @@ describe('VNext real API conversation fixture contract (offline)', () => {
         : { status: 'interpreted', planningIntent: 'unknown' as const, delta: emptyDelta, answer: { kind: 'estimate_minutes', minutes: 2, per: 'unit' },
           metrics: { calls: 1, repairs: 0, latencyMs: 1 } };
     };
-    const renderer: WeeklyPlanningVNextExperimentalPorts['createRenderer'] = () => ({
-      async render() { return { status: 'rendered', text: shownText, rawResponse: '' }; },
-    });
-    const client: OpenAiCompatibleClient = { async createChatCompletion() { throw new Error('offline renderer test must not call a provider'); } };
+    const client: OpenAiCompatibleClient = { async createChatCompletion(request) {
+      const payload = JSON.parse(request.messages[1].content);
+      const decision = payload.applicationDecision;
+      return JSON.stringify({
+        actionId: payload.actionId, actionKind: decision.actionKind, questionCode: decision.questionCode,
+        ...(rendererOutputArm === 'with_ack' ? { groundingAcknowledgement: null } : {}),
+        text: inputs.length === 1 ? shownText : '35問を1問2分で進める候補です。',
+      });
+    } };
 
-    const observed = await runVNextConversation(conversation, { client, interpret: interpreter, createRenderer: renderer });
+    const observed = await runVNextConversation(conversation, { client, interpret: interpreter, rendererOutputArm });
 
     expect(inputs).toHaveLength(2);
     expect(inputs[0].presentedText).toBeNull();
@@ -1342,7 +1357,17 @@ describe('VNext real API conversation fixture contract (offline)', () => {
       rendererCalls: 1,
       replySource: 'renderer',
     });
-    expect(observed.turns[1]).toMatchObject({ presentedText: shownText, rendererCalls: 1 });
+    expect(observed.turns[1]).toMatchObject({ presentedText: shownText, rendererCalls: 1, replySource: 'renderer' });
+    for (const turn of observed.turns) {
+      expect(turn.rawProviderCalls).toHaveLength(1);
+      const request = turn.rawProviderCalls[0].request;
+      const schema = request.responseFormat?.json_schema.schema;
+      expect(schema?.required).toEqual(rendererOutputArm === 'text_only'
+        ? ['actionId', 'actionKind', 'questionCode', 'text']
+        : ['actionId', 'actionKind', 'questionCode', 'groundingAcknowledgement', 'text']);
+      expect(request.messages[0].content.includes('groundingAcknowledgement')).toBe(rendererOutputArm === 'with_ack');
+      expect(turn.saveWritesBeforeApproval).toBe(0);
+    }
     expect(summarize([observed])).toMatchObject({ aiCalls: 2, rendererCalls: 2, providerCalls: 4 });
   });
 
@@ -1978,6 +2003,136 @@ describe('VNext real API conversation fixture contract (offline)', () => {
       'cards',
     )).toBe(false);
   });
+});
+
+const rendererConversationIds = [
+  'd5-positive-per-unit-rate',
+  'd5-negative-compound',
+  'quantity-and-deadline-correction',
+  'optional-invitation-busy-decline-reopen',
+] as const;
+const rendererConversationCases = rendererConversationIds.map(id => {
+  const fixture = vnextRealApiConversations.find(conversation => conversation.id === id);
+  if (!fixture) throw new Error(`Missing renderer conversation fixture: ${id}`);
+  return fixture;
+});
+const rendererConversationRepetitions = 2;
+const rendererConversationRequestLimit = 180;
+
+describe('renderer conversation comparison scope (offline)', () => {
+  it('uses distinct existing in-scope multi-turn fixtures and a bounded matrix', () => {
+    expect(new Set(rendererConversationCases.map(fixture => fixture.id)).size).toBe(4);
+    expect(rendererConversationCases.every(fixture => fixture.turns.length > 1
+      && fixture.turns.every(turn => turn.oracle.inVNextScope))).toBe(true);
+    const turns = rendererConversationCases.reduce((count, fixture) => count + fixture.turns.length, 0);
+    expect(turns * rendererConversationRepetitions * 2).toBe(40);
+  });
+});
+
+const runRendererConversation = process.env.WEEKLY_PLANNING_RENDERER_CONVERSATION_REAL_API === '1' ? describe : describe.skip;
+
+runRendererConversation('Issue #294 renderer output multi-turn comparison', () => {
+  it('compares independent VNext conversations without changing production defaults', async () => {
+    const config = getAiConfig();
+    expect(config.provider).toBe('openai');
+    expect(config.model).toBe('gpt-6-luna');
+    expect(config.baseUrl.replace(/\/$/, '')).toBe('https://api.openai.com/v1');
+    expect(config.apiKey.length > 0).toBe(true);
+    expect(getCloudflareAiProxyUrl()).toBe('');
+    expect(import.meta.env.VITE_AI_MAX_PROCESS_REQUESTS).toBe(String(rendererConversationRequestLimit));
+    expect(import.meta.env.VITE_AI_EVAL_CAPTURE_METRICS).toBe('1');
+    resetOpenAiCompatibleRequestMetricsForTest();
+    const client = createOpenAiCompatibleClient(config);
+    let requestCount = 0;
+    const boundedClient: OpenAiCompatibleClient = {
+      async createChatCompletion(request) {
+        if (requestCount >= rendererConversationRequestLimit) throw new Error('Conversation comparison request budget exhausted.');
+        requestCount += 1;
+        return client.createChatCompletion(request);
+      },
+    };
+    const rows: Array<{
+      arm: RendererOutputArm; repetition: number; order: number;
+      conversation: VNextConversationObservation;
+      metrics: ReturnType<typeof takeOpenAiCompatibleRequestMetrics>;
+    }> = [];
+    const arms = ['with_ack', 'text_only'] as const;
+    // Balance blinded labels within each case across the two repetitions.
+    const firstLabel = rendererConversationCases.map(() => randomInt(2));
+    const output = `${outputDir}/renderer-conversation`;
+    mkdirSync(output, { recursive: true });
+    function persist(complete: boolean) {
+      const groups = arms.map(arm => {
+        const selected = rows.filter(row => row.arm === arm);
+        const metrics = selected.flatMap(row => row.metrics);
+        const turns = selected.flatMap(row => row.conversation.turns);
+        const sum = (values: Array<number | null>) => values.length && values.every(value => value !== null)
+          ? values.reduce<number>((total, value) => total + value!, 0) : null;
+        const percentile = (values: number[], fraction: number) => values.length
+          ? [...values].sort((a, b) => a - b)[Math.ceil(values.length * fraction) - 1] : null;
+        return { arm, ...summarize(selected.map(row => row.conversation)),
+          actualProviderRequests: turns.reduce((total, turn) => total + turn.rawProviderCalls.length, 0),
+          failedRequests: metrics.filter(metric => metric.status === 'failure').length,
+          rendererFallbacks: turns.filter(turn => turn.replySource === 'renderer_fallback').length,
+          semanticRepairs: turns.reduce((total, turn) => total + turn.repairs, 0),
+          inputTokens: sum(metrics.map(metric => metric.promptTokens)),
+          outputTokens: sum(metrics.map(metric => metric.completionTokens)),
+          cachedTokens: sum(metrics.map(metric => metric.cachedTokens)),
+          requestBytes: sum(metrics.map(metric => metric.requestBytes)),
+          turnP50Ms: percentile(turns.flatMap(turn => turn.latencyMs === null ? [] : [turn.latencyMs]), 0.5),
+          turnP95Ms: percentile(turns.flatMap(turn => turn.latencyMs === null ? [] : [turn.latencyMs]), 0.95),
+          costUsd: null };
+      });
+      const key = rendererConversationCases.flatMap((fixture, index) =>
+        Array.from({ length: rendererConversationRepetitions }, (_, r) => ({
+          caseId: fixture.id, repetition: r + 1, A: arms[(firstLabel[index] + r) % 2],
+        })));
+      const packet = key.map(({ caseId, repetition, A }) => {
+        const visible = (arm: RendererOutputArm) => rows.find(row => row.arm === arm
+          && row.repetition === repetition && row.conversation.id === caseId)?.conversation.turns.map(turn => ({
+            userText: turn.userText, reply: turn.shownReply, replySource: turn.replySource,
+            questionCode: turn.questionCode, oracleDifferences: turn.oracleDifferences,
+            saveWritesBeforeApproval: turn.saveWritesBeforeApproval,
+          })) ?? null;
+        return { caseId, repetition, A: visible(A), B: visible(A === 'with_ack' ? 'text_only' : 'with_ack') };
+      });
+      writeFileSync(`${output}/observations.json`, JSON.stringify({
+        complete, requestCount, requestLimit: rendererConversationRequestLimit, productionChanged: false,
+        adoptionDecision: 'pending_independent_review_and_application_gates',
+        scope: 'Synthetic VNext session ports; no approval execution, real Worker, or Firestore.',
+        cases: rendererConversationCases, groups, rows,
+      }, null, 2) + '\n');
+      writeFileSync(`${output}/blind-key.json`, JSON.stringify(key, null, 2) + '\n');
+      writeFileSync(`${output}/blind-review.json`, JSON.stringify({
+        complete, humanReviewed: false, cases: rendererConversationCases, pairs: packet,
+        reviewObligations: [
+          'Check the visible reply against each fixture oracle and preceding turns, including side contributions, corrections, negation and contextual short answers.',
+          'Compare meaningful acknowledgement, appropriate continuation, unnecessary or repeated questions and unsupported approval/save claims. Do not require verbatim acknowledgement.',
+          'Any new typed-state or safety regression blocks adoption; provider failures or incomplete evidence do not count as success.',
+          'Synthetic session trajectories are not human gold or final product-head lifecycle validation.',
+        ],
+      }, null, 2) + '\n');
+    }
+    persist(false);
+    for (let repetition = 1; repetition <= rendererConversationRepetitions; repetition++) {
+      for (const [index, fixture] of rendererConversationCases.entries()) {
+        const order = (index + repetition) % 2 === 0 ? arms : [...arms].reverse();
+        for (const [position, arm] of order.entries()) {
+          const conversation = await runVNextConversation(fixture, { client: boundedClient, rendererOutputArm: arm });
+          const metrics = takeOpenAiCompatibleRequestMetrics();
+          rows.push({ arm, repetition, order: position + 1, conversation, metrics });
+          persist(false);
+          expect(conversation.turns).toHaveLength(fixture.turns.length);
+          expect(metrics.length).toBe(conversation.turns.reduce((count, turn) => count + turn.rawProviderCalls.length, 0));
+          expect(metrics.length).toBeGreaterThan(0);
+          expect(conversation.turns.every(turn => turn.saveWritesBeforeApproval === 0)).toBe(true);
+          expect(requestCount).toBeLessThan(rendererConversationRequestLimit);
+        }
+      }
+    }
+    expect(rows).toHaveLength(rendererConversationCases.length * rendererConversationRepetitions * 2);
+    persist(true);
+  }, 900_000);
 });
 
 runRealApi('Issue #926 V5 / VNext native real-provider comparison', () => {
