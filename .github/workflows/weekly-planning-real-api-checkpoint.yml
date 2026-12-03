@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'checkpoint = focused stochastic checks; merge-gate = full repeated audit; vnext = #926 native VNext provider and V5/VNext comparison; vnext-worker = #926 real model through the real Worker on the emulator stack (paid, owner-only, one run); renderer-history / renderer-output = paired renderer-only experiments, repetitions=1'
+        description: 'checkpoint = focused stochastic checks; merge-gate = full repeated audit; vnext = #926 native VNext provider and V5/VNext comparison; vnext-worker = #926 real model through the real Worker on the emulator stack (paid, owner-only, one run); renderer-history / renderer-output = paired renderer-only experiments; renderer-conversation = paired VNext sessions, owner dispatch only; repetitions=1'
         required: true
         default: checkpoint
         type: choice
@@ -19,6 +19,7 @@ on:
           - vnext-worker
           - renderer-history
           - renderer-output
+          - renderer-conversation
       repetitions:
         description: 'Run 1-10 independent repetitions in parallel'
         required: true
@@ -64,7 +65,7 @@ jobs:
             fi
           fi
           case "$profile" in
-            checkpoint|merge-gate|smoke|vnext|vnext-worker|renderer-history|renderer-output) ;;
+            checkpoint|merge-gate|smoke|vnext|vnext-worker|renderer-history|renderer-output|renderer-conversation) ;;
             *) echo "unsupported profile: $profile" >&2; exit 1 ;;
           esac
           case "$repetitions" in
@@ -74,8 +75,12 @@ jobs:
             echo "repetitions must be between 1 and 10" >&2
             exit 1
           fi
-          if { [ "$profile" = "renderer-history" ] || [ "$profile" = "renderer-output" ]; } && [ "$repetitions" -ne 1 ]; then
-            echo "renderer comparison requires repetitions=1; it already contains three paired repetitions" >&2
+          if { [ "$profile" = "renderer-history" ] || [ "$profile" = "renderer-output" ] || [ "$profile" = "renderer-conversation" ]; } && [ "$repetitions" -ne 1 ]; then
+            echo "renderer comparison requires repetitions=1; it already contains internal paired repetitions" >&2
+            exit 1
+          fi
+          if [ "$profile" = "renderer-conversation" ] && { [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] || [ "$GITHUB_ACTOR" != "${{ github.repository_owner }}" ]; }; then
+            echo "renderer-conversation requires repository owner workflow dispatch" >&2
             exit 1
           fi
           iterations=$(jq -cn --argjson n "$repetitions" '[range(1; $n + 1)]')
@@ -128,7 +133,7 @@ jobs:
         run: npm run typecheck
 
       - name: Provider smoke
-        if: ${{ env.REAL_API_PROFILE != 'renderer-history' && env.REAL_API_PROFILE != 'renderer-output' }}
+        if: ${{ env.REAL_API_PROFILE != 'renderer-history' && env.REAL_API_PROFILE != 'renderer-output' && env.REAL_API_PROFILE != 'renderer-conversation' }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
@@ -220,6 +225,20 @@ jobs:
           mkdir -p "$WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR"
           node ./node_modules/vitest/vitest.mjs --config vite.config.mjs --maxWorkers=1 run \
             src/features/weeklyPlanning/evals/weeklyPlanningRendererRoleHistory.observation.test.ts \
+            2>&1 | tee "$WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR/run.log"
+
+      - name: Compare renderer output across VNext conversation turns
+        if: ${{ env.REAL_API_PROFILE == 'renderer-conversation' }}
+        shell: bash
+        env:
+          WEEKLY_PLANNING_ISSUE156_REAL_API: '0'
+          WEEKLY_PLANNING_RENDERER_CONVERSATION_REAL_API: '1'
+          VITE_AI_MAX_PROCESS_REQUESTS: '180'
+        run: |
+          set -euo pipefail
+          mkdir -p "$WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR"
+          node ./node_modules/vitest/vitest.mjs --config vite.config.mjs --maxWorkers=1 run \
+            src/features/weeklyPlanning/evals/vnextRealApiComparison.observation.test.ts \
             2>&1 | tee "$WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR/run.log"
 
       # #926: the experimental VNext provider (unwired) and the same synthetic
