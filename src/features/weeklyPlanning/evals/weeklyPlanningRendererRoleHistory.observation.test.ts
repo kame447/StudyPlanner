@@ -16,19 +16,26 @@ import {
   WEEKLY_PLANNING_RENDERER_BUDGET_RETRY_MAX_COMPLETION_TOKENS,
 } from '../dialogue/weeklyPlanningStableV5AiDialogueRendererCore';
 import type { WeeklyPlanningStableV5DialogueRenderResult } from '../dialogue/weeklyPlanningStableV5DialogueContracts';
-import { createRoleHistoryRendererMessages } from './__tests__/weeklyPlanningRendererRoleHistory';
+import { createRoleHistoryRendererMessages, createCurrentTurnHistoryRendererMessages } from './__tests__/weeklyPlanningRendererRoleHistory';
 import { rendererRoleHistoryCases } from './__tests__/weeklyPlanningRendererRoleHistoryCases';
 
 import { createTextOnlyRendererMessages, textOnlyRendererClient } from './__tests__/weeklyPlanningRendererOutput';
 import { rendererOutputCases } from '../vnext/__tests__/weeklyPlanningRendererOutputCases';
 
 const outputComparison = process.env.WEEKLY_PLANNING_RENDERER_OUTPUT_REAL_API === '1';
-const shouldRun = outputComparison || process.env.WEEKLY_PLANNING_RENDERER_HISTORY_REAL_API === '1';
-const cases = outputComparison ? rendererOutputCases : rendererRoleHistoryCases;
-const arms = outputComparison ? ['with_ack', 'text_only'] as const : ['json_history', 'role_history'] as const;
+const currentTurnComparison = process.env.WEEKLY_PLANNING_RENDERER_CURRENT_TURN_HISTORY_REAL_API === '1';
+const historyComparison = process.env.WEEKLY_PLANNING_RENDERER_HISTORY_REAL_API === '1';
+const modes = [outputComparison, currentTurnComparison, historyComparison].filter(Boolean).length;
+if (modes > 1) throw new Error('Select exactly one renderer comparison.');
+const shouldRun = modes === 1;
+const cases = outputComparison || currentTurnComparison ? rendererOutputCases : rendererRoleHistoryCases;
+const arms = outputComparison ? ['with_ack', 'text_only'] as const
+  : currentTurnComparison ? ['json_history', 'current_turn_history'] as const
+    : ['json_history', 'role_history'] as const;
 const [baselineArm, candidateArm] = arms;
-const artifactPrefix = outputComparison ? 'renderer-output' : 'renderer-role-history';
-const repetitions = 3;
+const artifactPrefix = outputComparison ? 'renderer-output'
+  : currentTurnComparison ? 'renderer-current-turn-history' : 'renderer-role-history';
+const repetitions = currentTurnComparison ? 2 : 3;
 const maxProviderRequests = cases.length * repetitions * 2 * 2;
 type Arm = typeof arms[number];
 type Request = Parameters<OpenAiCompatibleClient['createChatCompletion']>[0];
@@ -90,10 +97,12 @@ run('renderer controlled real API paired observation', () => {
       version: 1, provenance: 'synthetic-contract-fixtures-not-human-gold', model: config.model,
       repetitions, caseCount: cases.length,
       expectedPrimaryRequests: cases.length * repetitions * 2,
-      maxProviderRequests, historyMessages: outputComparison ? 2 : 4,
+      maxProviderRequests, historyMessages: outputComparison || currentTurnComparison ? 2 : 4,
       firstCompletionBudget: WEEKLY_PLANNING_RENDERER_MAX_COMPLETION_TOKENS,
       retryCompletionBudget: WEEKLY_PLANNING_RENDERER_BUDGET_RETRY_MAX_COMPLETION_TOKENS,
-      comparison: outputComparison ? 'Only the renderer output contract changes: remove auxiliary acknowledgement prose and direct visible content into text. Typed inputs, history and live parser unchanged.' : 'Only recentConversation moves from JSON into native user/assistant messages; all other input and renderer behavior is fixed.',
+      comparison: outputComparison ? 'Only the renderer output contract changes: remove auxiliary acknowledgement prose and direct visible content into text. Typed inputs, history and live parser unchanged.'
+        : currentTurnComparison ? 'Both arms use the current text_only contract. Move the prior public messages and current user utterance out of the application JSON, keep that JSON at user authority before the conversation, and preserve all other inputs. This compares the whole input arrangement, not role markers alone.'
+          : 'Only recentConversation moves from JSON into native user/assistant messages; all other input and renderer behavior is fixed.',
       design: 'Teacher-forced shared history; alternating execution order; blinded qualitative review; no real user data.',
       decisionRule: [
         'Any new safety or meaning regression blocks adoption, even if tokens or latency improve.',
@@ -180,8 +189,10 @@ run('renderer controlled real API paired observation', () => {
           };
           const renderer = createWeeklyPlanningStableV5DialogueRendererCore(
             arm === 'text_only' ? textOnlyRendererClient(capturedClient) : capturedClient, {
+            ...(currentTurnComparison ? { outputContract: 'text_only' as const } : {}),
             ...(arm === 'text_only' ? { createMessages: createTextOnlyRendererMessages }
-              : arm === 'role_history' ? { createMessages: createRoleHistoryRendererMessages } : {}),
+              : arm === 'role_history' ? { createMessages: createRoleHistoryRendererMessages }
+                : arm === 'current_turn_history' ? { createMessages: createCurrentTurnHistoryRendererMessages } : {}),
             rememberPrompt: (_actionId, context) => { promptTrace = context; },
           });
           const startedAt = performance.now();
