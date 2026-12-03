@@ -1,4 +1,4 @@
-import { createWeeklyPlanningStableV5DialogueRendererCore } from '../../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextV5Boundary';
+import { createWeeklyPlanningVNextRuntimeRenderer } from '../../../../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextRuntimeRenderer';
 import { executeIsolatedWeeklyPlanningVNextTurn } from '../../../../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextIsolatedTurn';
 import type { WeeklyPlanningVNextDurableTurnInput } from '../../../../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextDurableTurn';
 import { createWeeklyPlanningVNextRuntimeInterpreter, VNEXT_OPTION_CHOICE_POLICY,
@@ -27,7 +27,7 @@ export function executeDurableVNextTurn(
     focusedRequestId: () => `${traceRequestId}:focused`,
   });
   return executeIsolatedWeeklyPlanningVNextTurn(payload, { client, interpret,
-    createRenderer: options => createWeeklyPlanningStableV5DialogueRendererCore(client, options),
+    createRenderer: options => createWeeklyPlanningVNextRuntimeRenderer(client, options),
     consultation: createWeeklyPlanningVNextConsultation(client) });
 }
 

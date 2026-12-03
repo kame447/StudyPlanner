@@ -63,7 +63,14 @@ function provider(options: { firstGate?: Promise<void>; onFirstSend?: () => void
     if ((options.failure === 'semantic' && native) || (options.failure === 'renderer' && !native && !isFocused)) {
       return Response.json({ error: { message: 'synthetic unavailable' } }, { status: 503 });
     }
-    const content = native ? semantic : isFocused ? focused : await successfulWeeklyPlanningRendererCompletion(body);
+    let content = native ? semantic : isFocused ? focused : await successfulWeeklyPlanningRendererCompletion(body);
+    if (schema === rendererSchema) {
+      expect(body.response_format.json_schema.schema.required).toEqual(['actionId', 'actionKind', 'questionCode', 'text']);
+      expect(Object.keys(body.response_format.json_schema.schema.properties)).toEqual(['actionId', 'actionKind', 'questionCode', 'text']);
+      expect(body.messages[0].content).not.toContain('groundingAcknowledgement');
+      const { groundingAcknowledgement: _unused, ...reply } = JSON.parse(content);
+      content = JSON.stringify(reply);
+    }
     return Response.json({ model: 'gpt-6-luna', choices: [{ message: { content } }] });
   });
   vi.stubGlobal('fetch', send);

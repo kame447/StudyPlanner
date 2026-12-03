@@ -272,9 +272,17 @@ export interface WeeklyPlanningStableV5DialogueRenderer {
 
 type JsonSchemaObject = Record<string, unknown>;
 
+export type WeeklyPlanningDialogueOutputContract = 'legacy_ack' | 'text_only';
+
 function stringSchema(): JsonSchemaObject {
   return { type: 'string' };
 }
+
+const rendererIdentityProperties = {
+  actionId: stringSchema(),
+  actionKind: { type: 'string', enum: ['question', 'status', 'preview_ready'] },
+  questionCode: { anyOf: [stringSchema(), { type: 'null' }] },
+};
 
 export const WEEKLY_PLANNING_STABLE_V5_DIALOGUE_RENDERER_RESPONSE_FORMAT: JsonSchemaResponseFormat = {
   type: 'json_schema',
@@ -292,14 +300,7 @@ export const WEEKLY_PLANNING_STABLE_V5_DIALOGUE_RENDERER_RESPONSE_FORMAT: JsonSc
         'text',
       ],
       properties: {
-        actionId: stringSchema(),
-        actionKind: {
-          type: 'string',
-          enum: ['question', 'status', 'preview_ready'],
-        },
-        questionCode: {
-          anyOf: [stringSchema(), { type: 'null' }],
-        },
+        ...rendererIdentityProperties,
         groundingAcknowledgement: {
           anyOf: [
             {
@@ -323,6 +324,21 @@ export const WEEKLY_PLANNING_STABLE_V5_DIALOGUE_RENDERER_RESPONSE_FORMAT: JsonSc
         },
         text: stringSchema(),
       },
+    },
+  },
+};
+
+/** The user-visible text is the sole prose field. Application action identity is unchanged. */
+export const WEEKLY_PLANNING_DIALOGUE_TEXT_RESPONSE_FORMAT: JsonSchemaResponseFormat = {
+  type: 'json_schema',
+  json_schema: {
+    name: 'weekly_planning_stable_v5_dialogue_response',
+    strict: true,
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['actionId', 'actionKind', 'questionCode', 'text'],
+      properties: { ...rendererIdentityProperties, text: stringSchema() },
     },
   },
 };
