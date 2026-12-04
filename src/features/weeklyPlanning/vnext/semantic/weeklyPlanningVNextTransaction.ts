@@ -24,7 +24,7 @@ import {
   createVNextLineageResolver,
   isValidVNextQuantityBasis,
   vnextRangeFixedAmount,
-  resolveVNextEffortBinding,
+  createVNextEffortBindingResolver,
   vnextUnitIdentity,
   vnextLineageIdByFactId,
 } from '../weeklyPlanningVNextWorkIdentity';
@@ -408,6 +408,7 @@ export function applyWeeklyPlanningVNextTurn(
     const old = originalFacts.get(entry.id)?.fact as { workBinding?: VNextEffortWorkBinding | null } | undefined;
     if (replacementId) previousBindings.set(replacementId, old?.workBinding ?? null);
   }
+  let bindEffort: ReturnType<typeof createVNextEffortBindingResolver> | undefined;
   for (const effort of graph.effortEstimates) {
     if (!touchedEfforts.has(effort.id)) continue;
     const location = locations.get(effort.id)!;
@@ -421,7 +422,7 @@ export function applyWeeklyPlanningVNextTurn(
           : previous?.kind === 'observed_pace' ? { workloadFactId: previous.workLineageId }
             : graph.workloads.some(fact => fact.id === targetLeaf) ? { workloadFactId: targetLeaf } : null;
     if (about === null) { effort.workBinding = null; continue; }
-    const binding = resolveVNextEffortBinding(graph, about, next.workRelations);
+    const binding = (bindEffort ??= createVNextEffortBindingResolver(graph, next.workRelations))(about);
     if (!binding) { error('work_unavailable', location.path, effort.id, location.localId); continue; }
     effort.workBinding = binding;
   }
