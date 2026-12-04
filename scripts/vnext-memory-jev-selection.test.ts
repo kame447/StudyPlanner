@@ -92,7 +92,7 @@ describe('VNext Jev relevance evaluation boundary (#294)', () => {
       metadata: { provider: 'openrouter', requestedModel: 'synthetic', servedModel: 'synthetic',
         latencyMs: 10, inputTokens: null, outputTokens: null, costUsd: null, requestBytes: 0, responseBytes: null },
     };
-    const policies: MemoryFallbackPolicy[] = ['typed_baseline', 'empty_on_fallback', 'empty_on_exclusion_signal'];
+    const policies: MemoryFallbackPolicy[] = ['typed_baseline', 'empty_on_fallback', 'empty_on_exclusion_signal', 'targeted_on_exclusion_signal'];
     for (const policy of policies) {
       expect(replayMemoryFallbackPolicy(input, [math.id], attempt, policy)).toEqual({ ids: [english.id], outcome: 'selected' });
       expect(replayMemoryFallbackPolicy(input, [math.id], { ...attempt, decision: 'subset_0', probabilities: { subset_0: 1 } }, policy))
@@ -105,6 +105,29 @@ describe('VNext Jev relevance evaluation boundary (#294)', () => {
       expect(replayMemoryFallbackPolicy(input, [math.id, foreign.id], { ...uncertain, independentMeaning: diagnostic }, 'empty_on_exclusion_signal').ids).toEqual([math.id]);
     }
     expect(replayMemoryFallbackPolicy(input, [math.id, foreign.id], null, 'empty_on_exclusion_signal').ids).toEqual([math.id]);
+    const targeted = { ...uncertain, probabilities: {
+      subset_0: 0.35, subset_1: 0.09, subset_2: 0.5, subset_3: 0.05, abstain: 0.01,
+    } };
+    const resolveTargeted = (result: DecisionProviderAttempt<string> | null) =>
+      replayMemoryFallbackPolicy(input, [math.id, english.id, foreign.id], result, 'targeted_on_exclusion_signal');
+    expect(resolveTargeted(targeted)).toEqual({ ids: [english.id], outcome: 'suppressed_targeted_fallback' });
+    expect(resolveTargeted({ ...targeted, independentMeaning: 0.5, probabilities: {
+      subset_0: 0.70, subset_1: 0.05, subset_2: 0.10, subset_3: 0.14, abstain: 0.01,
+    } })).toEqual({ ids: [english.id], outcome: 'suppressed_targeted_fallback' });
+    expect(resolveTargeted({ ...targeted, probabilities: {
+      subset_0: 0.70, subset_1: 0.05, subset_2: 0.099999, subset_3: 0.140001, abstain: 0.01,
+    } })).toEqual({ ids: [math.id, english.id], outcome: 'abstained_or_invalid' });
+    // Missing, invalid or abstaining probability mass cannot suppress memory.
+    const invalidOrAbstaining: Record<string, number>[] = [
+      { subset_2: 0.9 },
+      { subset_0: 0.35, subset_1: 0.09, subset_2: 0.5, subset_3: 0.05, abstain: 0.5 },
+      { subset_0: 0.05, subset_1: 0.05, subset_2: 0.05, subset_3: 0.05, abstain: 0.8 },
+    ];
+    for (const probabilities of invalidOrAbstaining) {
+      expect(resolveTargeted({ ...targeted, probabilities }).ids).toEqual([math.id, english.id]);
+    }
+    expect(resolveTargeted({ ...targeted, independentMeaning: 0.1 }).ids).toEqual([math.id, english.id]);
+    expect(resolveTargeted(null).ids).toEqual([math.id, english.id]);
     expect(replayMemoryFallbackPolicy(input, [math.id], null, 'empty_on_fallback').ids).toEqual([]);
     expect(replayMemoryFallbackPolicy({ ...input, candidates: [] }, [math.id], null, 'empty_on_fallback')).toEqual({ ids: [], outcome: 'empty_candidates' });
   });
@@ -258,7 +281,7 @@ const fallbackReplayPath = process.env.LAPLANCE_MEMORY_JEV_FALLBACK_REPLAY_LOG;
     validateGold(corpus);
     expect(captured.cases).toBe(corpus.length);
     expect(captured.rows.map(row => row.id)).toEqual(corpus.map(item => item.id));
-    const policies: MemoryFallbackPolicy[] = ['typed_baseline', 'empty_on_fallback', 'empty_on_exclusion_signal'];
+    const policies: MemoryFallbackPolicy[] = ['typed_baseline', 'empty_on_fallback', 'empty_on_exclusion_signal', 'targeted_on_exclusion_signal'];
     const rows = corpus.flatMap((testCase, index) => {
       const row = captured.rows[index];
       const baseline = observe(testCase);
