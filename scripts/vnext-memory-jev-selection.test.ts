@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import { evaluateMemorySelection, resolveMemorySelection, type MemorySelectionInput } from './vnext-memory-jev-selection';
+import type { DecisionProviderAttempt } from '../workers/ai-proxy/src/decision/decisionProvider';
+import { projectUserPlanningContextScopeV2 } from '../src/features/userPlanningContext/userPlanningContextPromptSelectionV2Core';
+import { selectVNextConfirmedUserContext } from '../src/features/weeklyPlanning/vnext/weeklyPlanningVNextConfirmedUserContext';
+import { OWNER, record, math, english, foreign, pool, cases, contrastCases, observe, validateGold, type RecallCase, type SemanticRecallAdapter } from '../src/features/weeklyPlanning/evals/vnextConfirmedMemoryRecallFixture';
+
+const semanticAdapterPath = process.env.LAPLANCE_MEMORY_SEMANTIC_EVAL_ADAPTER;
+
+// Keep candidate discovery, relevance selection and final wire projection distinct.
+// In particular, a selected ID cannot expand back into all records of its scope.
+function projectSelectedMemory(testCase: RecallCase, candidateIds: readonly string[], selectedIds: readonly string[]) {
+  const selected = new Set(selectedIds.filter(id => candidateIds.includes(id)));
+  const records = testCase.records.filter(record => selected.has(record.id));
+  const relevantScopeKeys = records.flatMap(record => {
+    const key = projectUserPlanningContextScopeV2(record).key;
+    return key === null ? [] : [key];
+  });
+  return selectVNextConfirmedUserContext({ ownerId: OWNER, records, relevantScopeKeys });
+}
+
+const memoryInput = (testCase: RecallCase, candidateIds: readonly string[]): MemorySelectionInput => ({
+  currentUserText: testCase.utterance,
+  activeTitles: [...testCase.activeTitles, ...(testCase.starterTitle ? [testCase.starterTitle] : [])],
+  candidates: candidateIds.map(id => {
+    const item = testCase.records.find(record => record.id === id);
+    if (!item || item.ownerId !== OWNER || item.origin !== 'user_confirmed' || item.status !== 'active') {
+      throw new Error('Ineligible memory candidate');
+    }
+    return { id, label: item.label, value: item.value };
+  }),
+});
+
+describe('VNext Jev relevance evaluation boundary (#294)', () => {
+  it('keeps ID selection bounded, distinguishes empty selection from abstention, and prevents scope re-expansion', async () => {
+    const another = record('same-scope', '数学', '計算を先に練習したい');
+    const testCase = { ...cases[0], records: [...pool, another] };
+    const candidateIds = [math.id, another.id];
+    const input = memoryInput(testCase, candidateIds);
+    const transport: typeof fetch = async (_url, options) => {
+      const request = JSON.parse(String(options?.body));
+      expect(request.state).toEqual(input);
+      expect(request.provider).toMatchObject({ zdr: true, data_collection: 'deny' });
+      expect(Object.keys(request.questions.relevance.criteria)).toEqual(['subset_0', 'subset_1', 'subset_2', 'subset_3', 'abstain']);
+      return Response.json({ model: 'typesafe/jev-1.14', answers: {
+        relevance: { type: 'choice', choice: 'subset_1', confidence: 0.9,
+          probabilities: { subset_0: 0.025, subset_1: 0.9, subset_2: 0.025, subset_3: 0.025, abstain: 0.025 } },
+        uncertain: { type: 'noul', noul: 0.1 }, explicit_exclusion: { type: 'noul', noul: 0 },
+      } });
+    };
+    const result = await evaluateMemorySelection(input, 'synthetic-key', transport);
+    expect(result.status).toBe('evaluated');
+    if (result.status !== 'evaluated') throw new Error('Mock provider result not evaluated');
+    const selected = resolveMemorySelection(input, candidateIds, result);
+    expect(selected).toEqual({ ids: [math.id], outcome: 'selected' });
+    expect(projectSelectedMemory(testCase, candidateIds, selected.ids)?.records.map(record => record.id)).toEqual([math.id]);
+    expect(resolveMemorySelection(input, candidateIds, { ...result, decision: 'subset_0', probabilities: { subset_0: 1 } }))
+      .toEqual({ ids: [], outcome: 'selected' });
+    for (const decision of ['abstain', 'unknown']) {
+      expect(resolveMemorySelection(input, [math.id, foreign.id], { ...result, decision }))
+        .toEqual({ ids: [math.id], outcome: 'abstained_or_invalid' });
+    }
+  });
+
+  it('falls back to the eligible typed baseline on unavailable or uncertain provider results', async () => {
+    const input = memoryInput(cases[0], [math.id, english.id]);
+    for (const status of [429, 500, 200]) {
+      const failed = await evaluateMemorySelection(input, 'synthetic-key', async () => new Response('{}', { status }));
+      expect(failed.status).toBe('unavailable');
+      expect(resolveMemorySelection(input, [math.id, foreign.id], failed).ids).toEqual([math.id]);
+    }
+    const timeout: DecisionProviderAttempt<string> = { status: 'unavailable', reason: 'timeout', metadata: { provider: 'openrouter', requestedModel: 'synthetic', servedModel: null, latencyMs: 1500, inputTokens: null, outputTokens: null, costUsd: null, requestBytes: 0, responseBytes: null } };
+    expect(resolveMemorySelection(input, [math.id], timeout).ids).toEqual([math.id]);
+    expect(resolveMemorySelection({ ...input, candidates: [] }, [math.id], null)).toEqual({ ids: [], outcome: 'empty_candidates' });
+  });
+});
+
+const runJev = semanticAdapterPath && process.env.LAPLANCE_MEMORY_JEV_REMOTE === '1' && !process.env.CI ? describe : describe.skip;
+runJev('VNext Jev fixed memory candidate comparison (#294)', () => {
+  it('compares the exact same eligible candidate IDs before and after Jev selection', async () => {
+    const corpus = [...cases, ...contrastCases];
+    validateGold(corpus);
+    const module = await import(/* @vite-ignore */ semanticAdapterPath!) as {
+      createSemanticRecallAdapter: () => Promise<SemanticRecallAdapter>;
+    };
+    const adapter = await module.createSemanticRecallAdapter();
+    const frozen: { testCase: RecallCase; baseline: ReturnType<typeof observe>; before: ReturnType<typeof observe>; input: MemorySelectionInput }[] = [];
+    try {
+      for (const testCase of corpus) {
+        const eligible = testCase.records.filter(record =>
+          record.ownerId === OWNER && record.origin === 'user_confirmed' && record.status === 'active');
+        const semanticIds = await adapter.discover({ ownerId: OWNER, records: eligible, query: testCase.utterance });
+        const before = observe(testCase, 'typed_plus_semantic', semanticIds);
+        expect(before.forbiddenCandidates).toEqual([]);
+        expect(before.candidates.length).toBeLessThanOrEqual(2);
+        frozen.push({ testCase, baseline: observe(testCase), before, input: memoryInput(testCase, before.candidates) });
+      }
+    } finally { await adapter.dispose(); }
+    // Do not send gold, owners, source conversations, state mutations or stored source text.
+    const { startMemoryJevPreview } = await import('./vnext-memory-jev-remote');
+    const remote = await startMemoryJevPreview(frozen.map(row => row.input));
+    const rows = [];
+    try {
+      for (const [index, { testCase, baseline, before, input }] of frozen.entries()) {
+        let result: DecisionProviderAttempt<string> | null = null;
+        const started = performance.now();
+        if (input.candidates.length) {
+          try { result = await remote.evaluate(index); } catch { /* typed baseline, no retry */ }
+        }
+        const elapsedMs = performance.now() - started;
+        const selected = resolveMemorySelection(input, baseline.final, result);
+        const projected = projectSelectedMemory(testCase, before.candidates, selected.ids);
+        const final = projected?.records.map(record => record.id) ?? [];
+        expect(final.every(id => selected.ids.includes(id)), testCase.id).toBe(true);
+        expect(final.filter(id => testCase.forbidden.includes(id)), testCase.id).toEqual([]);
+        rows.push({
+          id: testCase.id, candidateIds: before.candidates, before: before.final, after: final,
+          missingCandidates: before.missingCandidates,
+          missingSelection: testCase.required.filter(id => before.candidates.includes(id) && !selected.ids.includes(id)),
+          missingProjection: selected.ids.filter(id => testCase.required.includes(id) && !final.includes(id)),
+          required: testCase.required, irrelevantBefore: before.irrelevantFinal,
+          irrelevantAfter: final.filter(id => testCase.irrelevant.includes(id)),
+          beforeBytes: before.wireBytes, afterBytes: projected ? new TextEncoder().encode(JSON.stringify(projected)).byteLength : 0,
+          outcome: selected.outcome, previewAttempts: Number(input.candidates.length > 0),
+          // A failed preview may have dispatched upstream; never equate attempts with provider calls.
+          confirmedProviderResponses: Number(result?.status === 'evaluated'), elapsedMs,
+          providerResult: result,
+        });
+      }
+    } finally { await remote.stop(); }
+    console.info('MEMORY_JEV_SELECTION_COMPARISON', JSON.stringify({ cases: corpus.length, rows }));
+  }, 300_000);
+});
