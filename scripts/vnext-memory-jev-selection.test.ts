@@ -3,7 +3,7 @@ import { evaluateMemorySelection, needsMemorySelection, resolveMemorySelection, 
 import type { DecisionProviderAttempt } from '../workers/ai-proxy/src/decision/decisionProvider';
 import { projectUserPlanningContextScopeV2 } from '../src/features/userPlanningContext/userPlanningContextPromptSelectionV2Core';
 import { selectVNextConfirmedUserContext } from '../src/features/weeklyPlanning/vnext/weeklyPlanningVNextConfirmedUserContext';
-import { OWNER, record, math, english, foreign, pool, cases, contrastCases, gateHoldoutCases, observe, validateGold, type RecallCase, type SemanticRecallAdapter } from '../src/features/weeklyPlanning/evals/vnextConfirmedMemoryRecallFixture';
+import { OWNER, record, math, english, foreign, pool, cases, contrastCases, gateHoldoutCases, targetedHoldoutCases, observe, validateGold, type RecallCase, type SemanticRecallAdapter } from '../src/features/weeklyPlanning/evals/vnextConfirmedMemoryRecallFixture';
 
 const semanticAdapterPath = process.env.LAPLANCE_MEMORY_SEMANTIC_EVAL_ADAPTER;
 
@@ -84,6 +84,16 @@ describe('VNext Jev relevance evaluation boundary (#294)', () => {
     expect(skipped.every(testCase => observe(testCase).forbiddenFinal.length === 0)).toBe(true);
   });
 
+  it('freezes a distinct targeted fallback holdout before any live comparison', () => {
+    validateGold(targetedHoldoutCases);
+    const all = [...cases, ...contrastCases, ...gateHoldoutCases, ...targetedHoldoutCases];
+    expect(new Set(all.map(row => row.id)).size).toBe(all.length);
+    expect(targetedHoldoutCases.length).toBeLessThanOrEqual(9);
+    expect(targetedHoldoutCases.some(row => row.required.length === 2)).toBe(true);
+    expect(targetedHoldoutCases.some(row => row.required.length > 0 && row.irrelevant.length > 0)).toBe(true);
+    expect(targetedHoldoutCases.every(row => observe(row).forbiddenFinal.length === 0)).toBe(true);
+  });
+
   it('keeps successful decisions unchanged and compares suppression only on fallback', () => {
     const input = memoryInput(cases[0], [math.id, english.id]);
     const attempt: DecisionProviderAttempt<string> = {
@@ -148,8 +158,10 @@ describe('VNext Jev relevance evaluation boundary (#294)', () => {
 const runJev = semanticAdapterPath && process.env.LAPLANCE_MEMORY_JEV_REMOTE === '1' && !process.env.CI ? describe : describe.skip;
 runJev('VNext Jev fixed memory candidate comparison (#294)', () => {
   it('compares the exact same eligible candidate IDs before and after Jev selection', async () => {
+    const targeted = process.env.LAPLANCE_MEMORY_JEV_TARGETED_HOLDOUT === '1';
     const holdout = process.env.LAPLANCE_MEMORY_JEV_HOLDOUT === '1';
-    const corpus = holdout ? gateHoldoutCases : [...cases, ...contrastCases];
+    if (targeted && holdout) throw new Error('Select only one holdout corpus');
+    const corpus = targeted ? targetedHoldoutCases : holdout ? gateHoldoutCases : [...cases, ...contrastCases];
     validateGold(corpus);
     const module = await import(/* @vite-ignore */ semanticAdapterPath!) as {
       createSemanticRecallAdapter: () => Promise<SemanticRecallAdapter>;
@@ -209,7 +221,7 @@ runJev('VNext Jev fixed memory candidate comparison (#294)', () => {
         });
       }
     } finally { await remote.stop(); }
-    console.info('MEMORY_JEV_SELECTION_COMPARISON', JSON.stringify({ corpus: holdout ? 'holdout' : 'exploration', cases: corpus.length, rows }));
+    console.info('MEMORY_JEV_SELECTION_COMPARISON', JSON.stringify({ corpus: targeted ? 'targeted_holdout' : holdout ? 'holdout' : 'exploration', cases: corpus.length, rows }));
   }, 300_000);
 });
 
@@ -276,8 +288,9 @@ const fallbackReplayPath = process.env.LAPLANCE_MEMORY_JEV_FALLBACK_REPLAY_LOG;
       beforeBytes: number; afterBytes: number; outcome: string;
       providerResult: DecisionProviderAttempt<string> | null;
     }[] };
-    expect([undefined, 'exploration', 'holdout']).toContain(captured.corpus);
-    const corpus = captured.corpus === 'holdout' ? gateHoldoutCases : [...cases, ...contrastCases];
+    expect([undefined, 'exploration', 'holdout', 'targeted_holdout']).toContain(captured.corpus);
+    const corpus = captured.corpus === 'targeted_holdout' ? targetedHoldoutCases
+      : captured.corpus === 'holdout' ? gateHoldoutCases : [...cases, ...contrastCases];
     validateGold(corpus);
     expect(captured.cases).toBe(corpus.length);
     expect(captured.rows.map(row => row.id)).toEqual(corpus.map(item => item.id));
