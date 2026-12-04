@@ -1,3 +1,4 @@
+import { startFreshVNextChat } from '../support/vnext-chat-storage.mjs';
 import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -81,12 +82,13 @@ async function previousWeekOf(page) {
 }
 
 /** Selects a day of the previous week in the schedule (the planner follows the selected day's week), then opens the AI planner. */
-async function openPlannerOnPreviousWeek(page) {
+async function openPlannerOnPreviousWeek(page, { fresh = false } = {}) {
   await page.locator('.primary-bottom-nav button').filter({ hasText: '予定' }).click();
   await page.getByRole('tab', { name: '日', exact: true }).click();
   const previous = page.getByRole('button', { name: '前の期間へ' });
   for (let step = 0; step < 7; step++) await previous.click();
   await openAiPlanning(page);
+  if (fresh) await startFreshVNextChat(page);
 }
 
 /** One turn: answers this turn's provider calls (reading, then renderer) from the request the Worker sent, sends, waits. */
@@ -311,7 +313,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await signIn(page);
     const week = await previousWeekOf(page);
     await seedNeighbours(request, week);
-    await openPlannerOnPreviousWeek(page);
+    await openPlannerOnPreviousWeek(page, { fresh: true });
 
     await actualTurn(page, request, week,
       '先週の勉強をまとめて記録したいです。月曜は数学を60分、火曜は英語を45分、水曜は現代文を30分、木曜は休みでした。金曜は英語を50分、土曜は数学を120分、日曜は化学を90分やりました。', 'actual_week');
@@ -347,7 +349,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await signIn(page);
     const week = await previousWeekOf(page);
     await seedNeighbours(request, week);
-    await openPlannerOnPreviousWeek(page);
+    await openPlannerOnPreviousWeek(page, { fresh: true });
 
     await actualTurn(page, request, week, '先週の勉強を記録したいです。月曜は数学を60分やりました。', 'actual_mon');
     await actualTurn(page, request, week, '火曜は英語を45分、水曜は現代文を30分です。', 'actual_tue_wed');
@@ -388,7 +390,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await signIn(page);
     const week = await previousWeekOf(page);
     await seedNeighbours(request, week);
-    await openPlannerOnPreviousWeek(page);
+    await openPlannerOnPreviousWeek(page, { fresh: true });
     await actualTurn(page, request, week, '木曜は休みでした。勉強していません。', 'actual_thu_rest');
     // Nothing is waiting, so the reply is only the owner's rest sentence (fix-04): no total, no save guidance, no question, no invitation to plan.
     await expect(lastReply(page)).toHaveText(formatRestDaysReply([week[3]]));
@@ -405,6 +407,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     const week = await previousWeekOf(page);
     await seedNeighbours(request, week);
     await openAiPlanning(page);
+    await startFreshVNextChat(page);
     // A day inside the planner's own week (as the plan flows do), so the application can answer with a plan preview.
     const target = await goToTargetPlannerWeek(page);
     await sendTurn(page, request, `${target.text}に数学の計画を60分入れてください。`,
@@ -420,7 +423,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await signIn(page);
     const week = await previousWeekOf(page);
     await seedNeighbours(request, week);
-    await openPlannerOnPreviousWeek(page);
+    await openPlannerOnPreviousWeek(page, { fresh: true });
     await actualTurn(page, request, week, '先週、数学ちょっとやりました。', 'actual_vague_math');
     await expect(lastReply(page)).toContainText('数学は何分くらい勉強しましたか？');
     expect((await lastReply(page).innerText()).match(/？/gu), 'one question, not several').toHaveLength(1);
@@ -438,7 +441,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     const firestore = attachWriteLedger(page);
     await signIn(page);
     const week = await previousWeekOf(page);
-    await openPlannerOnPreviousWeek(page);
+    await openPlannerOnPreviousWeek(page, { fresh: true });
     await actualTurn(page, request, week, '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。', 'actual_week');
     expectNothingWrittenYet(firestore);
     await expectPendingReply(page, scenarioRows(week), WEEK_TOTAL_MINUTES);
@@ -490,7 +493,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     const firestore = attachWriteLedger(page);
     await signIn(page);
     const week = await previousWeekOf(page);
-    await openPlannerOnPreviousWeek(page);
+    await openPlannerOnPreviousWeek(page, { fresh: true });
     const statement = '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。';
     await actualTurn(page, request, week, statement, 'actual_week');
     await clickSave(firestore, await openConfirmation(page), 6, request);
@@ -515,7 +518,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await signIn(page);
     const week = await previousWeekOf(page);
     await seedNeighbours(request, week);
-    await openPlannerOnPreviousWeek(page);
+    await openPlannerOnPreviousWeek(page, { fresh: true });
     const rows = scenarioRows(week);
     await actualTurn(page, request, week,
       '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。', 'actual_week');
@@ -574,7 +577,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await signIn(page);
     const week = await previousWeekOf(page);
     await seedNeighbours(request, week);
-    await openPlannerOnPreviousWeek(page);
+    await openPlannerOnPreviousWeek(page, { fresh: true });
     const rows = scenarioRows(week);
     const statement = '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。';
     await actualTurn(page, request, week, statement, 'actual_week');
@@ -667,7 +670,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await signIn(page);
     const week = await previousWeekOf(page);
     await seedNeighbours(request, week);
-    await openPlannerOnPreviousWeek(page);
+    await openPlannerOnPreviousWeek(page, { fresh: true });
     const rows = scenarioRows(week);
     const correctedRows = scenarioRows(week, { 1: 50 });
     await actualTurn(page, request, week,
@@ -799,7 +802,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await signIn(page);
     const week = await previousWeekOf(page);
     await seedNeighbours(request, week);
-    await openPlannerOnPreviousWeek(page);
+    await openPlannerOnPreviousWeek(page, { fresh: true });
     const statement = '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。';
     const rows = scenarioRows(week);
     await actualTurn(page, request, week, statement, 'actual_week');
@@ -839,7 +842,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     const firestore = attachWriteLedger(page);
     await signIn(page);
     const week = await previousWeekOf(page);
-    await openPlannerOnPreviousWeek(page);
+    await openPlannerOnPreviousWeek(page, { fresh: true });
     await actualTurn(page, request, week, '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。', 'actual_week');
     const dialog = await openConfirmation(page);
 

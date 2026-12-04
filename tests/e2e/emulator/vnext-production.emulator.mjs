@@ -1,3 +1,4 @@
+import { startFreshVNextChat } from '../support/vnext-chat-storage.mjs';
 import { expect, test } from '@playwright/test';
 import { answer, answerScriptedTurn, nextCall, rendererReply } from '../support/synthetic-provider-client.mjs';
 import { defineVNextProductionFlows, goToTargetPlannerWeek } from '../support/vnext-production-flows.mjs';
@@ -46,6 +47,7 @@ test('P1 durable recovery: keeps the unsaved preview and accepts the next checkp
   await signIn(page);
   await page.locator('.primary-bottom-nav').getByRole('button', { name: 'AI計画', exact: true }).click();
   await expect(page.locator('.ai-planning-view')).toBeVisible();
+  await startFreshVNextChat(page);
   // Keep the real clock aligned with the Worker's request deadline. The existing
   // week helper ensures capacity remains even when CI runs late on Sunday.
   const target = await goToTargetPlannerWeek(page);

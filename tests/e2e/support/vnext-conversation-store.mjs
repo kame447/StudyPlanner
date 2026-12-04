@@ -1,3 +1,12 @@
+// Navigation metadata exists even for an empty chat, which sync intentionally does not store as a session.
+export const readVNextChatIndex = page => page.evaluate(() => {
+  const key = Object.keys(localStorage).find(name => name.startsWith('studyplanner.aiPlanning.chats.v1.')
+    && !name.includes('.anonymous'));
+  const index = key ? JSON.parse(localStorage.getItem(key)) : null;
+  return { activeChatId: index?.activeChatId ?? null,
+    activeWeekStartDate: index?.chats?.find(chat => chat.id === index.activeChatId)?.weekStartDate ?? null };
+});
+
 // Inspect the actual durable conversation store without leaking message bodies to test logs.
 // Default-on sync uses IndexedDB; local-only sessions still use localStorage.
 export const inspectVNextConversationStore = (page, { userText = null, includeCore = false } = {}) =>
@@ -85,12 +94,13 @@ export const readVNextChatStorage = async (page, userText = null, weekStartDate 
   const states = data.entries.filter(row => row.hasUi);
   return {
     vnextUiKeys: states.length,
-    vnextCoreKeys: data.entries.filter(row => row.hasCore).length,
+    vnextCoreKeys: data.entries.filter(row => row.hasCore && row.chatId === data.activeChatId
+      && (weekStartDate === null || row.weekStartDate === weekStartDate)).length,
     stableV5Keys: data.stableV5Keys,
     chats: data.chats,
     messages: active[0]?.messages ?? 0,
     userTextPersisted: userText === null ? null : active[0]?.userTextPersisted ?? false,
-    previewSources: states.flatMap(row => row.previewSources),
-    draftBlocks: states.reduce((sum, row) => sum + row.draftBlocks, 0),
+    previewSources: active.flatMap(row => row.previewSources),
+    draftBlocks: active.reduce((sum, row) => sum + row.draftBlocks, 0),
   };
 };

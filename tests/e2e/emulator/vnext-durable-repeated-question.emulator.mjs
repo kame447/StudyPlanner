@@ -1,3 +1,4 @@
+import { startFreshVNextChat } from '../support/vnext-chat-storage.mjs';
 import { expect, test } from '@playwright/test';
 import { answer, nextCall, rendererReply } from '../support/synthetic-provider-client.mjs';
 import { goToTargetPlannerWeek, openAiPlanning } from '../support/vnext-production-flows.mjs';
@@ -87,6 +88,7 @@ test('three unanswered effort questions offer a provisional plan that stays unsa
     if (outgoing.method() === 'POST' && new URL(outgoing.url()).pathname === '/weekly-planning/turns') posts.push(outgoing);
   });
   await openAiPlanning(page);
+  await startFreshVNextChat(page);
   await goToTargetPlannerWeek(page);
   const beforePlans = await documents(request, 'schedule_events');
   const beforeActuals = await documents(request, 'actuals');

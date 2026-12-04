@@ -1,13 +1,13 @@
 import { expect } from '@playwright/test';
-import { expectTurnPersisted, previewDialog, promoteThenSave, readVNextChatStorage } from './vnext-chat-storage.mjs';
-import { inspectVNextConversationStore } from './vnext-conversation-store.mjs';
+import { startFreshVNextChat, waitForVNextTurnPersisted, previewDialog, promoteThenSave, readVNextChatStorage } from './vnext-chat-storage.mjs';
+import { inspectVNextConversationStore, readVNextChatIndex } from './vnext-conversation-store.mjs';
 import { expectDurableVNext, observeDurableTurns } from './vnext-durable-observation.mjs';
 import { openScheduleDay, removeSavedPlansByTitle, sweepLeftoverPlans } from './schedule-plan-cleanup.mjs';
 import { isSavedPlanTitle } from './schedule-plan-title.mjs';
 import { describeMissingSavedBlocks } from './saved-block-diagnosis.mjs';
 import { attachWriteLedger, planDeletionCommitProblems, protectedWritesIn } from './vnext-firestore-writes.mjs';
 import { assertKnownFlowOptions } from './vnext-flow-options.mjs';
-import { addDays, chooseTargetDay, isoDay, keyForWeek, onlyWeek, weeksOf } from './vnext-planner-week.mjs';
+import { addDays, chooseTargetDay, isoDay, keyForWeek, weeksOf } from './vnext-planner-week.mjs';
 
 // The VNext production flows (Issue #926), defined once and run by BOTH the production smoke (real model, live account,
 // weekly-planning-vnext-production.live.mjs) and the CI emulator (durable Worker + synthetic provider,
@@ -69,11 +69,14 @@ const readKeys = async page => {
   return { names: data.names, active: data.activeChatId, entries: data.entries };
 };
 
-// The planner's week from the active chat's `.ui` keys. The product keeps one per (week, chat), so this is only valid while
-// the chat has exactly one (before any week change): with several it throws instead of picking one by order.
+// Use navigation metadata, not stored session contents: blank synced chats have no durable .ui row.
 async function plannerWeekStart(page) {
-  const { names, active } = await readKeys(page);
-  return active ? onlyWeek(weeksOf(names, active, 'ui'), '.ui') : null;
+  let week;
+  await expect.poll(async () => {
+    week = (await readVNextChatIndex(page)).activeWeekStartDate;
+    return week;
+  }).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
+  return week;
 }
 
 // Weeks in which the active chat has an accepted turn (its `.core` keys).
@@ -93,7 +96,7 @@ async function previewDates(page, week) {
 
 // After a turn in the target week: the only accepted-turn week is the target's, and the preview is inside that week.
 async function expectTurnInTargetWeek(page, target, { previewRequired }) {
-  expect(await coreWeeks(page), 'the first accepted turn belongs to the target week and to no other').toEqual([target.weekStart]);
+  await expect.poll(() => coreWeeks(page), { message: 'the first accepted turn belongs to the target week and to no other' }).toEqual([target.weekStart]);
   const dates = await previewDates(page, target.weekStart);
   if (previewRequired) expect(dates.length, 'the turn produced a preview').toBeGreaterThan(0);
   const weekEnd = isoDay(addDays(new Date(`${target.weekStart}T00:00:00Z`), 6));
@@ -161,12 +164,10 @@ async function selectDayOfPreviousWeek(page, expectedPlannerWeek) {
   await page.getByRole('tab', { name: '日', exact: true }).click();
   const previous = page.getByRole('button', { name: '前の期間へ' });
   for (let step = 0; step < 7; step++) await previous.click();
-  // Observed, not assumed: the day view shows that day, and the planner has moved to its week (its own `.ui` exists).
+  // Observe the day and the planner's current navigation metadata, even for an empty chat.
   await expect(page.getByText(dayText(day)).first()).toBeVisible();
-  await expect.poll(async () => {
-    const { names, active } = await readKeys(page);
-    return active ? weeksOf(names, active, 'ui').includes(expectedPlannerWeek) : false;
-  }, { message: 'the planner moved to the previous week', timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => (await readVNextChatIndex(page)).activeWeekStartDate,
+    { message: 'the planner moved to the previous week', timeout: 30_000 }).toBe(expectedPlannerWeek);
 }
 
 // Observe the same saved-only, run-specific title identity that cleanup will remove.
@@ -238,11 +239,11 @@ export function defineVNextProductionFlows(options) {
       const durable = observeDurableTurns(page);
       await signIn(page);
       await openAiPlanning(page);
+      await startFreshVNextChat(page);
       const text = `英語の勉強法について相談したいです。計画はまだ作らず、アドバイスだけください。(${tag})`;
       const before = await readVNextChatStorage(page, text);
       await sendTurn(page, text, scripted(request, { kind: 'consultation', title: null, date: null }));
-      const after = await readVNextChatStorage(page, text);
-      expectTurnPersisted(before, after);
+      const after = await waitForVNextTurnPersisted(page, before, text);
       expect(after.stableV5Keys).toBe(before.stableV5Keys);
       // Consultation never creates a preview, a draft block or a write.
       expect(after.previewSources).toEqual(before.previewSources);
@@ -277,14 +278,14 @@ export function defineVNextProductionFlows(options) {
       const durable = observeDurableTurns(page);
       await signIn(page);
       await openAiPlanning(page);
+      await startFreshVNextChat(page);
       // The registration projection runs on the planner's week, so the day must lie inside it.
       const target = await goToTargetPlannerWeek(page);
       const text = `${target.text}の10:30から12:00まで部活があります。その予定を登録したいです。`;
       const before = await readVNextChatStorage(page, text, target.weekStart);
       await sendTurn(page, text, scripted(request, { kind: 'registration', title: '部活', date: target.iso }));
       await expectTurnInTargetWeek(page, target, { previewRequired: true });
-      const after = await readVNextChatStorage(page, text, target.weekStart);
-      expectTurnPersisted(before, after);
+      const after = await waitForVNextTurnPersisted(page, before, text, target.weekStart);
       expect(after.stableV5Keys).toBe(before.stableV5Keys);
       expect(after.previewSources).toContain('fixed_event_registration');
       await expect(page.locator('.ai-planning-plan-card'), 'the registration preview is offered in the chat').toBeVisible();
@@ -325,6 +326,7 @@ export function defineVNextProductionFlows(options) {
         const title = `E2E-${tag}-前回の残り`;
         await signIn(page);
         await openAiPlanning(page);
+        await startFreshVNextChat(page);
         const target = await goToTargetPlannerWeek(page);
         const dialog = await planAndSave(page, request, firestore, target, title);
         await firestore.during('save', async () => {
@@ -350,6 +352,7 @@ export function defineVNextProductionFlows(options) {
         if (seedEarlierRun && !week) await leaveEarlierRunsPlan(browser, request);
         await signIn(page);
         await openAiPlanning(page);
+        await startFreshVNextChat(page);
         // The planner's own week, read while it has a single `.ui` (before any week change).
         let plannerWeek = null;
         if (week) {

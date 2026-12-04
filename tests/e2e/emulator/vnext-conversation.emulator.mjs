@@ -1,6 +1,6 @@
 import { expect, test } from '../support/fixed-clock.mjs';
 import { SYNTHETIC, answer, nextCall, rendererReply } from '../support/synthetic-provider-client.mjs';
-import { expectTurnPersisted, previewDialog, promoteThenSave, readVNextChatStorage } from '../support/vnext-chat-storage.mjs';
+import { expectTurnPersisted, startFreshVNextChat, previewDialog, promoteThenSave, readVNextChatStorage } from '../support/vnext-chat-storage.mjs';
 import { inspectVNextConversationStore } from '../support/vnext-conversation-store.mjs';
 import { emulatorUserId, notSavedYet, placement, savedAtLeastOnce, savedExactlyOnce, savedFor, unchangedSince } from '../support/schedule-event-ledger.mjs';
 import { attachWriteLedger, protectedWritesIn } from '../support/vnext-firestore-writes.mjs';
@@ -94,6 +94,7 @@ test('VNext core: UI → Worker → Auth/Firestore/trace → preview → approva
   const holds = (problems) => expect(problems).toEqual([]);
   await signIn(page, PLANNING);
   await openPlanning(page);
+  await startFreshVNextChat(page);
 
   // Turn 1: facts alone. The user's text reaches the VNext interpreter through the Worker; it reads no
   // request to create a plan, so, as in Stable V5, the facts are kept but no preview is made (#926 A).
@@ -191,6 +192,7 @@ test('P1 worker-first: a provider outage preserves the unsaved plan and the next
     .filter(document => document.fields?.userId?.stringValue === userId);
   await signIn(page, PLANNING);
   await openPlanning(page);
+  await startFreshVNextChat(page);
   const eventsBefore = await events();
 
   await send(page, '数学を60分');

@@ -2,7 +2,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
 // Execute the shared reader and its browser callback, without importing Playwright.
-import { readVNextChatStorage } from '../e2e/support/vnext-conversation-store.mjs';
+import { readVNextChatIndex, readVNextChatStorage } from '../e2e/support/vnext-conversation-store.mjs';
 
 const owner = 'emulator-owner', chat = 'ai-chat-current';
 const oldWeek = '2026-11-02', targetWeek = '2026-11-09';
@@ -34,6 +34,19 @@ describe('VNext persisted-turn oracle follows the named planning week', () => {
   });
   it('keeps the ordinary unambiguous single-week reader', async () => {
     expect(await read([index, [key(oldWeek), ui(oldWeek)]])).toMatchObject({ messages: 2, userTextPersisted: true });
+  });
+  it('reads the blank chat week from navigation metadata without querying session storage', async () => {
+    const storage: Record<string, string> = { [index[0]]: JSON.stringify({ activeChatId: chat, chats: [{ id: chat, weekStartDate: targetWeek }] }) };
+    Object.defineProperty(storage, 'getItem', { value: (name: string) => storage[name] ?? null });
+    const actual = await readVNextChatIndex({ evaluate: async (callback: () => unknown) =>
+      runInNewContext(`(${callback.toString()})()`, { localStorage: storage })
+    });
+    expect(actual).toEqual({ activeChatId: chat, activeWeekStartDate: targetWeek });
+  });
+  it('cannot satisfy an active turn using a previous cloud chat checkpoint or preview', async () => {
+    const other = (suffix: string) => key(targetWeek, suffix).replace(chat, 'ai-chat-previous');
+    const observed = await read([index, [other('ui'), ui(targetWeek, messages, true)], [other('core'), '{}']], targetWeek);
+    expect(observed).toMatchObject({ messages: 0, userTextPersisted: false, vnextCoreKeys: 0, previewSources: [] });
   });
   it('requires a named week when the same chat has multiple slots', async () => {
     await expect(read([index, [key(oldWeek), ui(oldWeek)], [key(targetWeek), ui(targetWeek, [])]]))
