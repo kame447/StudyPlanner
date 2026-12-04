@@ -2,6 +2,8 @@ import { providerFailureFromError } from '../../../../shared/aiProviderFailure';
 import type { ChatMessage, OpenAiCompatibleClient, JsonSchemaResponseFormat } from '../../../services/ai/openAiCompatibleClientTypes';
 import {
   WEEKLY_PLANNING_STABLE_V5_DIALOGUE_RENDERER_RESPONSE_FORMAT,
+  WEEKLY_PLANNING_DIALOGUE_TEXT_RESPONSE_FORMAT,
+  type WeeklyPlanningDialogueOutputContract,
   type WeeklyPlanningStableV5DialogueRenderInput,
   type WeeklyPlanningStableV5DialogueRenderResult,
   type WeeklyPlanningStableV5DialogueRenderer,
@@ -10,6 +12,7 @@ import {
   createWeeklyPlanningStableV5DialoguePrompt,
   weeklyPlanningStableV5DialogueMessages,
   WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_VERSION,
+  WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_PROMPT,
   type WeeklyPlanningStableV5DialoguePrompt,
 } from './weeklyPlanningStableV5DialoguePrompt';
 import {
@@ -41,19 +44,24 @@ const GROUNDING_ACK_REPAIR_INSTRUCTION = [
 function rendererPromptTraceContext(
   prompt: WeeklyPlanningStableV5DialoguePrompt,
   input: WeeklyPlanningStableV5DialogueRenderInput,
+  sent: ChatMessage[],
 ): Record<string, unknown> {
-  const sent = weeklyPlanningStableV5DialogueMessages(prompt);
-  // The fixed instructions are not copied into every trace (#977); their version is recorded instead.
-  const traced = [
-    { role: 'system', content: prompt.systemPrompt },
-    { role: 'user', content: prompt.userPrompt },
-  ];
+  // Omit only the known fixed instructions; preserve the actual request's remaining messages.
+  const omitFixedInstructions = prompt.instructionPrompt === WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_PROMPT
+    && sent[0]?.role === 'system'
+    && sent[0].content === `${prompt.systemPrompt}\n${prompt.instructionPrompt}`;
+  const traced = sent.map((message, index) => ({
+    ...message,
+    content: index === 0 && omitFixedInstructions ? prompt.systemPrompt : message.content,
+  }));
   return {
     ...(input.existingScheduleGrounding
       ? { existingScheduleGrounding: input.existingScheduleGrounding }
       : {}),
     messages: traced,
-    fixedInstructions: WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_VERSION,
+    ...(omitFixedInstructions
+      ? { fixedInstructions: WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_VERSION }
+      : {}),
     requestBytes: new TextEncoder().encode(JSON.stringify(sent)).byteLength,
   };
 }
@@ -63,12 +71,13 @@ async function requestDialogueRender(params: {
   input: WeeklyPlanningStableV5DialogueRenderInput;
   messages: ChatMessage[];
   maxCompletionTokens: number;
+  responseFormat: JsonSchemaResponseFormat;
 }): Promise<WeeklyPlanningStableV5DialogueRenderResult> {
   const rawResponse = await params.client.createChatCompletion({
     messages: params.messages,
     maxCompletionTokens: params.maxCompletionTokens,
     temperature: 0.4,
-    responseFormat: WEEKLY_PLANNING_STABLE_V5_DIALOGUE_RENDERER_RESPONSE_FORMAT,
+    responseFormat: params.responseFormat,
     purpose: 'weekly_planning_renderer',
   });
   return parseWeeklyPlanningStableV5DialogueRendererResponse(rawResponse, params.input);
@@ -157,18 +166,32 @@ async function verifyRecoveryReply(params: {
 
 export function createWeeklyPlanningStableV5DialogueRendererCore(
   client: OpenAiCompatibleClient,
-  options: { canDispatchRecovery?: () => boolean; rememberPrompt?: (actionId: string, context: Record<string, unknown>) => void } = {},
+  options: {
+    outputContract?: WeeklyPlanningDialogueOutputContract;
+    canDispatchRecovery?: () => boolean;
+    rememberPrompt?: (actionId: string, context: Record<string, unknown>) => void;
+    createMessages?: (
+      prompt: WeeklyPlanningStableV5DialoguePrompt,
+      input: WeeklyPlanningStableV5DialogueRenderInput,
+    ) => ChatMessage[];
+  } = {},
 ): WeeklyPlanningStableV5DialogueRenderer {
   return {
     async render(input) {
       try {
-        const prompt = createWeeklyPlanningStableV5DialoguePrompt(input);
-        const promptContext = rendererPromptTraceContext(prompt, input);
+        const outputContract = options.outputContract ?? 'legacy_ack';
+        const responseFormat = outputContract === 'text_only'
+          ? WEEKLY_PLANNING_DIALOGUE_TEXT_RESPONSE_FORMAT
+          : WEEKLY_PLANNING_STABLE_V5_DIALOGUE_RENDERER_RESPONSE_FORMAT;
+        const prompt = createWeeklyPlanningStableV5DialoguePrompt(input, outputContract);
+        const baseMessages = options.createMessages
+          ? options.createMessages(prompt, input)
+          : weeklyPlanningStableV5DialogueMessages(prompt);
+        const promptContext = rendererPromptTraceContext(prompt, input, baseMessages);
         options.rememberPrompt?.(
           input.actionId,
           promptContext,
         );
-        const baseMessages: ChatMessage[] = weeklyPlanningStableV5DialogueMessages(prompt);
         if (input.recovery && (options.canDispatchRecovery?.() !== true
           || (input.actionKind === 'question' && !input.recoveryQuestionEvidence))) {
           return { status: 'fallback', reason: 'recovery_verification_failed', rawResponse: null };
@@ -177,7 +200,7 @@ export function createWeeklyPlanningStableV5DialogueRendererCore(
         let budgetRetried = false;
         try {
           initial = await requestDialogueRender({
-            client, input, messages: baseMessages, maxCompletionTokens: WEEKLY_PLANNING_RENDERER_MAX_COMPLETION_TOKENS,
+            client, input, messages: baseMessages, responseFormat, maxCompletionTokens: WEEKLY_PLANNING_RENDERER_MAX_COMPLETION_TOKENS,
           });
         } catch (error) {
           const failure = providerFailureFromError(error);
@@ -194,7 +217,7 @@ export function createWeeklyPlanningStableV5DialogueRendererCore(
           };
           try {
             initial = await requestDialogueRender({
-              client, input, messages: baseMessages,
+              client, input, messages: baseMessages, responseFormat,
               maxCompletionTokens: WEEKLY_PLANNING_RENDERER_BUDGET_RETRY_MAX_COMPLETION_TOKENS,
             });
             (promptContext.outputBudgetRetry as Record<string, unknown>).result = initial.status;
@@ -221,13 +244,18 @@ export function createWeeklyPlanningStableV5DialogueRendererCore(
             ? GROUNDING_ACK_REPAIR_INSTRUCTION
             : null;
         if (!repairInstruction || budgetRetried) return initial;
+        const repairMessage: ChatMessage = { role: 'user', content: repairInstruction };
+        const repairMessages = [...baseMessages, repairMessage];
+        promptContext.repair = {
+          reason: initial.reason,
+          appendedMessages: [repairMessage],
+          requestBytes: new TextEncoder().encode(JSON.stringify(repairMessages)).byteLength,
+        };
         return await requestDialogueRender({
           client,
           input,
-          messages: [
-            ...baseMessages,
-            { role: 'user', content: repairInstruction },
-          ],
+          messages: repairMessages,
+          responseFormat,
           maxCompletionTokens: WEEKLY_PLANNING_RENDERER_MAX_COMPLETION_TOKENS,
         });
       } catch (error) {

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleDurableTurnApi, type DurableTurnApiEnv } from './durableTurnApi';
 import { DurableTurnJob, type DurableTurnRecord } from './durableTurnJob';
 import { decodeDurableTurnInput } from './durableTurnInput';
+import { createUserConfirmedPlanningContextRecordV1 } from '../../../../src/features/userPlanningContext/userPlanningContextSpace';
+import { selectVNextConfirmedUserContext } from '../../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextConfirmedUserContext';
 import { executeDurableVNextJob, executeDurableVNextTurn } from './durableVNextTurn';
 import { serializeWeeklyPlanningTurnResult } from './weeklyPlanningTurnResult';
 import { createWeeklyPlanningTurnRequestContext } from '../../../../src/features/weeklyPlanning/application/weeklyPlanningTemporalContext';
@@ -416,6 +418,24 @@ describe('VNext durable execution carries confirmed memory as a read-only backgr
       { ...memory(), extra: true }, { records: [] }, 'x', memory({ value: 'あ'.repeat(5000) })]) {
       expect(decodeDurableTurnInput(envelope(bad), 'alice')).toBeNull();
     }
+  });
+
+  it('keeps a new durable turn admissible when stored confirmed memory exceeds the wire field limit', () => {
+    const make = (id: string, value: string) => createUserConfirmedPlanningContextRecordV1({
+      ownerId: 'alice', kind: 'study_goal', label: '志望校', value, dateExpression: null,
+      currentDate: WEEK, now: STARTED, existingId: id,
+    });
+    const long = make('long', 'a'.repeat(601));
+    const valid = make('valid', 'b'.repeat(600));
+    const context = selectVNextConfirmedUserContext({ ownerId: 'alice', records: [long, valid], relevantScopeKeys: [] });
+    expect(decodeDurableTurnInput(envelope(context), 'alice')).not.toBeNull();
+    expect(context?.records.map(record => record.id)).toEqual(['valid']);
+    expect(context?.records[0].value).toBe(valid.value);
+    expect(long.value).toHaveLength(601);
+    const onlyLong = selectVNextConfirmedUserContext({ ownerId: 'alice', records: [long], relevantScopeKeys: [] });
+    expect(onlyLong).toBeNull();
+    expect(decodeDurableTurnInput(envelope(onlyLong ?? undefined), 'alice')).not.toBeNull();
+    expect(decodeDurableTurnInput(envelope(memory({ value: long.value })), 'alice')).toBeNull();
   });
 
   it('feeds the production interpreter, replays from the journal, and leaves no memory in the result, checkpoint or finished record', async () => {

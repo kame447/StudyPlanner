@@ -4,7 +4,7 @@ import {
   createWeeklyPlanningAiRenderedDialogueTrace, createWeeklyPlanningFallbackDialogueTrace,
   createWeeklyPlanningSystemDialogueRendererTrace, recordWeeklyPlanningStableV5DebugTrace,
   takeWeeklyPlanningStableV5DebugTrace, type WeeklyPlanningStableV5DialogueRenderInput,
-  type WeeklyPlanningStableV5DialogueRenderResult,
+  type WeeklyPlanningStableV5DialogueRenderResult, type WeeklyPlanningDialogueOutputContract,
   WEEKLY_PLANNING_STABLE_V5_PREVIEW_SCHEDULER_VERSION,
 } from '../weeklyPlanningVNextV5Boundary';
 import type { WeeklyPlanningVNextExperimentalPorts, WeeklyPlanningVNextExperimentalTurn } from './weeklyPlanningVNextExperimentalSession';
@@ -34,7 +34,8 @@ export function withoutConfirmedUserContext<T extends { messages?: unknown }>(re
  */
 export function captureWeeklyPlanningVNextTurnDiagnostics(requestId: string, ports: WeeklyPlanningVNextExperimentalPorts) {
   let attempt = 0;
-  let renderer: { input: WeeklyPlanningStableV5DialogueRenderInput; result: WeeklyPlanningStableV5DialogueRenderResult } | undefined;
+  let renderer: { input: WeeklyPlanningStableV5DialogueRenderInput; result: WeeklyPlanningStableV5DialogueRenderResult;
+    outputContract?: WeeklyPlanningDialogueOutputContract } | undefined;
   const observed: WeeklyPlanningVNextExperimentalPorts = { ...ports,
     client: { ...ports.client, async createChatCompletion(request) {
       const current = `vnext_${++attempt}`;
@@ -56,7 +57,7 @@ export function captureWeeklyPlanningVNextTurnDiagnostics(requestId: string, por
       const delegate = ports.createRenderer(options);
       return { async render(input) {
         const result = await delegate.render(input);
-        renderer = { input, result };
+        renderer = { input, result, outputContract: delegate.outputContract };
         return result;
       } };
     },
@@ -80,7 +81,10 @@ export function captureWeeklyPlanningVNextTurnDiagnostics(requestId: string, por
       trace = renderer.result.status === 'rendered'
         ? createWeeklyPlanningAiRenderedDialogueTrace({ ...common, rendered: renderer.result })
         : createWeeklyPlanningFallbackDialogueTrace({ ...common, rendered: renderer.result });
-      trace.request!.promptContext = renderer.input;
+      // Keep the existing input projection, not a second copy of raw prompt text.
+      // The selected contract distinguishes otherwise identical renderer inputs during rollout/replay.
+      trace.request!.promptContext = renderer.outputContract === undefined ? renderer.input
+        : { ...renderer.input, rendererOutputContract: renderer.outputContract };
       // An unverified recovery response is evidence, but the actual reply is the system notice.
       if (turn.replySource === 'system') trace.decision = createWeeklyPlanningSystemDialogueRendererTrace(turn.reply).decision;
     }

@@ -1,11 +1,12 @@
 import {
-  normalizeUserPlanningContextScopeKeyV2,
-  projectUserPlanningContextScopeV2,
-  selectUserPlanningContextPromptRecordsV2,
+  selectUserPlanningContextCandidatesV2,
   USER_PLANNING_CONTEXT_SCOPE_TYPES_V2,
   type UserPlanningContextScopeV2,
 } from '../../userPlanningContext/userPlanningContextPromptSelectionV2Core';
-import type { UserPlanningContextRecordV1 } from '../../userPlanningContext/userPlanningContextTypes';
+import {
+  USER_PLANNING_CONTEXT_SEMANTIC_KINDS_V1,
+  type UserPlanningContextRecordV1,
+} from '../../userPlanningContext/userPlanningContextTypes';
 
 /**
  * Stored memory the user confirmed, offered to the generic VNext interpreter as read-only background (#294).
@@ -34,45 +35,59 @@ export interface VNextConfirmedUserContextRecord {
 export interface VNextConfirmedUserContext { records: VNextConfirmedUserContextRecord[] }
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+const EMPTY_CONTEXT_BYTES = bytes({ records: [] });
 
 /**
- * Reuses V5's selector (global at most 10, scoped at most 10) over records that are already confirmed, owned and active.
- * Only global records and records whose typed scope key matches a typed relevant key enter the pool, and the selector's
- * unrelated "recent" top-up is discarded. A record that does not fit the byte/count bound is left out whole.
+ * Shares the bounded candidate selector (global at most 10, scoped at most 10).
+ * VNext uses only confirmed, owned, active records and exact typed scope matches, without V5's recent fallback.
+ * A record that does not fit the existing wire field or byte/count bounds is left out whole.
  */
 export function selectVNextConfirmedUserContext(params: {
   ownerId: string;
   records: readonly UserPlanningContextRecordV1[];
   relevantScopeKeys: readonly string[];
 }): VNextConfirmedUserContext | null {
-  const relevant = new Set(params.relevantScopeKeys.map(normalizeUserPlanningContextScopeKeyV2).filter(Boolean));
-  const pool = params.records.filter(record => {
-    if (record.ownerId !== params.ownerId || record.origin !== 'user_confirmed' || record.status !== 'active') return false;
-    const scope = projectUserPlanningContextScopeV2(record);
-    return scope.type === 'global' || (scope.key !== null && relevant.has(normalizeUserPlanningContextScopeKeyV2(scope.key)));
+  const ownedConfirmed = params.records.filter(record =>
+    record.ownerId === params.ownerId && record.origin === 'user_confirmed');
+  const candidates = selectUserPlanningContextCandidatesV2({
+    records: ownedConfirmed, relevantScopeKeys: params.relevantScopeKeys, scopePolicy: 'exact_only',
   });
-  const byId = new Map(pool.map(record => [record.id, record]));
   const selected: VNextConfirmedUserContextRecord[] = [];
-  for (const prompt of selectUserPlanningContextPromptRecordsV2({ records: pool, relevantScopeKeys: params.relevantScopeKeys })) {
-    const record = byId.get(prompt.id);
-    // The selector tops its "relevant" tier up with unrelated recent records; this channel takes none of them.
-    const typedMatch = prompt.scope.key !== null && relevant.has(normalizeUserPlanningContextScopeKeyV2(prompt.scope.key));
-    if (!record || (prompt.relevanceTier !== 'core' && !typedMatch) || selected.length >= VNEXT_CONFIRMED_USER_CONTEXT_MAX_RECORDS) continue;
+  let selectedBytes = EMPTY_CONTEXT_BYTES;
+  for (const { record, scope } of candidates) {
+    if (selected.length >= VNEXT_CONFIRMED_USER_CONTEXT_MAX_RECORDS) break;
     const projected: VNextConfirmedUserContextRecord = { id: record.id, ownerId: record.ownerId, kind: record.kind,
-      label: record.label, value: record.value, dateExpression: record.dateExpression, scope: prompt.scope,
+      label: record.label, value: record.value, dateExpression: record.dateExpression, scope,
       origin: 'user_confirmed', observedDate: record.observedDate, recordedAt: record.recordedAt,
       sourceConversationId: record.sourceConversationId, sourceTurnId: record.sourceTurnId };
-    if (bytes({ records: [...selected, projected] }) <= VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES) selected.push(projected);
+    // Storage accepts longer text than the durable wire. Omit only unrepresentable memory, not the turn.
+    if (!isVNextConfirmedUserContextRecord(projected, params.ownerId)) continue;
+    // The JSON envelope is fixed; every additional record contributes its own UTF-8 bytes and, after the first, a comma.
+    // Do not reserialize the previously accepted records or charge a comma for a rejected candidate.
+    const nextBytes = selectedBytes + bytes(projected) + (selected.length === 0 ? 0 : 1);
+    if (nextBytes <= VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES) {
+      selected.push(projected);
+      selectedBytes = nextBytes;
+    }
   }
   return selected.length ? { records: selected } : null;
 }
 
 const RECORD_KEYS = ['id', 'ownerId', 'kind', 'label', 'value', 'dateExpression', 'scope', 'origin', 'observedDate',
   'recordedAt', 'sourceConversationId', 'sourceTurnId'];
-const KINDS = ['study_goal', 'goal_event', 'concern', 'learning_preference'];
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown) => typeof value === 'string' && value.length <= 600;
 const nullableText = (value: unknown) => value === null || text(value);
+
+function isVNextConfirmedUserContextRecord(entry: unknown, ownerId: string): entry is VNextConfirmedUserContextRecord {
+  if (!isRecord(entry) || Object.keys(entry).length !== RECORD_KEYS.length || RECORD_KEYS.some(key => !(key in entry))) return false;
+  return text(entry.id) && !!entry.id && entry.ownerId === ownerId && entry.origin === 'user_confirmed'
+    && USER_PLANNING_CONTEXT_SEMANTIC_KINDS_V1.some(kind => kind === entry.kind) && text(entry.label) && !!entry.label && nullableText(entry.value)
+    && nullableText(entry.dateExpression) && text(entry.observedDate) && text(entry.recordedAt)
+    && text(entry.sourceConversationId) && text(entry.sourceTurnId)
+    && isRecord(entry.scope) && Object.keys(entry.scope).length === 2
+    && USER_PLANNING_CONTEXT_SCOPE_TYPES_V2.includes(entry.scope.type as never) && nullableText(entry.scope.key);
+}
 
 /** Structural and owner validation of the wire shape; it never interprets the stored words. */
 export function parseVNextConfirmedUserContext(value: unknown, ownerId: string): VNextConfirmedUserContext | null {
@@ -81,14 +96,8 @@ export function parseVNextConfirmedUserContext(value: unknown, ownerId: string):
     || bytes(value) > VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES) return null;
   const ids = new Set<string>();
   for (const entry of value.records) {
-    if (!isRecord(entry) || Object.keys(entry).length !== RECORD_KEYS.length || RECORD_KEYS.some(key => !(key in entry))
-      || !text(entry.id) || !entry.id || ids.has(entry.id as string) || entry.ownerId !== ownerId || entry.origin !== 'user_confirmed'
-      || !KINDS.includes(entry.kind as string) || !text(entry.label) || !entry.label || !nullableText(entry.value)
-      || !nullableText(entry.dateExpression) || !text(entry.observedDate) || !text(entry.recordedAt)
-      || !text(entry.sourceConversationId) || !text(entry.sourceTurnId)
-      || !isRecord(entry.scope) || Object.keys(entry.scope).length !== 2
-      || !USER_PLANNING_CONTEXT_SCOPE_TYPES_V2.includes(entry.scope.type as never) || !nullableText(entry.scope.key)) return null;
-    ids.add(entry.id as string);
+    if (!isVNextConfirmedUserContextRecord(entry, ownerId) || ids.has(entry.id)) return null;
+    ids.add(entry.id);
   }
   return value as unknown as VNextConfirmedUserContext;
 }

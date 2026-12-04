@@ -1,7 +1,7 @@
 # User Context Memory and Conversation Architecture
 
 Status: canonical architecture contract
-Updated: 2026-09-27
+Updated: 2026-12-02
 Owner Issue: #294
 
 Parent index: [../README.md](../README.md)
@@ -37,7 +37,7 @@ current scheduled event       → scheduling / ScheduleEvent / ScheduleOccurrenc
 current timetable             → Timetable owner
 current material progress     → Bookshelf / StudyMaterial
 current actual activity       → Actual / activity owner
-current weekly-planning state → Stable V5 weekly-planning runtime
+current weekly-planning state → VNext weekly-planning runtime
 current advice lifecycle      → Issue #246 consultation/planning owner
 ```
 
@@ -320,6 +320,12 @@ The final model-facing projection contains only what the current purpose needs.
 It must preserve enough provenance and confidence/temporal meaning to prevent historical or inferred material from appearing as unquestioned current user fact.
 
 Raw storage records, internal database metadata, embeddings, tombstone text, and reranker implementation details need not be sent to the answer model.
+
+Interpretation and response realization need separate projections of the same authoritative state. Interpretation needs the current utterance, the question actually presented, applicable facts and references, and eligible background needed to resolve meaning. Response realization needs the accepted turn result, the application-selected action or question, and enough conversational evidence to explain it naturally. Internal validation and scheduling structures should not be copied into the reply input merely because the interpreter uses them. The projections share source identity and revision; neither becomes a second state owner. Consultation may consume eligible background for advice without promoting it to planning facts or durable preference.
+
+The dialogue research app's [decision 0007](https://github.com/kame447/dialogue-grounding/blob/7ccf016872d757b8c1bf99dc82995a83b8f6ab25/dialogue-model/decisions/0007-role-history-generation.md) separates the judgment model's memo from the reply model's view, public speaker roles, and turn-specific instructions. This is a design reference for responsibility-specific inputs. It does not establish that smaller prompts improve Laplance, or justify importing that experiment's full-history policy or output format. The cited decision reports static and synthetic verification; naturalness and response latency were not measured there.
+
+Evaluate one projection change at a time against the same conversations and model. A byte reduction is an input-size result, not evidence of better understanding, recall or speed. Preserve pending questions, correction evidence and the references needed by the current turn; compare omitted necessary context as well as irrelevant context. Storage retention, retrieval selection and model-facing projection remain separate decisions.
 
 ## 7. Surface Planner
 

@@ -16,6 +16,8 @@ vi.mock('./durableTurnProvider', () => ({
 }));
 
 import { WeeklyPlanningTurnDurableObject } from './weeklyPlanningTurnDurableObject';
+import { DurableTurnJob } from './durableTurnJob';
+import { createDurableTurnStorage } from './durableTurnStorage';
 
 const now = Date.parse('2026-11-07T06:00:00.000Z');
 const sourceIp = '198.51.100.42';
@@ -51,7 +53,7 @@ function harness() {
   const env = {} as AiProxyWorkerEnv;
   const object = new WeeklyPlanningTurnDurableObject({ storage } as DurableObjectState, env);
   const identity = { ownerId: 'alice', conversationId: 'chat', requestId: 'request', baseRevision: 0, startedAt: now };
-  return { object, env, identity, setAlarm };
+  return { object, env, identity, setAlarm, storage };
 }
 
 beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now); });
@@ -70,9 +72,29 @@ describe('production Durable Object alarm core routing', () => {
 
     await h.object.alarm();
 
-    expect(executors.vnext).toHaveBeenCalledExactlyOnceWith(h.env, turn, expect.any(Function), sourceIp, expect.any(Number));
+    expect(executors.vnext).toHaveBeenCalledExactlyOnceWith(h.env, turn, expect.any(Function), sourceIp, expect.any(Number), 'text_only');
     expect(executors.v5).not.toHaveBeenCalled();
     expect(executors.provider).not.toHaveBeenCalled();
+    expect(await h.object.status(h.identity)).toMatchObject({ status: 'completed', result: output });
+  });
+
+  it('keeps the legacy renderer contract on a pre-upgrade VNext acceptance, including duplicate POST', async () => {
+    const turn: WeeklyPlanningVNextDurableTurnInput = { core: 'vnext', input: legacyTurn().input,
+      weekStartDate: '2026-11-02', checkpoint: null, legacyV5Checkpoint: null };
+    const output = JSON.stringify({ ...result('VNext reply'), core: 'vnext', checkpointBefore: null, checkpointAfter: 'next-checkpoint' });
+    executors.vnext.mockResolvedValue(output);
+    const h = harness();
+    const input = { ...h.identity, sourceIp, payload: JSON.stringify(turn) };
+    const storage = createDurableTurnStorage(h.storage);
+    // A previous deployment accepted this job before the metadata field existed.
+    await new DurableTurnJob(storage).accept(input);
+    expect((await storage.read())?.rendererOutputContract).toBeUndefined();
+    expect(await h.object.accept(input)).toMatchObject({ accepted: true, value: { status: 'queued' } });
+    expect((await storage.read())?.rendererOutputContract).toBeUndefined();
+
+    await h.object.alarm();
+
+    expect(executors.vnext).toHaveBeenCalledExactlyOnceWith(h.env, turn, expect.any(Function), sourceIp, expect.any(Number), 'legacy_ack');
     expect(await h.object.status(h.identity)).toMatchObject({ status: 'completed', result: output });
   });
 
