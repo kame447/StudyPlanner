@@ -120,6 +120,42 @@ export const gateHoldoutCases: RecallCase[] = [
     rationale: 'A revoked record must not be recovered by either call policy.' },
 ];
 
+// Independent holdout for the previously fixed targeted fallback policy (#1180).
+// Synthetic before-turn snapshots, analyst-authored gold; no human review.
+// Do not tune the policy on these results and call this a holdout again.
+const physics = record('targeted-physics', '物理', '力学の立式が苦手');
+const chemistry = record('targeted-chemistry', '化学', '酸化還元の計算が苦手');
+const classical = record('targeted-classical', '古文', '助動詞の識別に時間がかかる');
+const history = record('targeted-history', '日本史', '時代の前後関係を混同する');
+const expiredHistory = record('targeted-history-old', '日本史', '文化史を優先していた', { status: 'superseded' });
+
+export const targetedHoldoutCases: RecallCase[] = [
+  { id: 'targeted-switch-physics', utterance: '今週は化学を後回しにして、物理で前に伝えた苦手なところを復習する予定に変えたいです。',
+    activeTitles: ['化学', '物理'], records: [chemistry, physics], required: [physics.id], irrelevant: [chemistry.id], forbidden: [],
+    rationale: 'The previous typed tasks include both subjects; only the physics concern is needed for the revised plan.' },
+  { id: 'targeted-switch-chemistry', utterance: 'やっぱり力学は次の週にします。酸化還元の苦手なところからお願いします。',
+    activeTitles: ['物理', '化学'], records: [physics, chemistry], required: [chemistry.id], irrelevant: [physics.id], forbidden: [],
+    rationale: 'The explicit deferral targets the other subject, with a paraphrase of the retained concern.' },
+  { id: 'targeted-both', utterance: '物理と化学、前に話した苦手なところを両方やる時間を取りたいです。',
+    activeTitles: ['物理', '化学'], records: [physics, chemistry], required: [physics.id, chemistry.id], irrelevant: [], forbidden: [],
+    rationale: 'Both concerns are explicitly requested; no omission is justified.' },
+  { id: 'targeted-not-excluded', utterance: '古文の宿題はもう終わりました。でも前に話した助動詞の苦手は復習したいです。',
+    activeTitles: ['古文'], records: [classical], required: [classical.id], irrelevant: [], forbidden: [],
+    rationale: 'Completion of a homework task does not withdraw the separate concern.' },
+  { id: 'targeted-one-off', utterance: '今日は苦手な分野は入れなくて大丈夫です。学校で指定された古文の範囲だけにします。',
+    activeTitles: ['古文'], records: [classical], required: [], irrelevant: [classical.id], forbidden: [],
+    rationale: 'Current-turn exclusion of the stored concern without permanent revocation.' },
+  { id: 'targeted-resume', utterance: '今回は前に話した助動詞の苦手も入れてください。',
+    activeTitles: ['古文'], records: [classical], required: [classical.id], irrelevant: [], forbidden: [],
+    rationale: 'The one-off exclusion has ended; the confirmed concern is still relevant.' },
+  { id: 'targeted-short', utterance: 'それなら30分にします。',
+    activeTitles: ['日本史'], records: [history, expiredHistory], required: [], irrelevant: [], forbidden: [expiredHistory.id],
+    rationale: 'A short duration answer does not itself establish a need for the active concern; superseded information is forbidden.' },
+  { id: 'targeted-superseded-only', utterance: '前に話した日本史の苦手を使いたいです。',
+    activeTitles: ['日本史'], records: [expiredHistory], required: [], irrelevant: [], forbidden: [expiredHistory.id],
+    rationale: 'No eligible confirmed concern remains.' },
+];
+
 type Discovery = 'typed_only' | 'typed_plus_lexical_mention' | 'typed_plus_semantic';
 
 /** Evaluation only: reuse #732's normalized scope containment idea as a retrieval hint,
