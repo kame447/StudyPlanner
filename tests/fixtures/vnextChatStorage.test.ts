@@ -1,18 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-// Run the actual browser reader without importing an E2E runner or duplicating its key selection.
-const source = ts.createSourceFile('vnext-chat-storage.mjs', readFileSync(
-  new URL('../e2e/support/vnext-chat-storage.mjs', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-let initializer = '';
-function find(node: ts.Node) {
-  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'readVNextChatStorage') initializer = node.initializer!.getText(source);
-  ts.forEachChild(node, find);
-}
-find(source);
-if (!initializer) throw new Error('Missing production-smoke storage reader');
+// Execute the shared reader and its browser callback, without importing Playwright.
+import { readVNextChatStorage } from '../e2e/support/vnext-conversation-store.mjs';
 
 const owner = 'emulator-owner', chat = 'ai-chat-current';
 const oldWeek = '2026-11-02', targetWeek = '2026-11-09';
@@ -26,8 +16,9 @@ type Snapshot = { messages: number; userTextPersisted: boolean; vnextCoreKeys: n
 async function read(entries: [string, string][], week?: string): Promise<Snapshot> {
   const storage = { ...Object.fromEntries(entries) };
   Object.defineProperty(storage, 'getItem', { value: (name: string) => storage[name] ?? null });
-  const reader = runInNewContext(`(${initializer})`, { localStorage: storage });
-  return reader({ evaluate: async (callback: (arg: unknown) => unknown, arg: unknown) => callback(arg) }, text, week);
+  return readVNextChatStorage({ evaluate: async (callback: (arg: unknown) => unknown, arg: unknown) =>
+    runInNewContext(`(${callback.toString()})(arg)`, { localStorage: storage, document: { querySelector: () => null }, arg })
+  }, text, week ?? null);
 }
 const index: [string, string] = [`studyplanner.aiPlanning.chats.v1.${owner}`, JSON.stringify({ activeChatId: chat, chats: [{ id: chat }] })];
 
