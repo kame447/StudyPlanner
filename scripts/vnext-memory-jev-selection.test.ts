@@ -3,7 +3,7 @@ import { evaluateMemorySelection, needsMemorySelection, resolveMemorySelection, 
 import type { DecisionProviderAttempt } from '../workers/ai-proxy/src/decision/decisionProvider';
 import { projectUserPlanningContextScopeV2 } from '../src/features/userPlanningContext/userPlanningContextPromptSelectionV2Core';
 import { selectVNextConfirmedUserContext } from '../src/features/weeklyPlanning/vnext/weeklyPlanningVNextConfirmedUserContext';
-import { OWNER, record, math, english, foreign, pool, cases, contrastCases, observe, validateGold, type RecallCase, type SemanticRecallAdapter } from '../src/features/weeklyPlanning/evals/vnextConfirmedMemoryRecallFixture';
+import { OWNER, record, math, english, foreign, pool, cases, contrastCases, gateHoldoutCases, observe, validateGold, type RecallCase, type SemanticRecallAdapter } from '../src/features/weeklyPlanning/evals/vnextConfirmedMemoryRecallFixture';
 
 const semanticAdapterPath = process.env.LAPLANCE_MEMORY_SEMANTIC_EVAL_ADAPTER;
 
@@ -71,6 +71,19 @@ describe('VNext Jev relevance evaluation boundary (#294)', () => {
     expect(needsMemorySelection({ ...input, candidates: [] }, [])).toBe(false);
   });
 
+  it('freezes distinct singleton continuation and exclusion contrasts before live evaluation', () => {
+    validateGold(gateHoldoutCases);
+    expect(new Set([...cases, ...contrastCases, ...gateHoldoutCases].map(row => row.id)).size)
+      .toBe(cases.length + contrastCases.length + gateHoldoutCases.length);
+    const skipped = gateHoldoutCases.filter(testCase => {
+      const baseline = observe(testCase);
+      return baseline.candidates.length === 1 && !needsMemorySelection(memoryInput(testCase, baseline.candidates), baseline.final);
+    });
+    expect(skipped.some(testCase => testCase.required.length > 0)).toBe(true);
+    expect(skipped.some(testCase => testCase.irrelevant.length > 0)).toBe(true);
+    expect(skipped.every(testCase => observe(testCase).forbiddenFinal.length === 0)).toBe(true);
+  });
+
   it('falls back to the eligible typed baseline on unavailable or uncertain provider results', async () => {
     const input = memoryInput(cases[0], [math.id, english.id]);
     for (const status of [429, 500, 200]) {
@@ -87,7 +100,8 @@ describe('VNext Jev relevance evaluation boundary (#294)', () => {
 const runJev = semanticAdapterPath && process.env.LAPLANCE_MEMORY_JEV_REMOTE === '1' && !process.env.CI ? describe : describe.skip;
 runJev('VNext Jev fixed memory candidate comparison (#294)', () => {
   it('compares the exact same eligible candidate IDs before and after Jev selection', async () => {
-    const corpus = [...cases, ...contrastCases];
+    const holdout = process.env.LAPLANCE_MEMORY_JEV_HOLDOUT === '1';
+    const corpus = holdout ? gateHoldoutCases : [...cases, ...contrastCases];
     validateGold(corpus);
     const module = await import(/* @vite-ignore */ semanticAdapterPath!) as {
       createSemanticRecallAdapter: () => Promise<SemanticRecallAdapter>;
@@ -122,8 +136,18 @@ runJev('VNext Jev fixed memory candidate comparison (#294)', () => {
         const final = projected?.records.map(record => record.id) ?? [];
         expect(final.every(id => selected.ids.includes(id)), testCase.id).toBe(true);
         expect(final.filter(id => testCase.forbidden.includes(id)), testCase.id).toEqual([]);
+        const gateWouldCall = needsMemorySelection(input, baseline.final);
+        const gateSelection = gateWouldCall ? selected : { ids: baseline.final, outcome: 'baseline_without_call' };
+        const gateProjected = projectSelectedMemory(testCase, before.candidates, gateSelection.ids);
+        const gateFinal = gateProjected?.records.map(record => record.id) ?? [];
+        expect(gateFinal.filter(id => testCase.forbidden.includes(id)), testCase.id).toEqual([]);
         rows.push({
           id: testCase.id, candidateIds: before.candidates, before: before.final, after: final,
+          typedBaseline: baseline.final, gateWouldCall, gateFinal,
+          gateMissing: testCase.required.filter(id => !gateFinal.includes(id)),
+          gateIrrelevant: gateFinal.filter(id => testCase.irrelevant.includes(id)),
+          gateOptional: gateFinal.filter(id => !testCase.required.includes(id) && !testCase.irrelevant.includes(id)),
+          gateWireBytes: gateProjected ? new TextEncoder().encode(JSON.stringify(gateProjected)).byteLength : 0,
           missingCandidates: before.missingCandidates,
           missingSelection: testCase.required.filter(id => before.candidates.includes(id) && !selected.ids.includes(id)),
           missingProjection: selected.ids.filter(id => testCase.required.includes(id) && !final.includes(id)),
@@ -137,7 +161,7 @@ runJev('VNext Jev fixed memory candidate comparison (#294)', () => {
         });
       }
     } finally { await remote.stop(); }
-    console.info('MEMORY_JEV_SELECTION_COMPARISON', JSON.stringify({ cases: corpus.length, rows }));
+    console.info('MEMORY_JEV_SELECTION_COMPARISON', JSON.stringify({ corpus: holdout ? 'holdout' : 'exploration', cases: corpus.length, rows }));
   }, 300_000);
 });
 
