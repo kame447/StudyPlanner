@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import { expectTurnPersisted, previewDialog, promoteThenSave, readVNextChatStorage } from './vnext-chat-storage.mjs';
+import { inspectVNextConversationStore } from './vnext-conversation-store.mjs';
 import { expectDurableVNext, observeDurableTurns } from './vnext-durable-observation.mjs';
 import { openScheduleDay, removeSavedPlansByTitle, sweepLeftoverPlans } from './schedule-plan-cleanup.mjs';
 import { isSavedPlanTitle } from './schedule-plan-title.mjs';
@@ -62,14 +63,11 @@ async function approveAndExpectCompleted(page, dialog) {
   await expect.poll(() => approvalReplies(page).count(), { message: 'the approval must complete ("通常予定として保存しました"), not only close the preview', timeout: 60_000 }).toBeGreaterThan(before);
 }
 
-// Key NAMES only (never values) plus the active chat id; the week readers below parse the names with the pure helpers.
-const readKeys = page => page.evaluate(() => {
-  const names = Object.keys(localStorage);
-  const indexKey = names.find(key => key.startsWith('studyplanner.aiPlanning.chats.v1.') && !key.endsWith('.anonymous'));
-  let active = null;
-  try { active = indexKey ? JSON.parse(localStorage.getItem(indexKey)).activeChatId : null; } catch { /* unreadable */ }
-  return { names, active };
-});
+// Inspect only key names, active chat and preview dates; the durable store may be IndexedDB.
+const readKeys = async page => {
+  const data = await inspectVNextConversationStore(page);
+  return { names: data.names, active: data.activeChatId, entries: data.entries };
+};
 
 // The planner's week from the active chat's `.ui` keys. The product keeps one per (week, chat), so this is only valid while
 // the chat has exactly one (before any week change): with several it throws instead of picking one by order.
@@ -86,12 +84,11 @@ async function coreWeeks(page) {
 
 // Preview candidate dates stored in the active chat's `.ui` of an explicitly named week (dates only).
 async function previewDates(page, week) {
-  const { names, active } = await readKeys(page);
-  const key = keyForWeek(names, active, week, 'ui');
-  return page.evaluate(name => {
-    try { return (JSON.parse(localStorage.getItem(name)).payload.state.previewCandidates ?? []).map(candidate => candidate.date); }
-    catch { return []; }
-  }, key);
+  const { names, active, entries } = await readKeys(page);
+  keyForWeek(names, active, week, 'ui');
+  const matching = entries.filter(row => row.hasUi && row.chatId === active && row.weekStartDate === week);
+  if (matching.length !== 1) throw new Error('Expected one persisted chat preview for ' + week);
+  return matching[0].previewDates;
 }
 
 // After a turn in the target week: the only accepted-turn week is the target's, and the preview is inside that week.

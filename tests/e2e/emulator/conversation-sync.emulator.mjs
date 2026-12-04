@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { answer, nextCall, rendererReply } from '../support/synthetic-provider-client.mjs';
-import { goToTargetPlannerWeek } from '../support/vnext-production-flows.mjs';
+import { goToTargetPlannerWeek, openAiPlanning } from '../support/vnext-production-flows.mjs';
+import { openScheduleDay } from '../support/schedule-plan-cleanup.mjs';
 
 const origin = 'http://127.0.0.1:4176';
 const email = 'e2e-conversation-sync@example.test';
@@ -68,7 +69,12 @@ test('default-on UI restores across independent devices and reloads without impl
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await signIn(page);
   await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
-  await goToTargetPlannerWeek(page);
+  // An empty synced chat intentionally has no persisted week. Select a future day
+  // through the actual UI instead of requiring a saved conversation before its first turn.
+  const tomorrow = await page.evaluate(() => new Date(Date.now() + 33 * 3600_000).toISOString().slice(0, 10));
+  await openScheduleDay(page, tomorrow);
+  await openAiPlanning(page);
+  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
   await message(page, '数学を60分、この条件で予定を作ってください。'); await completePlan(request);
   await expect(page.locator('.ai-planning-plan-card')).toBeVisible();
   await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
@@ -134,7 +140,15 @@ test('default-on UI restores across independent devices and reloads without impl
     await expect.poll(async () => (await inspect(page)).rows[0].confirmed?.payload?.core).toContain('英語');
     const acceptedA = await inspect(page);
     await second.unroute('http://127.0.0.1:8180/**');
-    await other.getByRole('button', { name: /会話を更新|同期を再試行/ }).click();
+    // The Firestore watch may detect the conflict before a manual refresh can be clicked.
+    // Accept only that same conflict state if the refresh button disappears mid-click.
+    if (await sync(other).getAttribute('data-sync-state') !== 'conflict') {
+      try {
+        await other.getByRole('button', { name: /会話を更新|同期を再試行/ }).click({ timeout: 5_000 });
+      } catch (error) {
+        if (error.name !== 'TimeoutError' || await sync(other).getAttribute('data-sync-state') !== 'conflict') throw error;
+      }
+    }
     await expect(sync(other)).toHaveAttribute('data-sync-state', 'conflict', { timeout: 20_000 });
     const conflict = await inspect(other);
     expect(JSON.parse(conflict.rows[0].working.core).vnext.state.graph.tasks.map(task => task.title)).toContain('化学');
@@ -152,7 +166,10 @@ test('default-on UI restores across independent devices and reloads without impl
   await page.reload();
   await page.locator('.primary-bottom-nav').getByRole('button', { name: 'AI計画', exact: true }).click();
   await expect(sync(page)).toHaveAttribute('data-sync-state', 'paused');
-  await expect(page.locator('.ai-planning-message-row.user .ai-planning-bubble')).toContainText('数学を60分');
+  // Both accepted turns must survive the paused-device reload, in their original order.
+  await expect(page.locator('.ai-planning-message-row.user .ai-planning-bubble')).toHaveText([
+    '数学を60分、この条件で予定を作ってください。', '英語も30分あります。',
+  ]);
   await page.getByRole('button', { name: 'この端末の同期を再開' }).click();
   await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
   await page.screenshot({ path: testInfo.outputPath('desktop-sync.png'), fullPage: true });
