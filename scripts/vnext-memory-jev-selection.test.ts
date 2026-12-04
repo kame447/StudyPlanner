@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateMemorySelection, needsMemorySelection, traceMemorySelection, resolveMemorySelection, replayMemoryFallbackPolicy, type MemoryFallbackPolicy, type MemorySelectionInput } from './vnext-memory-jev-selection';
+import { evaluateMemorySelection, needsMemorySelection, traceMemorySelection, resolveMemorySelection, replayMemoryFallbackPolicy, type ExclusionDiagnostic, type MemoryFallbackPolicy, type MemorySelectionInput } from './vnext-memory-jev-selection';
 import type { DecisionProviderAttempt } from '../workers/ai-proxy/src/decision/decisionProvider';
 import { projectUserPlanningContextScopeV2 } from '../src/features/userPlanningContext/userPlanningContextPromptSelectionV2Core';
 import { selectVNextConfirmedUserContext } from '../src/features/weeklyPlanning/vnext/weeklyPlanningVNextConfirmedUserContext';
@@ -349,3 +349,68 @@ const fallbackReplayPath = process.env.LAPLANCE_MEMORY_JEV_FALLBACK_REPLAY_LOG;
       rows: comparisons.flatMap(item => item.rows), diagnostics: comparisons.map(item => item.diagnostic) }));
   });
 });
+
+// Exploration on previously seen analyst-authored contrasts, not a new holdout.
+// Freeze candidate IDs to the same typed snapshot in both arms.
+const exclusionContrasts = [
+  { id: 'targeted-switch-physics', expected: true },
+  { id: 'targeted-not-excluded', expected: false },
+  { id: 'targeted-one-off', expected: true },
+  { id: 'targeted-resume', expected: false },
+].map(label => {
+  const testCase = targetedHoldoutCases.find(row => row.id === label.id)!;
+  const baseline = observe(testCase);
+  return { ...label, testCase, baseline, input: memoryInput(testCase, baseline.candidates) };
+});
+
+it('changes only the explicit exclusion question for the same eligible memory input', async () => {
+  const requests: Record<string, unknown>[] = [];
+  const transport: typeof fetch = async (_url, options) => {
+    requests.push(JSON.parse(String(options?.body)));
+    return new Response('{}', { status: 500 });
+  };
+  const input = exclusionContrasts[0].input;
+  await evaluateMemorySelection(input, 'synthetic-key', transport);
+  await evaluateMemorySelection(input, 'synthetic-key', transport, 'memory_use');
+  expect(requests).toHaveLength(2);
+  const [a, b] = requests.map(request => {
+    const { explicit_exclusion, ...questions } = request.questions as Record<string, unknown>;
+    return { diagnostic: explicit_exclusion, unchanged: { ...request, questions } };
+  });
+  expect(a.unchanged).toEqual(b.unchanged);
+  expect(a.diagnostic).not.toEqual(b.diagnostic);
+  expect(exclusionContrasts.every(row => row.baseline.missingCandidates.length === 0
+    && row.baseline.forbiddenCandidates.length === 0 && row.input.candidates.length > 0)).toBe(true);
+});
+
+const exclusionLive = process.env.LAPLANCE_MEMORY_JEV_EXCLUSION_COMPARE === '1'
+  && process.env.LAPLANCE_MEMORY_JEV_REMOTE === '1' && !process.env.CI ? it : it.skip;
+exclusionLive('compares exclusion diagnostic wording with fixed candidates and alternating order', async () => {
+  const arms = exclusionContrasts.flatMap((row, index) => {
+    const order: ExclusionDiagnostic[] = index % 2 === 0 ? ['topic', 'memory_use'] : ['memory_use', 'topic'];
+    return order.map(diagnostic => ({ ...row, diagnostic }));
+  });
+  const { startMemoryJevPreview } = await import('./vnext-memory-jev-remote');
+  const remote = await startMemoryJevPreview(arms.map(row => row.input), arms.map(row => row.diagnostic));
+  const rows = [];
+  try {
+    for (const [index, row] of arms.entries()) {
+      let result: DecisionProviderAttempt<string> | null = null;
+      const started = performance.now();
+      try { result = await remote.evaluate(index); } catch { /* no retry; preserve missing evidence */ }
+      const elapsedMs = performance.now() - started;
+      const trace = traceMemorySelection(row.input, row.baseline.final, result);
+      const projected = projectSelectedMemory(row.testCase, row.baseline.candidates, trace.ids);
+      const final = projected?.records.map(record => record.id) ?? [];
+      expect(final.filter(id => row.testCase.forbidden.includes(id))).toEqual([]);
+      const signal = result?.status === 'evaluated' ? result.independentMeaning : null;
+      rows.push({ id: row.id, diagnostic: row.diagnostic, expected: row.expected, candidateIds: row.baseline.candidates,
+        signal, diagnosticMatches: signal === null ? null : (signal >= 0.5) === row.expected,
+        missing: row.testCase.required.filter(id => !final.includes(id)),
+        irrelevant: final.filter(id => row.testCase.irrelevant.includes(id)),
+        wireBytes: projected ? new TextEncoder().encode(JSON.stringify(projected)).byteLength : 0,
+        elapsedMs, trace, providerResult: result });
+    }
+  } finally { await remote.stop(); }
+  console.info('MEMORY_JEV_EXCLUSION_COMPARISON', JSON.stringify({ rows }));
+}, 300_000);

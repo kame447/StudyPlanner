@@ -5,12 +5,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loadVerifiedWrangler } from './verified-wrangler.mjs';
-import type { MemorySelectionInput } from './vnext-memory-jev-selection';
+import type { ExclusionDiagnostic, MemorySelectionInput } from './vnext-memory-jev-selection';
 import type { DecisionProviderAttempt } from '../workers/ai-proxy/src/decision/decisionProvider';
 
-export async function startMemoryJevPreview(inputs: readonly MemorySelectionInput[]) {
+export async function startMemoryJevPreview(inputs: readonly MemorySelectionInput[], diagnostics?: readonly ExclusionDiagnostic[]) {
   if (process.env.LAPLANCE_MEMORY_JEV_REMOTE !== '1' || process.env.CI) throw new Error('Local opt-in required');
   if (inputs.length > 9 || inputs.some(input => input.candidates.length > 2)) throw new Error('Unsupported evaluation size');
+  if (diagnostics && (diagnostics.length !== inputs.length || diagnostics.some(value => value !== 'topic' && value !== 'memory_use'))) throw new Error('Invalid diagnostic arms');
   const { unstable_dev } = await loadVerifiedWrangler({ purpose: 'synthetic memory relevance evaluation', missingMessage: 'Pinned Wrangler unavailable' });
   const directory = await mkdtemp(join(tmpdir(), 'laplance-memory-jev-'));
   const token = randomBytes(32).toString('hex');
@@ -26,6 +27,7 @@ export async function startMemoryJevPreview(inputs: readonly MemorySelectionInpu
     await writeFile(entry, `
 import { evaluateMemorySelection } from ${JSON.stringify(resolve('scripts/vnext-memory-jev-selection.ts'))};
 const inputs = ${JSON.stringify(inputs)};
+const diagnostics = ${JSON.stringify(diagnostics ?? inputs.map(() => 'topic'))};
 const digest = ${JSON.stringify(digest)};
 export default { async fetch(request, env) {
   const missing = () => new Response('Not found', { status: 404 });
@@ -39,7 +41,7 @@ export default { async fetch(request, env) {
   if (request.method !== 'POST' || !Number.isInteger(index) || path !== '/case/' + index) return missing();
   const input = inputs[index];
   if (!input || !input.candidates.length) return missing();
-  return Response.json(await evaluateMemorySelection(input, env.OPENROUTER_API_KEY));
+  return Response.json(await evaluateMemorySelection(input, env.OPENROUTER_API_KEY, undefined, diagnostics[index]));
 } };
 `);
     await writeFile(config, JSON.stringify({ name: 'studyplanner-ai-proxy', main: 'preview.ts', compatibility_date: '2026-04-10' }));

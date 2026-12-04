@@ -20,7 +20,10 @@ export function memorySelectionOptions(input: MemorySelectionInput): Map<string,
   return choices;
 }
 
-export async function evaluateMemorySelection(input: MemorySelectionInput, apiKey?: string, transport?: typeof fetch) {
+export type ExclusionDiagnostic = 'topic' | 'memory_use';
+
+export async function evaluateMemorySelection(input: MemorySelectionInput, apiKey?: string, transport?: typeof fetch,
+  diagnostic: ExclusionDiagnostic = 'topic') {
   const choices = memorySelectionOptions(input);
   const catalog = {
     choiceAnswerKey: 'relevance', decisions: [...choices.keys(), 'abstain'],
@@ -32,7 +35,9 @@ export async function evaluateMemorySelection(input: MemorySelectionInput, apiKe
         criteria: Object.fromEntries([...Array.from(choices, ([key, ids]) => [key, JSON.stringify(ids)]), ['abstain', 'Insufficient evidence to decide relevance.']]),
       },
       uncertain: { type: 'noul', instructions: 'Is the necessary subset indeterminate from the provided turn and typed titles?', criteria: { true: 'Indeterminate or ambiguous.', false: 'Subset can be determined.' } },
-      explicit_exclusion: { type: 'noul', instructions: 'Does the current utterance explicitly rule out any supplied candidate topic? This is diagnostic only.', criteria: { true: 'At least one explicitly excluded topic.', false: 'No explicit exclusion.' } },
+      explicit_exclusion: diagnostic === 'topic'
+        ? { type: 'noul', instructions: 'Does the current utterance explicitly rule out any supplied candidate topic? This is diagnostic only.', criteria: { true: 'At least one explicitly excluded topic.', false: 'No explicit exclusion.' } }
+        : { type: 'noul', instructions: 'Does the current utterance explicitly rule out a supplied candidate topic OR explicitly ask not to use its stored memory for this turn, even when the topic remains active? Completing a task, changing duration, or not mentioning a memory is not by itself exclusion. This is diagnostic only; never revoke or change stored memory.', criteria: { true: 'At least one explicit topic or current-turn memory-use exclusion.', false: 'No explicit exclusion.' } },
     },
   };
   return evaluateDecisionProviderSafely(createOpenRouterDecisionProvider<MemorySelectionInput, string>({ apiKey, fetch: transport, catalog }), input);
