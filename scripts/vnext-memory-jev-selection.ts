@@ -38,6 +38,14 @@ export async function evaluateMemorySelection(input: MemorySelectionInput, apiKe
   return evaluateDecisionProviderSafely(createOpenRouterDecisionProvider<MemorySelectionInput, string>({ apiKey, fetch: transport, catalog }), input);
 }
 
+// Evaluation-only call gate: the singleton must already be in the typed,
+// budgeted baseline. This is not a guarantee of relevance to the latest turn.
+export function needsMemorySelection(input: MemorySelectionInput, baseline: readonly string[]): boolean {
+  memorySelectionOptions(input); // enforce the existing bounded evaluation contract
+  return input.candidates.length > 0 && !(input.candidates.length === 1
+    && baseline.length === 1 && baseline[0] === input.candidates[0].id);
+}
+
 // The caller has already applied owner/lifecycle/confirmation and fixed
 // discovery. A failed/uncertain selection may only restore the typed baseline.
 export function resolveMemorySelection(input: MemorySelectionInput, baseline: readonly string[],
