@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateMemorySelection, resolveMemorySelection, type MemorySelectionInput } from './vnext-memory-jev-selection';
+import { evaluateMemorySelection, needsMemorySelection, resolveMemorySelection, type MemorySelectionInput } from './vnext-memory-jev-selection';
 import type { DecisionProviderAttempt } from '../workers/ai-proxy/src/decision/decisionProvider';
 import { projectUserPlanningContextScopeV2 } from '../src/features/userPlanningContext/userPlanningContextPromptSelectionV2Core';
 import { selectVNextConfirmedUserContext } from '../src/features/weeklyPlanning/vnext/weeklyPlanningVNextConfirmedUserContext';
@@ -60,6 +60,15 @@ describe('VNext Jev relevance evaluation boundary (#294)', () => {
       expect(resolveMemorySelection(input, [math.id, foreign.id], { ...result, decision }))
         .toEqual({ ids: [math.id], outcome: 'abstained_or_invalid' });
     }
+  });
+
+  it('only bypasses a singleton that exactly matches the existing typed projection', () => {
+    const input = memoryInput(cases[0], [math.id]);
+    expect(needsMemorySelection(input, [math.id])).toBe(false);
+    expect(needsMemorySelection(input, [])).toBe(true);
+    expect(needsMemorySelection(input, [english.id])).toBe(true);
+    expect(needsMemorySelection(memoryInput(cases[0], [math.id, english.id]), [math.id])).toBe(true);
+    expect(needsMemorySelection({ ...input, candidates: [] }, [])).toBe(false);
   });
 
   it('falls back to the eligible typed baseline on unavailable or uncertain provider results', async () => {
@@ -130,4 +139,53 @@ runJev('VNext Jev fixed memory candidate comparison (#294)', () => {
     } finally { await remote.stop(); }
     console.info('MEMORY_JEV_SELECTION_COMPARISON', JSON.stringify({ cases: corpus.length, rows }));
   }, 300_000);
+});
+
+// Reuse recorded real-provider responses without dispatching a second paid run.
+// This is an exploratory counterfactual, not a held-out or end-to-end evaluation.
+const replayPath = process.env.LAPLANCE_MEMORY_JEV_REPLAY_LOG;
+(replayPath && !process.env.CI ? describe : describe.skip)('VNext Jev call gate replay (#294)', () => {
+  it('compares call policies on the same captured candidates and decisions', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const marker = 'MEMORY_JEV_SELECTION_COMPARISON ';
+    const lines = (await readFile(replayPath!, 'utf8')).split('\n').filter(line => line.includes(marker));
+    expect(lines).toHaveLength(1);
+    const captured = JSON.parse(lines[0].split(marker)[1]) as { rows: {
+      id: string; candidateIds: string[]; before: string[]; after: string[];
+      beforeBytes: number; afterBytes: number; elapsedMs: number;
+      providerResult: DecisionProviderAttempt<string> | null;
+    }[] };
+    const corpus = [...cases, ...contrastCases];
+    validateGold(corpus);
+    expect(captured.rows.map(row => row.id)).toEqual(corpus.map(item => item.id));
+    const rows = corpus.flatMap((testCase, index) => {
+      const row = captured.rows[index];
+      const baseline = observe(testCase);
+      const input = memoryInput(testCase, row.candidateIds);
+      const before = projectSelectedMemory(testCase, row.candidateIds, row.candidateIds);
+      const wireBytes = (value: typeof before) => value ? new TextEncoder().encode(JSON.stringify(value)).byteLength : 0;
+      expect(before?.records.map(record => record.id) ?? []).toEqual(row.before);
+      expect(wireBytes(before)).toBe(row.beforeBytes);
+      expect(Number.isFinite(row.elapsedMs) && row.elapsedMs >= 0).toBe(true);
+      const always = resolveMemorySelection(input, baseline.final, row.providerResult);
+      const replayed = projectSelectedMemory(testCase, row.candidateIds, always.ids);
+      expect(replayed?.records.map(record => record.id) ?? []).toEqual(row.after);
+      expect(wireBytes(replayed)).toBe(row.afterBytes);
+      return (['all_nonempty', 'multiple_only', 'unless_baseline_singleton'] as const).map(policy => {
+        const call = policy === 'all_nonempty' ? input.candidates.length > 0
+          : policy === 'multiple_only' ? input.candidates.length > 1 : needsMemorySelection(input, baseline.final);
+        const ids = call ? always.ids : policy === 'multiple_only' ? row.candidateIds : baseline.final;
+        const projected = projectSelectedMemory(testCase, row.candidateIds, ids);
+        const final = projected?.records.map(record => record.id) ?? [];
+        expect(final.filter(id => testCase.forbidden.includes(id))).toEqual([]);
+        return { policy, id: testCase.id, call, final,
+          missing: testCase.required.filter(id => !final.includes(id)),
+          irrelevant: final.filter(id => testCase.irrelevant.includes(id)),
+          optional: final.filter(id => !testCase.required.includes(id) && !testCase.irrelevant.includes(id)),
+          wireBytes: wireBytes(projected), capturedPreviewMs: call ? row.elapsedMs : 0,
+          metadata: call ? row.providerResult?.metadata ?? null : null };
+      });
+    });
+    console.info('MEMORY_JEV_GATE_REPLAY', JSON.stringify({ rows }));
+  });
 });
