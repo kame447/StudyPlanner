@@ -27,17 +27,27 @@ const effort = (localId: string, taskId: string, target: { localId: string } | {
 const reading = (delta: VNextTurnDelta) => ({ status: 'interpreted' as const, planningIntent: 'unknown' as const, delta, answer: null, metrics: { calls: 1, repairs: 0, latencyMs: 0 } });
 
 describe('controlled provider-oracle corruption probes', () => {
-  it('distinguishes independent quantity provenance from the same numerical value with unknown provenance', () => {
+  it('distinguishes independent quantity provenance, scope and recurrence from the same numerical value alone', () => {
     const scenario = VNEXT_PROVIDER_SCENARIOS.find(candidate => candidate.id === '1148-independent-per-sitting')!;
     const state = createEmptyWeeklyPlanningVNextState();
     const task: VNextAddFact = { kind: 'task', localId: 'task', category: 'study', title: '数学の問題集' };
     const target = { ...work('target', { localId: 'task' }, 5, 'target'), unitCode: 'page' as const,
       unitLabel: 'ページ', rangeStart: '1', rangeEnd: '10', perOccurrence: true };
-    for (const basis of ['stated', undefined] as const) {
-      const delta: VNextTurnDelta = { ...empty(), add: [task, { ...target, amountBasis: basis }] };
+    const recurrence: VNextAddFact = { kind: 'recurrence', localId: 'repeat', taskRef: { localId: 'task' },
+      targetRef: { localId: 'task' }, recurrenceKind: 'times_per_week', count: 2, days: [] };
+    const correct = { ...target, amountBasis: 'stated' as const };
+    const variants: { add: VNextAddFact[]; failure?: string }[] = [
+      { add: [task, correct, recurrence] },
+      { add: [task, { ...correct, amountBasis: undefined }, recurrence], failure: 'workload amount provenance' },
+      { add: [task, { ...correct, rangeStart: null, rangeEnd: null }, recurrence], failure: 'workload scopes' },
+      { add: [task, { ...correct, perOccurrence: false }, recurrence], failure: 'workload scopes' },
+      { add: [task, correct], failure: 'recurrences' },
+    ];
+    for (const variant of variants) {
+      const delta: VNextTurnDelta = { ...empty(), add: variant.add };
       const failures = checkVNextProviderScenario(scenario.turns[0].expected, state, apply(state, delta), reading(delta));
-      if (basis === 'stated') expect(failures).toEqual([]);
-      else expect(failures).toContainEqual(expect.stringContaining('workload amount provenance'));
+      if (!variant.failure) expect(failures).toEqual([]);
+      else expect(failures).toContainEqual(expect.stringContaining(variant.failure));
     }
   });
 
