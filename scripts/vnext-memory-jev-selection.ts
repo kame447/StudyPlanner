@@ -64,3 +64,19 @@ export function resolveMemorySelection(input: MemorySelectionInput, baseline: re
     || !probability(selectedProbability) || selectedProbability < 0.5) return fallback('abstained_or_invalid');
   return { ids: chosen, outcome: 'selected' };
 }
+
+// Counterfactual evaluation only. The diagnostic is not an authorization or a
+// per-record exclusion decision. Suppression can lose required context.
+export type MemoryFallbackPolicy = 'typed_baseline' | 'empty_on_fallback' | 'empty_on_exclusion_signal';
+
+export function replayMemoryFallbackPolicy(input: MemorySelectionInput, baseline: readonly string[],
+  result: DecisionProviderAttempt<string> | null, policy: MemoryFallbackPolicy): { ids: string[]; outcome: string } {
+  const resolved = resolveMemorySelection(input, baseline, result);
+  if (resolved.outcome === 'selected' || resolved.outcome === 'empty_candidates' || policy === 'typed_baseline') return resolved;
+  const diagnostic = result?.status === 'evaluated' ? result.independentMeaning : null;
+  if (policy === 'empty_on_fallback' || (policy === 'empty_on_exclusion_signal'
+    && typeof diagnostic === 'number' && Number.isFinite(diagnostic) && diagnostic >= 0.5 && diagnostic <= 1)) {
+    return { ids: [], outcome: 'suppressed_fallback' };
+  }
+  return resolved;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateMemorySelection, needsMemorySelection, resolveMemorySelection, type MemorySelectionInput } from './vnext-memory-jev-selection';
+import { evaluateMemorySelection, needsMemorySelection, resolveMemorySelection, replayMemoryFallbackPolicy, type MemoryFallbackPolicy, type MemorySelectionInput } from './vnext-memory-jev-selection';
 import type { DecisionProviderAttempt } from '../workers/ai-proxy/src/decision/decisionProvider';
 import { projectUserPlanningContextScopeV2 } from '../src/features/userPlanningContext/userPlanningContextPromptSelectionV2Core';
 import { selectVNextConfirmedUserContext } from '../src/features/weeklyPlanning/vnext/weeklyPlanningVNextConfirmedUserContext';
@@ -82,6 +82,31 @@ describe('VNext Jev relevance evaluation boundary (#294)', () => {
     expect(skipped.some(testCase => testCase.required.length > 0)).toBe(true);
     expect(skipped.some(testCase => testCase.irrelevant.length > 0)).toBe(true);
     expect(skipped.every(testCase => observe(testCase).forbiddenFinal.length === 0)).toBe(true);
+  });
+
+  it('keeps successful decisions unchanged and compares suppression only on fallback', () => {
+    const input = memoryInput(cases[0], [math.id, english.id]);
+    const attempt: DecisionProviderAttempt<string> = {
+      status: 'evaluated', decision: 'subset_2', confidence: 0.8,
+      probabilities: { subset_2: 0.9 }, conditionChange: 0.1, independentMeaning: 0.8,
+      metadata: { provider: 'openrouter', requestedModel: 'synthetic', servedModel: 'synthetic',
+        latencyMs: 10, inputTokens: null, outputTokens: null, costUsd: null, requestBytes: 0, responseBytes: null },
+    };
+    const policies: MemoryFallbackPolicy[] = ['typed_baseline', 'empty_on_fallback', 'empty_on_exclusion_signal'];
+    for (const policy of policies) {
+      expect(replayMemoryFallbackPolicy(input, [math.id], attempt, policy)).toEqual({ ids: [english.id], outcome: 'selected' });
+      expect(replayMemoryFallbackPolicy(input, [math.id], { ...attempt, decision: 'subset_0', probabilities: { subset_0: 1 } }, policy))
+        .toEqual({ ids: [], outcome: 'selected' });
+    }
+    const uncertain = { ...attempt, confidence: 0.3 };
+    expect(replayMemoryFallbackPolicy(input, [math.id, english.id], uncertain, 'typed_baseline').ids).toEqual([math.id, english.id]);
+    expect(replayMemoryFallbackPolicy(input, [math.id, english.id], uncertain, 'empty_on_exclusion_signal').ids).toEqual([]);
+    for (const diagnostic of [0.1, NaN, 2]) {
+      expect(replayMemoryFallbackPolicy(input, [math.id, foreign.id], { ...uncertain, independentMeaning: diagnostic }, 'empty_on_exclusion_signal').ids).toEqual([math.id]);
+    }
+    expect(replayMemoryFallbackPolicy(input, [math.id, foreign.id], null, 'empty_on_exclusion_signal').ids).toEqual([math.id]);
+    expect(replayMemoryFallbackPolicy(input, [math.id], null, 'empty_on_fallback').ids).toEqual([]);
+    expect(replayMemoryFallbackPolicy({ ...input, candidates: [] }, [math.id], null, 'empty_on_fallback')).toEqual({ ids: [], outcome: 'empty_candidates' });
   });
 
   it('falls back to the eligible typed baseline on unavailable or uncertain provider results', async () => {
@@ -211,5 +236,56 @@ const replayPath = process.env.LAPLANCE_MEMORY_JEV_REPLAY_LOG;
       });
     });
     console.info('MEMORY_JEV_GATE_REPLAY', JSON.stringify({ rows }));
+  });
+});
+
+// The two captured corpora are kept separate. This replays the exact provider
+// result; it cannot measure a new model decision, latency, or conversation quality.
+const fallbackReplayPath = process.env.LAPLANCE_MEMORY_JEV_FALLBACK_REPLAY_LOG;
+(fallbackReplayPath && !process.env.CI ? describe : describe.skip)('VNext Jev fallback policy replay (#294)', () => {
+  it('compares fallback policies without changing successful selections or dispatching requests', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const marker = 'MEMORY_JEV_SELECTION_COMPARISON ';
+    const lines = (await readFile(fallbackReplayPath!, 'utf8')).split('\n').filter(line => line.includes(marker));
+    expect(lines).toHaveLength(1);
+    const captured = JSON.parse(lines[0].split(marker)[1]) as { corpus?: string; cases: number; rows: {
+      id: string; candidateIds: string[]; before: string[]; after: string[];
+      beforeBytes: number; afterBytes: number; outcome: string;
+      providerResult: DecisionProviderAttempt<string> | null;
+    }[] };
+    expect([undefined, 'exploration', 'holdout']).toContain(captured.corpus);
+    const corpus = captured.corpus === 'holdout' ? gateHoldoutCases : [...cases, ...contrastCases];
+    validateGold(corpus);
+    expect(captured.cases).toBe(corpus.length);
+    expect(captured.rows.map(row => row.id)).toEqual(corpus.map(item => item.id));
+    const policies: MemoryFallbackPolicy[] = ['typed_baseline', 'empty_on_fallback', 'empty_on_exclusion_signal'];
+    const rows = corpus.flatMap((testCase, index) => {
+      const row = captured.rows[index];
+      const baseline = observe(testCase);
+      const input = memoryInput(testCase, row.candidateIds);
+      const before = projectSelectedMemory(testCase, row.candidateIds, row.candidateIds);
+      const wireBytes = (value: typeof before) => value ? new TextEncoder().encode(JSON.stringify(value)).byteLength : 0;
+      expect(before?.records.map(record => record.id) ?? []).toEqual(row.before);
+      expect(wireBytes(before)).toBe(row.beforeBytes);
+      const original = resolveMemorySelection(input, baseline.final, row.providerResult);
+      const originalProjection = projectSelectedMemory(testCase, row.candidateIds, original.ids);
+      expect(originalProjection?.records.map(record => record.id) ?? []).toEqual(row.after);
+      expect(wireBytes(originalProjection)).toBe(row.afterBytes);
+      expect(original.outcome).toBe(row.outcome);
+      return policies.map(policy => {
+        const selection = replayMemoryFallbackPolicy(input, baseline.final, row.providerResult, policy);
+        const projected = projectSelectedMemory(testCase, row.candidateIds, selection.ids);
+        const final = projected?.records.map(record => record.id) ?? [];
+        expect(final.filter(id => testCase.forbidden.includes(id))).toEqual([]);
+        expect(final.every(id => row.after.includes(id))).toBe(true);
+        if (original.outcome === 'selected' || original.outcome === 'empty_candidates') expect(final).toEqual(row.after);
+        return { policy, id: testCase.id, outcome: selection.outcome, final,
+          missing: testCase.required.filter(id => !final.includes(id)),
+          irrelevant: final.filter(id => testCase.irrelevant.includes(id)),
+          optional: final.filter(id => !testCase.required.includes(id) && !testCase.irrelevant.includes(id)),
+          wireBytes: wireBytes(projected) };
+      });
+    });
+    console.info('MEMORY_JEV_FALLBACK_REPLAY', JSON.stringify({ corpus: captured.corpus ?? 'exploration', rows }));
   });
 });
