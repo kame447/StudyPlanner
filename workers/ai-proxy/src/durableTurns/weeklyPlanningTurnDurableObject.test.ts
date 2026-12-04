@@ -72,7 +72,7 @@ describe('production Durable Object alarm core routing', () => {
 
     await h.object.alarm();
 
-    expect(executors.vnext).toHaveBeenCalledExactlyOnceWith(h.env, turn, expect.any(Function), sourceIp, expect.any(Number), 'text_only');
+    expect(executors.vnext).toHaveBeenCalledExactlyOnceWith(h.env, turn, expect.any(Function), sourceIp, expect.any(Number), 'text_only', 'explicit_basis');
     expect(executors.v5).not.toHaveBeenCalled();
     expect(executors.provider).not.toHaveBeenCalled();
     expect(await h.object.status(h.identity)).toMatchObject({ status: 'completed', result: output });
@@ -89,12 +89,14 @@ describe('production Durable Object alarm core routing', () => {
     // A previous deployment accepted this job before the metadata field existed.
     await new DurableTurnJob(storage).accept(input);
     expect((await storage.read())?.rendererOutputContract).toBeUndefined();
+    expect((await storage.read())?.workloadAmountContract).toBeUndefined();
     expect(await h.object.accept(input)).toMatchObject({ accepted: true, value: { status: 'queued' } });
     expect((await storage.read())?.rendererOutputContract).toBeUndefined();
+    expect((await storage.read())?.workloadAmountContract).toBeUndefined();
 
     await h.object.alarm();
 
-    expect(executors.vnext).toHaveBeenCalledExactlyOnceWith(h.env, turn, expect.any(Function), sourceIp, expect.any(Number), 'legacy_ack');
+    expect(executors.vnext).toHaveBeenCalledExactlyOnceWith(h.env, turn, expect.any(Function), sourceIp, expect.any(Number), 'legacy_ack', 'range_compat');
     expect(await h.object.status(h.identity)).toMatchObject({ status: 'completed', result: output });
   });
 

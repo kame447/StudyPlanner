@@ -1,12 +1,11 @@
 import type { WeeklyPlanningVNextInterpretation, WeeklyPlanningVNextInterpretationInput,
   WeeklyPlanningVNextInterpreter } from '../weeklyPlanningVNextInterpretationContract';
-import type { VNextTurnDelta, VNextTurnError } from '../weeklyPlanningVNextTypes';
+import type { VNextTurnDelta, VNextTurnError, VNextWorkloadAmountContract } from '../weeklyPlanningVNextTypes';
 import { expandProvisionalDeferScope, resolveWeeklyPlanningVNextTurnDelta } from '../application/weeklyPlanningVNextAnswerBinding';
 import { applyWeeklyPlanningVNextTurn } from './weeklyPlanningVNextTransaction';
 import { buildWeeklyPlanningVNextProviderMessages } from './weeklyPlanningVNextProviderPrompt';
 import { decodeVNextProviderOutput, describeVNextProviderField, VNEXT_ESTIMATE_ANSWER_REQUIREMENT,
-  VNEXT_PROVIDER_RESPONSE_FORMAT, type VNextProviderReading } from './weeklyPlanningVNextProviderSchema';
-import { VNEXT_LABEL_REPAIR_RESPONSE_FORMAT } from './weeklyPlanningVNextProviderSchema';
+  vnextProviderResponseFormat, type VNextProviderReading } from './weeklyPlanningVNextProviderSchema';
 import { validateVNextProviderLabelEvidence } from './weeklyPlanningVNextProviderLabelEvidence';
 import { applyVNextStudyRecords } from '../weeklyPlanningVNextStudyRecords';
 import { resolveVNextEventRegistrationActs } from '../weeklyPlanningVNextEventRegistration';
@@ -94,7 +93,7 @@ function readingErrors(errors: VNextTurnError[], bound: VNextTurnDelta, original
 // Dry-run through the session's shared answer resolver and transaction with the
 // same clock/horizons. A second validity rule here would admit readings the session
 // rejects. Provider.test.ts guards answer conflicts and dry-run/final date agreement.
-function validateReading(input: WeeklyPlanningVNextInterpretationInput, reading: VNextProviderReading): VNextTurnError[] {
+function validateReading(input: WeeklyPlanningVNextInterpretationInput, reading: VNextProviderReading, workloadAmountContract: VNextWorkloadAmountContract): VNextTurnError[] {
   const labelErrors = validateVNextProviderLabelEvidence(input, reading, reading.labelEvidence);
   if (labelErrors.length) return labelErrors;
   const evidence = reading.planningRequestEvidence;
@@ -118,7 +117,7 @@ function validateReading(input: WeeklyPlanningVNextInterpretationInput, reading:
   const delta = resolved.status === 'delta' ? resolved.delta : expandProvisionalDeferScope(reading.delta, input.projection);
   const result = !delta.proposalDecision && ![delta.add, delta.patch, delta.remove, delta.relate, delta.defer].some(items => items.length)
     ? { status: 'noop' as const, state: input.state } : applyWeeklyPlanningVNextTurn(input.state, delta, {
-    observedMemoryPace: input.observedMemoryPace,
+    workloadAmountContract, observedMemoryPace: input.observedMemoryPace,
     expectedRevision: input.state.graph.revision,
     acceptedDate: input.clock.currentDate,
     weekStartsOn: input.clock.weekStartsOn,
@@ -140,7 +139,7 @@ function validateReading(input: WeeklyPlanningVNextInterpretationInput, reading:
  * whole utterance when no safe address exists. Never merge unrelated repair edits
  * or replace a nonempty reading with silence (Provider.test.ts regressions).
  */
-export function createWeeklyPlanningVNextProviderInterpreter(): WeeklyPlanningVNextInterpreter {
+export function createWeeklyPlanningVNextProviderInterpreter(workloadAmountContract: VNextWorkloadAmountContract = 'explicit_basis'): WeeklyPlanningVNextInterpreter {
   return async input => {
     const started = Date.now();
     const metrics = { calls: 0, repairs: 0, latencyMs: 0 };
@@ -148,16 +147,16 @@ export function createWeeklyPlanningVNextProviderInterpreter(): WeeklyPlanningVN
       | Omit<Extract<WeeklyPlanningVNextInterpretation, { status: 'interpreted' }>, 'metrics'>): WeeklyPlanningVNextInterpretation =>
       ({ ...result, metrics: { ...metrics, latencyMs: Math.max(0, Date.now() - started) } });
     const references = createVNextProviderReferences();
-    const messages = buildWeeklyPlanningVNextProviderMessages(input, references);
+    const messages = buildWeeklyPlanningVNextProviderMessages(input, references, workloadAmountContract);
     const accept = ({ labelEvidence: _labelEvidence, ...reading }: VNextProviderReading) =>
       finish({ status: 'interpreted', ...reading });
     const decode = (value: unknown, allowLabelEvidence = false) => {
       const shaped = decodeVNextProviderOutput(value, allowLabelEvidence);
       return shaped.status === 'decoded' ? references.decodeReading(shaped.reading) : shaped;
     };
-    const request = async (responseFormat = VNEXT_PROVIDER_RESPONSE_FORMAT) => {
+    const request = async (labelRepair = false) => {
       metrics.calls++;
-      return input.client.createChatCompletion({ messages, responseFormat,
+      return input.client.createChatCompletion({ messages, responseFormat: vnextProviderResponseFormat(workloadAmountContract, labelRepair),
         purpose: 'weekly_planning_semantic_normalizer', maxCompletionTokens: VNEXT_PROVIDER_MAX_COMPLETION_TOKENS });
     };
     let raw: string;
@@ -167,7 +166,7 @@ export function createWeeklyPlanningVNextProviderInterpreter(): WeeklyPlanningVN
     try { original = JSON.parse(raw); }
     catch { return finish({ status: 'failed', reason: 'unparseable', errors: [] }); }
     const decoded = decode(original);
-    const errors = decoded.status === 'rejected' ? decoded.errors : validateReading(input, decoded.reading);
+    const errors = decoded.status === 'rejected' ? decoded.errors : validateReading(input, decoded.reading, workloadAmountContract);
     if (!errors.length && decoded.status === 'decoded') return accept(decoded.reading);
     const labelRepair = errors.some(error => error.path === 'labelEvidence');
     const formal = record(original) && errors.every(error => repairAddress(error, original));
@@ -181,7 +180,7 @@ export function createWeeklyPlanningVNextProviderInterpreter(): WeeklyPlanningVN
       }),
     }) });
     metrics.repairs++;
-    try { raw = await request(labelRepair ? VNEXT_LABEL_REPAIR_RESPONSE_FORMAT : VNEXT_PROVIDER_RESPONSE_FORMAT); }
+    try { raw = await request(labelRepair); }
     catch { return finish({ status: 'failed', reason: 'provider_error', errors }); }
     let repaired: unknown;
     try { repaired = JSON.parse(raw); }
@@ -192,7 +191,7 @@ export function createWeeklyPlanningVNextProviderInterpreter(): WeeklyPlanningVN
     if (!formal && final.status === 'decoded' && hasContributions(original) && !hasContributions(final.reading)) {
       return finish({ status: 'failed', reason: 'rejected_after_repair', errors });
     }
-    const finalErrors = final.status === 'rejected' ? final.errors : validateReading(input, final.reading);
+    const finalErrors = final.status === 'rejected' ? final.errors : validateReading(input, final.reading, workloadAmountContract);
     return final.status === 'decoded' && !finalErrors.length
       ? accept(final.reading)
       : finish({ status: 'failed', reason: 'rejected_after_repair', errors: finalErrors });

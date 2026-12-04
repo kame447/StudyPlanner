@@ -40,7 +40,7 @@ const empty = { add: [], patch: [], remove: [], relate: [], defer: [] };
 const reading = JSON.stringify({ planningIntent: 'discuss', conversationActs: [], answer: null,
   studyRecords: [studyRecord], studyRestDays: [restDay], studyRecordQuestion, delta: { ...empty, add: [
   { kind: 'task', localId: 'task', category: 'study', title: '数学' },
-  { kind: 'workload', localId: 'work', taskRef: { localId: 'task' }, componentRef: null, quantityRole: 'remaining', amount: 7,
+  { kind: 'workload', localId: 'work', taskRef: { localId: 'task' }, componentRef: null, quantityRole: 'remaining', amount: 7, amountBasis: 'stated',
     unitCode: 'page', unitLabel: 'ページ', rangeStart: null, rangeEnd: null, perOccurrence: false, periodExpression: null }] } });
 const env = { OPENAI_API_KEY: 'server-key', ALLOWED_CHAT_MODELS: 'gpt-6-luna',
   AI_QUOTA: { getByName: () => ({ checkAndConsume: async () => ({ allowed: true, retryAfterSeconds: 0 }) }) } } as unknown as AiProxyWorkerEnv;
@@ -98,6 +98,8 @@ it.each([
   const rendererTrace = executed.result.dialogueRendererTrace;
   if (!recordOnly) {
     expect(rendererRequest).toBeDefined();
+    expect(checkpoint!.vnext.state.graph.workloads[0].amountBasis).toBe('stated');
+    expect(sent[0].messages[0].content).toContain('amountBasis');
     expect(rendererTrace?.request?.promptContext).toMatchObject({ rendererOutputContract: 'text_only' });
     expect(rendererTrace?.response.status).toBe('rendered');
     expect(JSON.parse(rendererTrace!.response.rawResponse!)).not.toHaveProperty('groundingAcknowledgement');
@@ -134,6 +136,7 @@ it.each([
   expect(queued).toHaveLength(1);
   expect(JSON.stringify(queued)).toContain(sentinel);
   if (!recordOnly && !oversized) {
+    expect(JSON.stringify(queued)).toContain('amountBasis');
     expect(queued[0].input.dialogueRendererTrace?.request?.promptContext).toMatchObject({
       rendererOutputContract: 'text_only', futureRendererContractField: sentinel,
     });
@@ -160,7 +163,11 @@ it.each([
     const structured = JSON.stringify(entry.aiInterpreter.structuredResults);
     expect(structured).toContain(JSON.stringify(studyRecord));
     expect(structured).toContain(JSON.stringify([restDay]));
-    if (!recordOnly) expect(structured).toContain(JSON.stringify(studyRecordQuestion));
+    if (!recordOnly) {
+      expect(structured).toContain(JSON.stringify(studyRecordQuestion));
+      expect(structured).toContain('amountBasis');
+      expect(entry.aiInterpreter.rawResponses[1].text).toContain('\"amountBasis\":\"stated\"');
+    }
     // The trace captures the provider reading, without copying this turn's derived checkpoint ID/status.
     expect(JSON.stringify(entry)).not.toContain(derivedActualId);
     expect(JSON.stringify(entry.decision.stateDiff)).not.toContain('pendingStudyRecordQuestion');
@@ -170,12 +177,14 @@ it.each([
   expect(measureWeeklyPlanningTraceJsonBytes(prepared.entries[0])).toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.maxDocumentBytes);
   expect(JSON.stringify(prepared)).not.toContain('server-key');
   if (!recordOnly && !oversized) {
+    expect(JSON.stringify(prepared)).toContain('amountBasis');
     const stored = (prepared.entries[0].diagnostics as Record<string, unknown>).dialogueRenderer;
     expect(stored).toMatchObject({ request: { promptContext: {
       rendererOutputContract: 'text_only', futureRendererContractField: sentinel,
     } }, response: { rawResponse: rendererTrace!.response.rawResponse } });
   }
   if (!recordOnly && oversized) {
+    expect(JSON.stringify(prepared)).toContain('amountBasis');
     const stored = (prepared.entries[0].diagnostics as Record<string, unknown>).dialogueRenderer;
     expect(stored).toMatchObject({ request: { promptContext: { traceTruncated: true } } });
   }
