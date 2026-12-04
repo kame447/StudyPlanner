@@ -27,6 +27,13 @@ const workload = (localId = 'work', amount: unknown = 7) => ({ kind: 'workload',
   taskRef: { localId: 'task' }, componentRef: null, quantityRole: 'remaining', amount,
   unitCode: 'custom', unitLabel: '枚', rangeStart: null, rangeEnd: null, perOccurrence: false, periodExpression: null });
 const output = (add: unknown[] = [], answer: unknown = null) => ({ planningIntent: 'discuss', conversationActs: [], delta: { ...emptyDelta(), add }, answer });
+it('decodes explicit amount provenance and rejects unsupported provenance', () => {
+  const stated = { ...workload(), amountBasis: 'stated', rangeStart: '1', rangeEnd: '10' };
+  const decoded = decodeVNextProviderOutput(output([task(), stated]));
+  expect(decoded).toMatchObject({ status: 'decoded', reading: { delta: { add: [task(), stated] } } });
+  const invalid = decodeVNextProviderOutput(output([task(), { ...stated, amountBasis: 'guessed' }]));
+  expect(invalid).toMatchObject({ status: 'rejected', errors: expect.arrayContaining([expect.objectContaining({ path: 'delta.add[1].amountBasis' })]) });
+});
 function input(responses: (string | Error)[]): WeeklyPlanningVNextInterpretationInput {
   const state = createEmptyWeeklyPlanningVNextState();
   return { client: { createChatCompletion: vi.fn(async () => {
@@ -320,8 +327,8 @@ describe('VNext native provider', () => {
   });
 
   it('every synthetic observation seed is valid and has a projectable typed state before any API call', () => {
-    expect(VNEXT_PROVIDER_SCENARIOS.length).toBe(24);
-    expect(new Set(VNEXT_PROVIDER_SCENARIOS.map(scenario => scenario.id)).size).toBe(24);
+    expect(VNEXT_PROVIDER_SCENARIOS.length).toBe(27);
+    expect(new Set(VNEXT_PROVIDER_SCENARIOS.map(scenario => scenario.id)).size).toBe(27);
     for (const scenario of VNEXT_PROVIDER_SCENARIOS) {
       let state = createEmptyWeeklyPlanningVNextState();
       if (scenario.seed.length) {

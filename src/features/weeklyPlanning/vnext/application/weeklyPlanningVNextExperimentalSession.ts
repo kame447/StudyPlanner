@@ -8,6 +8,7 @@
 // Storage: VNext writes only its own checkpoint slot. A saved Stable V5
 // checkpoint is read (never written) and migrated when the VNext slot is empty,
 // so rolling back to V5 finds its own data exactly as it was.
+import type { VNextWorkloadAmountContract } from '../weeklyPlanningVNextTypes';
 import { vnextProvisionalWorkFacts } from './weeklyPlanningVNextProvisionalWorkFacts';
 import { closeConsultation, commitStoredAdvice } from '../../consultation/storage';
 import type { OpenAiCompatibleClient } from '../../../../services/ai/openAiCompatibleClientTypes';
@@ -126,6 +127,8 @@ function observedMemoryPace(state: WeeklyPlanningVNextState, calendar: WeeklyPla
 }
 
 export interface WeeklyPlanningVNextExperimentalPorts {
+  /** Server-selected replay contract; never taken from model or public payload. */
+  workloadAmountContract?: VNextWorkloadAmountContract;
   client: OpenAiCompatibleClient;
   interpret: WeeklyPlanningVNextInterpreter;
   checkpoint: WeeklyPlanningVNextStorageSlot;
@@ -599,6 +602,7 @@ export async function submitWeeklyPlanningVNextExperimentalTurn(params: {
       const priorCompilation = interpretation.conversationActs?.length ? compilePreviewInput(scope, ports, calendar, state, before) : null;
       const graphBeforeTurn = state.graph;
       const result = applyWeeklyPlanningVNextTurn(state, delta, {
+        workloadAmountContract: ports.workloadAmountContract,
         observedMemoryPace: pace,
         preview: { shownPreviewBlockIds: read.checkpoint.preview?.blocks.map(block => block.id) ?? [], authorizedCandidateKeys,
           ...(interpretation.conversationActs?.length ? { eventRegistration: { acts: interpretation.conversationActs,

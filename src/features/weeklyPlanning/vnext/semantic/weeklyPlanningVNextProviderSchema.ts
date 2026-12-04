@@ -3,7 +3,8 @@ import type { JsonSchemaResponseFormat } from '../../../../services/ai/openAiCom
 import { WEEKLY_PLANNING_SEMANTIC_RESPONSE_FORMAT_V5 } from '../../semantic/weeklyPlanningSemanticSchemaV5';
 import { SEMANTIC_CONSTRAINT_SOURCE_KINDS_V5 } from '../../semantic/weeklyPlanningSemanticTypesV5';
 import { VNEXT_CONSTRAINT_SOURCE_REQUIREMENT } from './weeklyPlanningVNextCorrectionSchema';
-import { VNEXT_PLANNING_YEAR_BASIS_SCHEMA } from './weeklyPlanningVNextCorrectionSchema';
+import { type VNextWorkloadAmountContract, VNEXT_AMOUNT_BASES } from '../weeklyPlanningVNextTypes';
+import { VNEXT_AMOUNT_BASIS_REQUIREMENT, VNEXT_PLANNING_YEAR_BASIS_SCHEMA } from './weeklyPlanningVNextCorrectionSchema';
 export { VNEXT_CONSTRAINT_SOURCE_REQUIREMENT } from './weeklyPlanningVNextCorrectionSchema';
 import { SEMANTIC_BASE_TEMPORAL_CONSTRAINT_KINDS_V5, SEMANTIC_COMPONENT_ROLES_V5,
   SEMANTIC_CONSTRAINT_LEVELS_V5, SEMANTIC_NAMED_TIME_PERIODS_V5, SEMANTIC_QUANTITY_ROLES_V5, SEMANTIC_TASK_CATEGORIES_V5,
@@ -62,7 +63,8 @@ const {
       role: enumeration(SEMANTIC_COMPONENT_ROLES_V5), label: text }),
     object({ kind: enumeration(['workload']), localId: text, taskRef: ref, componentRef: nullable(ref),
       quantityRole: { ...enumeration(SEMANTIC_QUANTITY_ROLES_V5), description: VNEXT_QUANTITY_ROLE_REQUIREMENT },
-      amount: number, unitCode: unit, unitLabel: { ...text, description: VNEXT_WORKLOAD_UNIT_LABEL_REQUIREMENT },
+      amount: number, amountBasis: { ...nullable(enumeration(VNEXT_AMOUNT_BASES)), description: VNEXT_AMOUNT_BASIS_REQUIREMENT },
+      unitCode: unit, unitLabel: { ...text, description: VNEXT_WORKLOAD_UNIT_LABEL_REQUIREMENT },
       rangeStart: nullable(text), rangeEnd: nullable(text), perOccurrence: { type: 'boolean' },
       periodExpression: { ...nullable(text), description: VNEXT_WORKLOAD_PERIOD_REQUIREMENT } }),
     object({ kind: enumeration(['effort_estimate']), localId: text, taskRef: ref, targetRef: effortRef,
@@ -152,6 +154,27 @@ const labelRepairRoot: Schema = { ...root,
 /** Only the existing semantic repair uses this extension; the first-call schema stays byte-identical. */
 export const VNEXT_LABEL_REPAIR_RESPONSE_FORMAT: JsonSchemaResponseFormat = { type: 'json_schema',
   json_schema: { name: 'weekly_planning_vnext_label_repair_v1', strict: true, schema: labelRepairRoot as Record<string, unknown> } };
+
+// Only the two changed schema fields differ for pre-upgrade journals. Build once, never per call.
+const legacyAmountFormats = /*#__PURE__*/ (() => {
+  const legacy = (format: JsonSchemaResponseFormat): JsonSchemaResponseFormat => {
+    const schema = structuredClone(format.json_schema.schema) as Schema;
+    const delta = schema.properties!.delta.properties!;
+    for (const collection of ['add', 'patch']) {
+      const workload = delta[collection].items!.anyOf!.find(variant => variant.properties!.kind.enum!.includes('workload'))!;
+      const fields = collection === 'add' ? workload : workload.properties!.changes;
+      delete fields.properties!.amountBasis;
+      fields.required = fields.required!.filter(field => field !== 'amountBasis');
+    }
+    return { ...format, json_schema: { ...format.json_schema, schema: schema as Record<string, unknown> } };
+  };
+  return { native: legacy(VNEXT_PROVIDER_RESPONSE_FORMAT), repair: legacy(VNEXT_LABEL_REPAIR_RESPONSE_FORMAT) };
+})();
+
+export function vnextProviderResponseFormat(contract: VNextWorkloadAmountContract, labelRepair = false): JsonSchemaResponseFormat {
+  return contract === 'range_compat' ? (labelRepair ? legacyAmountFormats.repair : legacyAmountFormats.native)
+    : (labelRepair ? VNEXT_LABEL_REPAIR_RESPONSE_FORMAT : VNEXT_PROVIDER_RESPONSE_FORMAT);
+}
 
 export interface VNextProviderReading {
   planningIntent: VNextPlanningIntent;
@@ -243,9 +266,12 @@ export function decodeVNextProviderOutput(value: unknown, allowLabelEvidence = f
   // Older readings also lack independent-request evidence; keep accepting them without granting the
   // answer-plus-request permission. Earlier readings lack year provenance. Preserve their data as unverified, never infer proof.
   const withBasis = (items: unknown, patch: boolean) => Array.isArray(items) ? items.map(item => {
-    if (!record(item) || item.kind !== 'planning_window') return item;
-    if (patch) return record(item.changes) ? { ...item, changes: { yearBasis: null, ...item.changes } } : item;
-    return { yearBasis: null, ...item };
+    if (!record(item)) return item;
+    // Historical readings did not carry amount provenance. Absence is unknown, not permission to count.
+    const field = item.kind === 'planning_window' ? 'yearBasis' : item.kind === 'workload' ? 'amountBasis' : null;
+    if (!field) return item;
+    if (patch) return record(item.changes) ? { ...item, changes: { [field]: null, ...item.changes } } : item;
+    return { [field]: null, ...item };
   }) : items;
   // A reading recorded before a deferral had a scope named only its own question: absence means `presented`.
   const withScope = (items: unknown) => Array.isArray(items) ? items.map(item => record(item) && !('scope' in item) ? { ...item, scope: 'presented' } : item) : items;
@@ -256,6 +282,9 @@ export function decodeVNextProviderOutput(value: unknown, allowLabelEvidence = f
   const errors = validate(allowLabelEvidence ? labelRepairRoot : root, complete, '', null);
   if (errors.length) return { status: 'rejected', errors };
   const wire = structuredClone(complete) as { planningIntent: VNextPlanningIntent; planningRequestEvidence: VNextPlanningRequestEvidence | null; conversationActs: VNextEventRegistrationAct[]; delta: VNextTurnDelta; labelEvidence?: VNextTitleQuotation[]; studyRecords: VNextStudyRecordReading[]; studyRecordQuestion: VNextStudyRecordQuestion | null; studyRestDays: string[]; answer: Record<string, unknown> | null };
+  // Null amount provenance has no stored meaning; preserve the shape of older typed readings.
+  for (const fact of wire.delta.add) if (fact.kind === 'workload' && fact.amountBasis === null) delete fact.amountBasis;
+  for (const patch of wire.delta.patch) if (patch.kind === 'workload' && patch.changes.amountBasis === null) delete patch.changes.amountBasis;
   // `presented` is the meaning of no scope, so it is not kept: only an explicit all_pending survives decoding.
   wire.delta.defer = wire.delta.defer.map(({ scope, ...item }) => scope === 'all_pending' ? { ...item, scope } : item);
   let answer: WeeklyPlanningVNextInterpretedAnswer | null = null;
