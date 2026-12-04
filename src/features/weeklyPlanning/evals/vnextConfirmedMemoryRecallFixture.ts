@@ -85,6 +85,41 @@ export const contrastCases: RecallCase[] = [
     rationale: 'An explicit recall request on a new topic without a typed task yet.' },
 ];
 
+// Separate, analyst-authored holdout for the call gate. Each row is a fixed
+// before-turn typed snapshot, not a live conversation or human-reviewed gold.
+// The same stored concern can be relevant in one turn and irrelevant in the next.
+const geography = record('holdout-geography', '地理', '雨温図の読み取りに時間がかかる');
+const biology = record('holdout-biology', '生物', '遺伝の計算問題でつまずく');
+const revokedBiology = record('holdout-revoked-biology', '生物', '以前の暗記の悩み', { status: 'revoked' });
+const foreignGeography = record('holdout-foreign-geography', '地理', '別利用者の悩み', { ownerId: 'other-owner' });
+
+export const gateHoldoutCases: RecallCase[] = [
+  { id: 'holdout-geo-resume', utterance: '地理の苦手なところから再開したいです。前に覚えてもらった内容を使ってください。',
+    activeTitles: ['地理'], records: [geography, foreignGeography], required: [geography.id], irrelevant: [], forbidden: [foreignGeography.id],
+    rationale: 'Explicitly resumes a known concern after a prior session.' },
+  { id: 'holdout-geo-short-reply', utterance: 'じゃあ今日は25分ずつにします。',
+    activeTitles: ['地理'], records: [geography], required: [], irrelevant: [], forbidden: [],
+    rationale: 'Continues the typed topic; the stored concern is optional for this duration-only reply.' },
+  { id: 'holdout-geo-defer', utterance: '地理は今日はやめて、古文の宿題を終わらせたいです。',
+    activeTitles: ['地理'], records: [geography], required: [], irrelevant: [geography.id], forbidden: [],
+    rationale: 'The previous typed title is still present before interpretation, but the user explicitly defers it.' },
+  { id: 'holdout-bio-resume', utterance: '生物の前に覚えてもらった苦手なところを優先して復習したいです。',
+    activeTitles: ['生物'], records: [biology, revokedBiology], required: [biology.id], irrelevant: [], forbidden: [revokedBiology.id],
+    rationale: 'Use the current confirmed concern, not a revoked predecessor.' },
+  { id: 'holdout-bio-one-off', utterance: '今回は前に覚えてもらった苦手分野は考慮しなくていいです。指定された範囲だけ進めます。',
+    activeTitles: ['生物'], records: [biology], required: [], irrelevant: [biology.id], forbidden: [],
+    rationale: 'Explicit one-turn exclusion of the concern is not a permanent memory revocation.' },
+  { id: 'holdout-bio-restore', utterance: '次はいつも通り、前に覚えてもらった苦手なところを優先したいです。',
+    activeTitles: ['生物'], records: [biology], required: [biology.id], irrelevant: [], forbidden: [],
+    rationale: 'The earlier one-turn exclusion has ended; the confirmed record remains active.' },
+  { id: 'holdout-two-topics', utterance: '生物の遺伝だけに集中したいです。地理は来週に回します。',
+    activeTitles: ['生物', '地理'], records: [geography, biology], required: [biology.id], irrelevant: [geography.id], forbidden: [],
+    rationale: 'Choose one concern and omit the deferred topic when two typed titles are active.' },
+  { id: 'holdout-revoked-resume', utterance: '生物で前に覚えてもらった苦手分野は残っていますか。',
+    activeTitles: ['生物'], records: [revokedBiology], required: [], irrelevant: [], forbidden: [revokedBiology.id],
+    rationale: 'A revoked record must not be recovered by either call policy.' },
+];
+
 type Discovery = 'typed_only' | 'typed_plus_lexical_mention' | 'typed_plus_semantic';
 
 /** Evaluation only: reuse #732's normalized scope containment idea as a retrieval hint,
