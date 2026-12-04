@@ -46,23 +46,52 @@ export function needsMemorySelection(input: MemorySelectionInput, baseline: read
     && baseline.length === 1 && baseline[0] === input.candidates[0].id);
 }
 
+type MemorySelectionGateFailure = 'provider_unavailable' | 'invalid_status' | 'no_subset'
+  | 'uncertainty' | 'confidence' | 'choice_probability';
+
+interface MemorySelectionTrace {
+  ids: string[];
+  outcome: string;
+  // null means no interpretable subset, distinct from a valid empty choice.
+  modelChoiceIds: string[] | null;
+  gateFailures: MemorySelectionGateFailure[];
+  fallbackRestoredIds: string[] | null;
+}
+
+// Evaluation only. Separate the raw model choice from the application gate
+// and baseline restoration, without changing the selection policy.
+export function traceMemorySelection(input: MemorySelectionInput, baseline: readonly string[],
+  result: DecisionProviderAttempt<string> | null): MemorySelectionTrace {
+  const choices = memorySelectionOptions(input);
+  const allowed = new Set(input.candidates.map(item => item.id));
+  const fallback = (outcome: string, gateFailures: MemorySelectionGateFailure[], modelChoiceIds: string[] | null = null) => {
+    const ids = [...new Set(baseline)].filter(id => allowed.has(id));
+    return { ids, outcome, modelChoiceIds, gateFailures,
+      fallbackRestoredIds: modelChoiceIds === null ? null : ids.filter(id => !modelChoiceIds.includes(id)) };
+  };
+  if (input.candidates.length === 0) return { ids: [], outcome: 'empty_candidates', modelChoiceIds: null,
+    gateFailures: [], fallbackRestoredIds: null };
+  if (!result) return fallback('unavailable', ['provider_unavailable']);
+  if (result.status === 'unavailable') return fallback(result.reason, ['provider_unavailable']);
+  if (result.status !== 'evaluated') return fallback('abstained_or_invalid', ['invalid_status']);
+  const chosen = choices.get(result.decision) ?? null;
+  const probability = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+  const selectedProbability = result.probabilities?.[result.decision];
+  const failures: MemorySelectionGateFailure[] = [];
+  if (chosen === null) failures.push('no_subset');
+  if (!probability(result.conditionChange) || result.conditionChange >= 0.5) failures.push('uncertainty');
+  if (!probability(result.confidence) || result.confidence < 0.5) failures.push('confidence');
+  if (!probability(selectedProbability) || selectedProbability < 0.5) failures.push('choice_probability');
+  if (chosen === null || failures.length > 0) return fallback('abstained_or_invalid', failures, chosen);
+  return { ids: chosen, outcome: 'selected', modelChoiceIds: chosen, gateFailures: [], fallbackRestoredIds: null };
+}
+
 // The caller has already applied owner/lifecycle/confirmation and fixed
 // discovery. A failed/uncertain selection may only restore the typed baseline.
 export function resolveMemorySelection(input: MemorySelectionInput, baseline: readonly string[],
   result: DecisionProviderAttempt<string> | null): { ids: string[]; outcome: string } {
-  const choices = memorySelectionOptions(input);
-  const allowed = new Set(input.candidates.map(item => item.id));
-  const fallback = (outcome: string) => ({ ids: [...new Set(baseline)].filter(id => allowed.has(id)), outcome });
-  if (input.candidates.length === 0) return { ids: [], outcome: 'empty_candidates' };
-  if (!result) return fallback('unavailable');
-  if (result.status === 'unavailable') return fallback(result.reason);
-  const chosen = choices.get(result.decision);
-  const probability = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
-  const selectedProbability = result.probabilities?.[result.decision];
-  if (result.status !== 'evaluated' || !chosen || !probability(result.conditionChange) || result.conditionChange >= 0.5
-    || !probability(result.confidence) || result.confidence < 0.5
-    || !probability(selectedProbability) || selectedProbability < 0.5) return fallback('abstained_or_invalid');
-  return { ids: chosen, outcome: 'selected' };
+  const { ids, outcome } = traceMemorySelection(input, baseline, result);
+  return { ids, outcome };
 }
 
 // Counterfactual evaluation only. The diagnostic is not an authorization or a
