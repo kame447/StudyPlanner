@@ -5,7 +5,7 @@ import {
   computeVNextWorkUnits,
   vnextLineageIdByFactId,
   vnextQuantityBasisKey,
-  resolveVNextEffortBinding,
+  createVNextEffortBindingResolver,
 } from '../weeklyPlanningVNextWorkIdentity';
 import type { WeeklyPlanningVNextGraph } from '../weeklyPlanningVNextTypes';
 import { compileGenericPlanningWorkItems } from '../../semantic/weeklyPlanningGenericWorkItems';
@@ -97,10 +97,33 @@ describe('VNext work identity kernel', () => {
     expect(owner.units).toHaveLength(1);
     expect(owner.units[0]).toMatchObject({ amount: remaining, workload: totalFact,
       basisKey: vnextQuantityBasisKey(totalFact), derivedFromTotal: true });
-    expect(resolveVNextEffortBinding(graph, { workloadFactId: 'total' })).toEqual({
+    expect(createVNextEffortBindingResolver(graph)({ workloadFactId: 'total' })).toEqual({
       kind: 'future_work', workLineageId: 'total', boundAmount: remaining, boundBasisKey: vnextQuantityBasisKey(totalFact),
     });
     expect(graph).toEqual(before);
+  });
+
+  it('binds several estimates to one settled work view without rescanning workloads', () => {
+    const total = workload({ id: 'total', role: 'scope_total', amount: 20 });
+    const done = workload({ id: 'done', role: 'completed', amount: 5 });
+    const each = workload({ id: 'each', role: 'target', amount: 2, perOccurrence: true, periodExpression: 'each_session' });
+    const graph = graphWithWorkloads([total, done, each]);
+    let workloadReads = 0;
+    const workloads = graph.workloads;
+    Object.defineProperty(graph, 'workloads', { get: () => { workloadReads += 1; return workloads; } });
+    const bind = createVNextEffortBindingResolver(graph);
+    expect(bind({ workloadFactId: 'total' })).toEqual({
+      kind: 'future_work', workLineageId: 'total', boundAmount: 15, boundBasisKey: vnextQuantityBasisKey(total),
+    });
+    const readsAfterFirstTotal = workloadReads;
+    expect(bind({ workloadFactId: 'each' })).toEqual({
+      kind: 'future_work', workLineageId: 'each', boundAmount: 2, boundBasisKey: vnextQuantityBasisKey(each),
+    });
+    expect(bind({ workloadFactId: 'done' })).toEqual({
+      kind: 'observed_pace', workLineageId: 'done', boundAmount: 5, boundBasisKey: vnextQuantityBasisKey(done),
+    });
+    expect(bind({ workLineageId: 'total' })?.boundAmount).toBe(15);
+    expect(workloadReads).toBe(readsAfterFirstTotal);
   });
 
   it('keeps a weekly total separate from a per-session time quantity', () => {

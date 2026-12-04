@@ -46,7 +46,7 @@ AI の出力は、形の検査と意味の検査を別の層で受けてから�
 
 | 入口 | 形の検査 | 意味・領域の検査 | 失敗したとき |
 | --- | --- | --- | --- |
-| 計画の解釈（VNext provider） | `decodeVNextProviderOutput`（`semantic/weeklyPlanningVNextProviderSchema.ts`）。未知の key・型違い・非有限の数値を拒否する。provider へ送る schema と同じものを使う | 参照の解決 `decodeReading`（`...ProviderReferences.ts`）、`validateReading`（`...Provider.ts`）。回答は `bindWeeklyPlanningVNextAnswer`（`application/...AnswerBinding.ts`）で、数量の回答が有限かつ正でなければ束縛しない。delta は `applyWeeklyPlanningVNextTurn`（`application/...Transaction.ts`）が最終の graph を `validateWeeklyPlanningFactGraphValueV5` で検査する。保存 graph の読み取りも同じ検査を共有する（#400〜#417） | 修復の要求（小さな書込み範囲）、または失敗として扱う。部分的に適用しない |
+| 計画の解釈（VNext provider） | `decodeVNextProviderOutput`（`semantic/weeklyPlanningVNextProviderSchema.ts`）。未知の key・型違い・非有限の数値を拒否する。provider へ送る schema と同じものを使う | 参照の解決 `decodeReading`（`...ProviderReferences.ts`）、`validateReading`（`...Provider.ts`）。回答は `bindWeeklyPlanningVNextAnswer`（`application/...AnswerBinding.ts`）で、数量の回答が有限かつ正でなければ束縛しない。回答と独立した変更は `resolveWeeklyPlanningVNextTurnDelta`（`application/...AnswerBinding.ts`）で同じ turn に束縛し、provider の事前検証と session の適用は同じ `applyWeeklyPlanningVNextTurn`（`semantic/...Transaction.ts`）を通る。最終の graph を `validateWeeklyPlanningFactGraphValueV5` で検査する。保存 graph の読み取りも同じ検査を共有する（#400〜#417） | 修復の要求（小さな書込み範囲）、または失敗として扱う。束縛で追加された操作のエラーは元の回答へ、独立した操作のエラーは元の読み取り位置へ戻す。部分的に適用しない |
 | 学習相談の助言（#246） | `validateConsultationSessionState`（`consultation/persistence.ts`）が、checkpoint の consultation を exact key・lineage・サイズ・重複で検査し、不正なら読み込まない | 状態遷移は `consultation/state.ts`（`commitAdviceProposal`・`applyReviewDecision`）だけが行い、採用は利用者の操作で 1 回に限る | fail closed。助言は fact・preview・保存を作らない |
 | 長期記憶の整理結果 | `parseUserPlanningContextNaturalLanguageResultV2`（`userPlanningContext/...NaturalLanguageV2Contract.ts`）が enum・型・保存先ごとの null の組合せを検査する | 長さの上限と owner は record を作る側と読み出し側（`userPlanningContextSpace.ts`）が検査する | 保存せず、利用者に整理できなかったことを伝える |
 | MCP の入力（ChatGPT など） | 各 tool の入力 schema と、reader・committer の入力検査（`src/features/mcp/`） | owner の照合、行ごとの `userId` の再検査、既存の schedule authority。保存は preview の後の明示操作だけ | 部分的に返さず、typed error にする |
@@ -68,6 +68,12 @@ S02の対照試験は、期間のpatchと取消＋新規指定が、同じ最終
 作業の系譜は名前や値ではなく、既存の置換履歴に由来する。取消後に同じ値を再追加しても別の系譜になる。見積もりは対象の系譜・量・数量基準に結び付き、対象が実質的に変わった後は無断で流用しない。
 
 現在版への参照変換は `withCurrentVNextReferences` の一つの純粋な変換に集約する。配置とrendererの双方が同じ変換を使う。新しい参照欄を追加するときはここを更新し、両consumerで参照が届くことを試験する。表示専用の文章と配置専用の計算まで同じ関数に押し込まない。
+
+### Workload amount provenance (#1148)
+
+The material range identifies the work independently of the amount and the quantity role. The semantic provider declares `amountBasis`: `range_derived` when the numbered endpoints define the quantity, or `stated` for an independent amount. Only the former authorizes deterministic inclusive range counting. A range-only correction preserves an independent quantity; an explicit amount or increment replaces range-derived provenance. Unknown provenance in historical readings or checkpoints is not permission to infer a count. Persist the optional field on the workload fact so subsequent turns can distinguish the two without guessing from numeric equality. It is not part of work identity or scheduling authorization.
+
+Durable acceptance pins the server-selected workload amount contract separately from the renderer contract. Jobs accepted before this extension retain the prior provider schema, prompt and range arithmetic when replayed; they do not acquire amount provenance. New jobs and browser turns use explicit provenance. A duplicate POST cannot upgrade an already accepted job. This is pending-request compatibility, not permission to infer provenance from historical checkpoints. The dispatch journal still requires byte-identical requests and reuses completed responses without sending them again.
 
 ## Accepted dates are evidence, not a fresh guess each day
 

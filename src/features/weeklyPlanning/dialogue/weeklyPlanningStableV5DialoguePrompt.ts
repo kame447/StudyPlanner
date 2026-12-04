@@ -1,4 +1,4 @@
-import type { WeeklyPlanningStableV5DialogueRenderInput } from './weeklyPlanningStableV5DialogueContracts';
+import type { WeeklyPlanningStableV5DialogueRenderInput, WeeklyPlanningDialogueOutputContract } from './weeklyPlanningStableV5DialogueContracts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -84,10 +84,13 @@ const SYSTEM_INSTRUCTIONS = [
 // Turn-independent instructions for reading the user JSON. They live in the system message so
 // the provider's prefix cache sees one byte-identical block before any per-turn value (#977).
 // Conditional instructions stay in the user JSON `request`, next to the values they describe.
-const FIXED_REQUEST_INSTRUCTIONS = [
+const FIXED_REQUEST_INSTRUCTIONS = (contract: WeeklyPlanningDialogueOutputContract) => [
   'applicationDecisionに従い自然な日本語を返す。preview_ready前に予定の作成・追加・登録・保存・反映が済んだと断言しない。',
   'acceptedFactsは受理済みの事実。resolutionPendingItemsに同じ事実があっても未受理ではなく、追加の解決が必要なだけです。',
-  'currentTurnGrounding.acceptedFactsはこのturnで受理された事実です。必要な内容を自然に受け止め、会話を続けてください。対象・時間・進捗・概数性はplanningStateSummaryの現在のデータに忠実にし、古い値や別対象と混同しないでください。受理済みの事実を再質問しないでください。groundingAcknowledgementは任意の補助メタデータであり、返信の内容やアプリの操作を決める根拠ではありません。不要ならnullにしてください。',
+  'currentTurnGrounding.acceptedFactsはこのturnで受理された事実です。必要な内容を自然に受け止め、会話を続けてください。対象・時間・進捗・概数性はplanningStateSummaryの現在のデータに忠実にし、古い値や別対象と混同しないでください。受理済みの事実を再質問しないでください。'
+    + (contract === 'legacy_ack'
+      ? 'groundingAcknowledgementは任意の補助メタデータであり、返信の内容やアプリの操作を決める根拠ではありません。不要ならnullにしてください。'
+      : '利用者に見える返答はtextだけです。必要な受け止めもその本文に自然に含めてください。返信文はアプリの操作を決める根拠ではありません。'),
   'communicationのgoalに従い、raw発話から目的を選び直さない。acknowledge_asideでは保留質問をせず現在の発話に応答。resume_questionではquestionIntentへ戻る。',
   '質問はquestionTarget/questionIntentの対象、requestedInformation、allowedChoices、measurement、mode、progressBasisを守って一つだけ聞く。questionCodeだけで目的を変更しない。',
   'applicationDecision.communication.goal=explain_questionの場合は、同じ質問を繰り返さずquestionIntentの目的を短く説明してください。その際もrequestedInformationに複数の必要情報があるなら一部を落とさず、同じ一つの確認として全部を分かるようにしてください。',
@@ -98,7 +101,8 @@ const FIXED_REQUEST_INSTRUCTIONS = [
 ];
 
 export const WEEKLY_PLANNING_STABLE_V5_DIALOGUE_SYSTEM_PROMPT = SYSTEM_INSTRUCTIONS.join('\n');
-export const WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_PROMPT = FIXED_REQUEST_INSTRUCTIONS.join('\n');
+export const WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_PROMPT = FIXED_REQUEST_INSTRUCTIONS('legacy_ack').join('\n');
+const TEXT_ONLY_INSTRUCTIONS = FIXED_REQUEST_INSTRUCTIONS('text_only').join('\n');
 
 /** cyrb53: a small synchronous fingerprint that identifies the instruction version in traces. */
 function fingerprint(text: string): string {
@@ -139,9 +143,10 @@ export function weeklyPlanningStableV5DialogueMessages(
 
 export function createWeeklyPlanningStableV5DialoguePrompt(
   input: WeeklyPlanningStableV5DialogueRenderInput,
+  contract: WeeklyPlanningDialogueOutputContract = 'legacy_ack',
 ): WeeklyPlanningStableV5DialoguePrompt {
   const systemPrompt = WEEKLY_PLANNING_STABLE_V5_DIALOGUE_SYSTEM_PROMPT;
-  const instructionPrompt = WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_PROMPT;
+  const instructionPrompt = contract === 'text_only' ? TEXT_ONLY_INSTRUCTIONS : WEEKLY_PLANNING_STABLE_V5_DIALOGUE_INSTRUCTION_PROMPT;
 
   const userPrompt = JSON.stringify({
     actionId: input.actionId,
@@ -175,7 +180,9 @@ export function createWeeklyPlanningStableV5DialoguePrompt(
         '所要時間について説明する場合は、対象のタスク、全体の所要時間か1回・1単位の時間かという区別、概数か確定値かを守り、自然な表現で伝えてください。確認する必要のない数値を無理に繰り返さないでください。',
       ] : []),
       ...(input.communication?.corrections?.length ? [
-        'communication.correctionsは、このturnで前の受理値から変わった値です。対象ごとに、beforeからafterへ変えたことを返信の本文（text）で短く伝えてください。groundingAcknowledgementにだけ入れて本文を直前の質問のままにしないでください。数値と単位はcorrectionsにあるものだけを使い、変わっていない値は言い換えて繰り返さないでください。',
+        'communication.correctionsは、このturnで前の受理値から変わった値です。対象ごとに、beforeからafterへ変えたことを返信の本文（text）で短く伝えてください。'
+          + (contract === 'legacy_ack' ? 'groundingAcknowledgementにだけ入れて本文を直前の質問のままにしないでください。' : '')
+          + '数値と単位はcorrectionsにあるものだけを使い、変わっていない値は言い換えて繰り返さないでください。',
       ] : []),
       ...(input.communication?.provisionalWork?.length ? [
         'communication.provisionalWorkの作業は、所要時間が分からないため、仮に置いたminutes分の候補です。見積もりではないと伝え、承認する前に所要時間が分かれば教えてもらえれば置き直せる、と案内してください。この作業について述べる数値と作業名はprovisionalWorkにあるものだけを使い、保存・承認したとは述べないでください。provisionalWorkにない作業（所要時間が分かっている作業など）の説明は、省かず通常どおり伝えてください。',

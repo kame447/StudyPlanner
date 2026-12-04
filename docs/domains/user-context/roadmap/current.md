@@ -1,7 +1,7 @@
 # User Context Current Roadmap
 
 Status: canonical current execution order
-Updated: 2026-11-03
+Updated: 2026-12-02
 Owner Issue: #294
 
 全体の責務は [architecture](../architecture/memory-and-conversation.md)、継続する規則は [policy](../policies/memory-lifecycle-and-surfacing.md)、品質条件は [quality](../quality/regression-scenarios.md) を正とする。実装インターフェースは [supporting service design](../architecture/context-service-contract.md)、変更箇所と受入条件は [実装work](../work/20260912-context-harness-delivery.md) を参照する。
@@ -10,7 +10,7 @@ Owner Issue: #294
 
 Phase 0のcanonical documentation導入はPR #302で完了している。2026-09-11のIssue checkpointでdocs-only merge、旧docs branch削除、本番runtime未変更を確認した。旧 `docs/issue-294-user-context-architecture` をactiveとして扱わず、再作成もしない。
 
-残っているのは現行foundationのcharacterizationとbaseline実測、および後続runtime実装である。2026-09-12〜13のsupporting設計・work・管理情報の整備は、この実測や実装を完了にしない。現在のbranch/PR/HEADと検証結果はIssue #294とそのactive PRの最新checkpointを参照する。
+本番の基準はVNextであり、現在の接続済み範囲は [domain indexのCurrent state](../README.md#current-state) を参照する。旧V5のproducer/consumerをそのまま本番とみなしてUC-P0を進めない。2026-12-02の見直しでは、現行コードのモデル入力量、記憶選択、会話checkpointと、対話研究側の用途別projectionを照合した。測定条件・数値・先行比較の結果は [Issue #294](https://github.com/kame447/StudyPlanner/issues/294) に置く。合成入力によるbyte計測は、実モデルの会話品質、token数、応答時間、会話横断の記憶保持の評価を完了にしない。現在のbranch/PR/HEADと検証結果も同Issueの最新checkpointを参照する。
 
 週間計画との実行順序は [weekly-planning roadmap](../../weekly-planning/roadmap/current.md) を参照する。#152のsecurity baselineは完了済みで、closed/unmergedのPR #174を待機中の前提に戻さない。#294で新しいmemory情報を本番入力へ出す各release unitは、既存security/provenance契約と対応する回帰検証を消費する。#152の完了は未実装のmemory経路の検証完了を意味しない。
 
@@ -119,6 +119,12 @@ These stages start after the weekly-planning Stage A scenarios hold, without wai
 
 ## Next implementation boundary
 
-UC-P0のfixtureと実測を整えた上で、最初のruntime PRはUC-P1Aだけを対象にする。新しいLLM呼出し、vector DB、episode worker、schema全面変更、会話UI全面変更、model差替えを混ぜない。Agents API導入をこのPRの完了条件に追加しない。
+次のruntime単位は、既存VNextの読取境界を使ったUC-P0/UC-P1Aの用途別入力投影とする。保存形式やstate authorityを変える前に、現在の解釈・返答生成・相談それぞれに渡る情報と必要な参照を固定し、既存の正常選択を保つ。計画の有効な事実を先頭N件に切る変更や、会話原文を一つの要約で置き換える変更を、入力削減に混ぜない。担当scopeと必要な検証を確定してから一つのrelease unitとして着手する。
+
+まず同じ意味情報を保った用途別projectionを対照し、固定指示の重複削減、会話のrole付き提示、検索の変更は別々に比較する。入力を短くする案は、過去の [PR #1073の不採用結果](https://github.com/kame447/StudyPlanner/pull/1073#issuecomment-6716663587) を消費し、初回と修復の両方、独立した追加依頼、訂正、対象参照、予定作成の許可を既存の実モデル評価で対照する。byte数の減少や型検査の成功を会話品質の改善としない。
+
+その後の記憶接続は既存UC-P1B/P2A/P2B/P3の責務で進める。必要な記憶が入力へ届かなかった失敗、届いたのに意味を誤った失敗、正しい読みが後段で棄却された失敗を区別し、初回話題、言い換え、理由を述べた拒否、今回限りの条件、訂正・撤回、会話再開を小さな縦断シナリオで確認する。質問や採用状況は既存の正式状態を参照し、会話継続用のメモを別の正本にしない。会話同期のPR #1151や検索候補発見のDraft PR #732を、この接続が完成した証拠として扱わない。
+
+新しいLLM呼出し、vector DB、episode worker、schema全面変更、会話UI全面変更、model差替えは最初の投影単位に含めない。Agents API導入も完了条件に追加しない。保存・検索・会話表現の一つずつについて、必要性と品質を確認して次の既存phaseへ進む。
 
 文書PRのmergeはこのroadmapとworkの導入完了であり、親#294の完了ではない。新しいbranchを切る前に必ずcurrent mainと既存ownerを再確認する。

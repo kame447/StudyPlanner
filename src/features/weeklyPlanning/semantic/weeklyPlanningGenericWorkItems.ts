@@ -85,6 +85,8 @@ export interface GenericPlanningWorkItem {
   splitPolicy: 'splittable' | 'atomic' | 'unknown';
   periodExpression: string | null;
   requiredDate?: string | null;
+  /** Calendar-week allocation of a flexible recurring occurrence, not a fixed placement. */
+  recurrenceWeek?: { startDate: string; endDate: string };
   sourceFactRefs: string[];
 }
 

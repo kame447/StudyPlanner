@@ -1,7 +1,7 @@
 # User Context：read/writeサービスの詳細設計
 
 Status: supporting target architecture / not a shipped runtime guarantee
-Updated: 2026-09-27
+Updated: 2026-12-02
 Owner Issue: #294
 
 この文書は [Memory and conversation architecture](memory-and-conversation.md) を、実装インターフェースと処理境界へ具体化する補助設計である。authority・lifecycle・forget・surfacingの正仕様は [既存policy](../policies/memory-lifecycle-and-surfacing.md)、品質要件は [既存quality](../quality/regression-scenarios.md) に置く。この文書を第二の正仕様や、実装済みの宣言として扱わない。矛盾が見つかったら担当canonical文書を明示的に改訂するまで実装を止める。
@@ -10,7 +10,7 @@ Owner Issue: #294
 
 ## 1. 採用理由と代替案
 
-採用するのは、既存のUser Contextにboundedなread/writeサービスを設け、現在値を所有するdomain、意味解釈、正式な更新、会話表現の境界を保つ方法である。既存Stable V5を汎用自律エージェントへ置き換えない。
+採用するのは、既存のUser Contextにboundedなread/writeサービスを設け、現在値を所有するdomain、意味解釈、正式な更新、会話表現の境界を保つ方法である。本番のVNext会話coreを汎用自律エージェントへ置き換えない。
 
 保存記憶を単純に増量してpromptへ渡す案は変更が小さいが、古い情報、対象範囲の混同、不要な言及、入力増大を解決しない。反証となるのは、現行selectorのままで全縦断シナリオと入力予算を満たす測定結果である。その場合、追加検索機構は導入しない。
 
@@ -44,11 +44,13 @@ summary、embedding、検索cacheは再生成できるprojectionとする。proj
 
 eligibility、conflict、selection、budgetに独立した変更理由が生じたら、それぞれ `userContextEligibility.ts`、`userContextConflictPolicy.ts`、`userContextSelection.ts`、`userContextBudget.ts` へ分ける。巨大なHarnessManagerへ全責務を集約しない。
 
-`weeklyPlanningStableV5SemanticContext.ts` はbundleをpublicStateSummaryへ投影するadapter、`weeklyPlanningStableV5SemanticTurn.ts` はrequestの基準時刻・scope・revisionを固定するcallerとする。Graph解釈、temporal resolution、scheduler、approvalは移動しない。
+現在のVNextでは `weeklyPlanningVNextRuntimeGateway.ts` がowner・clock・checkpointのscopeを使って確認済み記憶を選び、local/durableで共通のexecution payloadへ固定する。共通read facadeを導入する場合は、この入口と既存の非破壊read/selectorを利用する。意味解釈と学習相談への投影はそれぞれのconsumerに置き、[目的別context projection](memory-and-conversation.md#66-context-projection) に従う。Graph解釈、temporal resolution、scheduler、approvalは移動しない。
 
-`application/userContextMutationPolicy.ts` をlocal stageとrepository transactionから共有する。`weeklyPlanningTurnSideEffects.ts` のprepare/rollback/completeと通知境界を保つ。`dialogue/userContextSurfacePolicy.ts` の結果は既存renderer契約へ渡し、第二のrendererやdialogue action ownerを作らない。
+以前の `weeklyPlanningStableV5SemanticContext.ts` をbundleのpublicStateSummary adapter、`weeklyPlanningStableV5SemanticTurn.ts` をcallerとする案は、V5のlocal比較経路に限る。本番VNextをその経路へ戻す設計ではない。
 
-会話横断episodeは既存 `episodicMemory` に混ぜない。後段 `weeklyPlanningSemanticPublicStateV5.ts` がGraph由来の根拠を再生成するため、新しい `userContextEvidence.episodes` 等の別領域へ接続し、最終promptまでの消失・重複をintegration testで確認する。
+`application/userContextMutationPolicy.ts` をlocal stageとrepository transactionから共有する案では、V5の `weeklyPlanningTurnSideEffects.ts` のprepare/rollback/completeと通知境界を保つ。VNextの既存stagingはcheckpointの確定を扱い、user-context候補の自動抽出・確定は未接続である。将来そのwrite経路を追加するときも、キャンセルされたturnを記憶へ確定せず、既存の原子的なturn確定を維持する。`dialogue/userContextSurfacePolicy.ts` の結果は既存renderer契約へ渡し、第二のrendererやdialogue action ownerを作らない。
+
+会話横断episodeは、現在の会話のGraph由来の根拠と分ける。V5では `weeklyPlanningSemanticPublicStateV5.ts` が `episodicMemory` を再生成するため、そこへ横断episodeを混ぜない。これはV5 adapterの注意点であり、本番VNextに同じepisode経路があるという意味ではない。VNextへ接続する際は既存turn入力の責任境界で出典・時期・失効を保持し、最終promptまでの消失・重複をintegration testで確認する。新しい格納先の名前を決めただけで、検索や会話圧縮を実装済みとしない。
 
 #246の相談は同じread contractをconsumeする。既存のavailability/freshness型を調べて再利用し、似た名前の別契約を増やさない。
 

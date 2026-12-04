@@ -775,6 +775,7 @@ export function compileGenericSchedulerInput(params: {
     items: observedEstimateApplication.items,
     startDate: params.context.planningStartDate,
     endDate: params.context.planningEndDate,
+    weekStartsOn: params.context.weekStartsOn,
     hardDateBounds,
     sessionDurationEstimates: params.graph.effortEstimates,
   });

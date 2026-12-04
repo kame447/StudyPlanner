@@ -176,6 +176,69 @@ describe('VNext session → gateway → existing controller and trace owner', ()
     if (large) expect(saved).not.toContain('x'.repeat(48 * 1024));
   });
 
+  it.each([false, true])('#1149 preserves the multi-week recurrence result through outbox and Worker (large=%s)', async large => {
+    const end = '2026-11-15';
+    const wire = { planningIntent: 'create_plan', conversationActs: [], answer: null, delta: { ...EMPTY, add: [
+      task, { ...work('work', 'remaining', 30, 'minute'), perOccurrence: true },
+      { kind: 'recurrence', localId: 'repeat', taskRef: { localId: 'task' }, targetRef: { localId: 'task' },
+        recurrenceKind: 'times_per_week', count: 4, days: [] },
+      { kind: 'planning_window', localId: 'window', windowKind: 'absolute', value: `${WEEK}/${end}`, start: WEEK, end,
+        yearBasis: { start: { origin: 'explicit', source: 'user_text', reference: WEEK },
+          end: { origin: 'explicit', source: 'user_text', reference: end } } },
+    ] } };
+    const contexts: unknown[] = [];
+    const h = harness({ nativeReading: wire, createRenderer: () => {
+      const delegate = createWeeklyPlanningStableV5DialogueRendererCore({ createChatCompletion: successfulWeeklyPlanningRendererCompletion });
+      return { render(input) {
+        Object.assign(input.communication!, { futureWeeklyRecurrenceSentinel: 'keep-weekly-recurrence-evidence',
+          ...(large ? { futureWeeklyRecurrenceDetails: 'x'.repeat(48 * 1024) } : {}) });
+        contexts.push(structuredClone(input));
+        return delegate.render(input);
+      } };
+    } });
+    failAppend = true;
+    const submitted = await h.submit(`${WEEK}から${end}まで数学を週4回30分ずつ予定にして`);
+    const candidates = submitted.draftCandidates;
+    expect(candidates).toHaveLength(8);
+    expect(candidates.filter(item => item.date < '2026-11-09')).toHaveLength(4);
+    expect(candidates.filter(item => item.date >= '2026-11-09')).toHaveLength(4);
+    expect(candidates.every(item => item.durationMinutes === 30 && item.approvalStatus === 'unapproved')).toBe(true);
+    expect(h.local.readCheckpoint()!.vnext.preview!.blocks.map(({ date, startTime, endTime }) => ({ date, startTime, endTime })))
+      .toEqual(candidates.map(({ date, startTime, endTime }) => ({ date, startTime, endTime })));
+    expect(h.getState().previewCandidates).toEqual(candidates);
+    const result = h.results[0];
+    expect(result.observability?.previewCount).toBe(8);
+    const sent = h.requests[0] as { messages: { role: string; content: string }[] };
+    expect(result.debugTraceEvents!.find(event => event.stage === 'semantic_provider_request')!.data).toMatchObject({
+      request: { messages: sent.messages }, requestBytes: new TextEncoder().encode(JSON.stringify(sent)).byteLength });
+    const [queued] = listWeeklyPlanningTraceOutboxItems({ userId: OWNER, conversationId: CONVERSATION });
+    expect(queued).toBeDefined();
+    expect(queued.input.debugTraceEvents).toEqual(result.debugTraceEvents);
+    const attempted = appendAttempts[appendAttempts.length - 1];
+    expect(measureWeeklyPlanningTraceJsonBytes(attempted.entries[0]))
+      .toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.clientDocumentTargetBytes);
+    resetWeeklyPlanningStableV5TraceRuntimeMemoryForTest();
+    expect(listWeeklyPlanningTraceOutboxItems({ userId: OWNER, conversationId: CONVERSATION })).toHaveLength(1);
+    await recordWeeklyPlanningStableV5TurnTrace({ ...queued.input, requestId: 'retry-weekly-recurrence', debugTraceEvents: [] });
+    expect(listWeeklyPlanningTraceOutboxItems({ userId: OWNER, conversationId: CONVERSATION })).toEqual([]);
+    const write = writes.find(write => write.entries.some(entry => entry.requestId === queued.input.requestId))!;
+    expect(write.entries).toEqual(attempted.entries);
+    const server = prepareWeeklyPlanningTraceServerWrite({ session: write.session as unknown as Record<string, unknown>,
+      entries: write.entries as unknown as Record<string, unknown>[] }, { token: `wpt_${'a'.repeat(43)}`, epoch: '111' },
+    { sessionId: 'weekly-trace-423e4567-e89b-52d3-a456-426614174000', logicalConversationId: CONVERSATION }, NOW);
+    expect(server.entries).toHaveLength(1);
+    expect(server.entries[0].aiInterpreter).toMatchObject({ rawResponses: [expect.objectContaining({ text: JSON.stringify(wire) })] });
+    expect(server.entries[0].diagnostics).toMatchObject({ outcome: 'preview_ready', previewCount: 8 });
+    const diagnostic = server.entries[0].diagnostics as { dialogueRenderer: { request: { promptContext: unknown } } };
+    if (!large) expect(diagnostic.dialogueRenderer.request.promptContext).toEqual(contexts[0]);
+    else expect(diagnostic.dialogueRenderer.request.promptContext).toMatchObject({ traceTruncated: true,
+      jsonHead: expect.stringContaining('keep-weekly-recurrence-evidence'), jsonTail: expect.any(String) });
+    const saved = JSON.stringify(server.entries[0]);
+    expect(saved).toContain('keep-weekly-recurrence-evidence');
+    if (large) expect(saved).not.toContain('x'.repeat(48 * 1024));
+    expect(measureWeeklyPlanningTraceJsonBytes(server.entries[0])).toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.maxDocumentBytes);
+  });
+
   it.each([false, true])('#1005 persists answer-plus-request evidence through outbox reload and Worker (large=%s)', async large => {
     const quote = 'この条件で今週の予定案を作って';
     const focused = { decision: 'effort_answer', hasAdditionalRequest: true, effortTarget: 'question_target',

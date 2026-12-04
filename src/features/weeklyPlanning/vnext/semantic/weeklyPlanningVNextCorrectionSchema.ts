@@ -14,10 +14,16 @@ import { isWeeklyPlanningNamedTimePeriodV5 } from '../../semantic/weeklyPlanning
 import type { VNextPatch, VNextRemove, VNextTurnError } from '../weeklyPlanningVNextTypes';
 import { isVNextPlanningWindowYearBasis, VNEXT_YEAR_ORIGINS, VNEXT_YEAR_SOURCES } from '../weeklyPlanningVNextPlanningWindowYear';
 
+import { VNEXT_AMOUNT_BASES } from '../weeklyPlanningVNextTypes';
+export const VNEXT_AMOUNT_BASIS_REQUIREMENT = 'amountBasis is range_derived only when the numbered endpoints themselves define this quantity (the whole indicated interval); code counts those endpoints. Use stated when an independently stated amount applies to that range, including a portion completed, remaining or intended per sitting. Keep a material range on an independently stated quantity when it identifies that quantity’s scope; do not emit an additional scope_total merely because the target has range endpoints. When progress is explicitly a portion of the same bounded whole, use the whole’s unit, material range and period on the progress fact too, not an empty range or an invented subrange. Preserve independently established scopes and explicitly stated subranges as distinct evidence. For a correction use range_derived when the corrected range defines the amount, stated when restating an independent amount, and null when neither meaning changes. Never infer the basis from quantityRole or perOccurrence alone.';
+
 interface FieldRule {
   schema: Record<string, unknown>;
   accepts: (value: unknown) => boolean;
 }
+type PatchFieldRules = {
+  [Kind in VNextPatch['kind']]: Record<keyof Extract<VNextPatch, { kind: Kind }>['changes'], FieldRule>;
+};
 // Pure construction reads shared vocabularies and creates only local data; do not add I/O or
 // mutate shared inputs here. Export comparison and disabled-build module proof guard this boundary.
 const {
@@ -76,7 +82,7 @@ const {
     study_context: { purpose: described(enumeration(SEMANTIC_STUDY_PURPOSES_V5), VNEXT_STUDY_CONTEXT_REQUIREMENT),
       contextLabel: described(text, VNEXT_STUDY_CONTEXT_REQUIREMENT), activityKind: described(enumeration(SEMANTIC_STUDY_ACTIVITY_KINDS_V5), VNEXT_STUDY_CONTEXT_REQUIREMENT) },
     component: { role: enumeration(SEMANTIC_COMPONENT_ROLES_V5), label: text },
-    workload: { amount: number, unitCode: unit, unitLabel: text,
+    workload: { amount: number, amountBasis: described(enumeration(VNEXT_AMOUNT_BASES), VNEXT_AMOUNT_BASIS_REQUIREMENT), unitCode: unit, unitLabel: text,
       quantityRole: enumeration(SEMANTIC_QUANTITY_ROLES_V5), rangeStart: text, rangeEnd: text,
       perOccurrence: boolean, periodExpression: described(text, VNEXT_WORKLOAD_PERIOD_REQUIREMENT) },
     effort_estimate: { minutes: number, effortKind: enumeration(['total_duration', 'duration_per_unit', 'session_duration']),
@@ -100,7 +106,7 @@ const {
     relation: { relationKind: described(enumeration(VNEXT_TASK_RELATION_KINDS), VNEXT_TASK_RELATION_REQUIREMENT) },
     constraint_source_request: { sourceKind: described(enumeration(SEMANTIC_CONSTRAINT_SOURCE_KINDS_V5), VNEXT_CONSTRAINT_SOURCE_REQUIREMENT),
       selector: enumeration(['active']), requestedAction: described(enumeration(['use', 'stop_using']), VNEXT_CONSTRAINT_SOURCE_REQUIREMENT) },
-  } satisfies Record<VNextPatch['kind'], Record<string, FieldRule>>;
+  } satisfies PatchFieldRules;
 
   function objectSchema(properties: Record<string, unknown>): Record<string, unknown> {
     return { type: 'object', additionalProperties: false, required: Object.keys(properties), properties };
@@ -133,6 +139,11 @@ export {
   VNEXT_TASK_DATE_RULE_REQUIREMENT, VNEXT_AVAILABILITY_REQUIREMENT, VNEXT_TASK_RELATION_REQUIREMENT,
   VNEXT_CONSTRAINT_SOURCE_REQUIREMENT, VNEXT_CORRECTION_RESPONSE_FORMAT, VNEXT_PLANNING_YEAR_BASIS_SCHEMA,
 };
+
+/** The transaction enforces the same closed field set as the wire contract. */
+export function isVNextPatchField(kind: VNextPatch['kind'], field: string): boolean {
+  return Object.prototype.hasOwnProperty.call(changesByKind[kind], field);
+}
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object'
   && value !== null && !Array.isArray(value);

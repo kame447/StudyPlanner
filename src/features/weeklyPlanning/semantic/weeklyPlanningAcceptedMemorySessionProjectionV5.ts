@@ -90,7 +90,7 @@ function aggregateDistributedItems(items: readonly GenericPlanningWorkItem[]): G
   const requiredDates = new Set(items.map((item) => item.requiredDate ?? null));
   return {
     ...first,
-    id: `${first.workloadFactId}:accepted-memory-aggregate`,
+    id: `${first.workloadFactId}:accepted-memory-aggregate${first.recurrenceWeek ? `:${first.recurrenceWeek.startDate}` : ''}`,
     quantity: {
       ...first.quantity,
       amount: items.reduce((sum, item) => sum + item.quantity.amount, 0),
@@ -176,16 +176,23 @@ export function applyAcceptedMemorySessionProjectionV5(params: {
   const matchingItems = params.compilation.input.movableWorkItems.filter(
     (item) => item.workloadFactId === workloadFactId,
   );
-  const aggregate = aggregateDistributedItems(matchingItems);
-  if (!aggregate) return params.compilation;
-  // Use the same inherited session policy that admitted this work to placement.
-  const session = resolveWeeklyPlanningWorkItemSessionDurationV5({ item: aggregate, estimates: params.graph.effortEstimates });
-  if (session.minutes === null) return params.compilation;
-  const sessions = sessionizeItem({
-    graph: params.graph,
-    item: aggregate,
-    sessionMinutes: session.minutes,
-  });
+  if (matchingItems.length === 0) return params.compilation;
+  const groups = new Map<string, GenericPlanningWorkItem[]>();
+  for (const item of matchingItems) {
+    const key = item.recurrenceWeek ? `${item.recurrenceWeek.startDate}/${item.recurrenceWeek.endDate}` : '';
+    const group = groups.get(key) ?? [];
+    group.push(item);
+    groups.set(key, group);
+  }
+  const sessions: GenericPlanningWorkItem[] = [];
+  for (const group of groups.values()) {
+    const aggregate = aggregateDistributedItems(group);
+    if (!aggregate) return params.compilation;
+    // Use the same inherited session policy that admitted this work to placement.
+    const session = resolveWeeklyPlanningWorkItemSessionDurationV5({ item: aggregate, estimates: params.graph.effortEstimates });
+    if (session.minutes === null) return params.compilation;
+    sessions.push(...sessionizeItem({ graph: params.graph, item: aggregate, sessionMinutes: session.minutes }));
+  }
 
   const firstIndex = params.compilation.input.movableWorkItems.findIndex(
     (item) => item.workloadFactId === workloadFactId,

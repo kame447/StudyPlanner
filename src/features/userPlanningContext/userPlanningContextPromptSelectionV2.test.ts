@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   projectUserPlanningContextScopeV2,
   selectUserPlanningContextPromptRecordsV2,
+  selectUserPlanningContextCandidatesV2,
 } from './userPlanningContextPromptSelectionV2';
 import type { UserPlanningContextRecordV1 } from './userPlanningContextTypes';
 
@@ -73,4 +74,19 @@ describe('user planning context prompt selection v2', () => {
     expect(selected.some((item) => item.id === '99')).toBe(false);
     expect(selected.length).toBeLessThan(records.filter((item) => item.status === 'active').length);
   });
+  it('shares the exact-scope candidates while keeping recent fallback exclusive to the V5 prompt policy', () => {
+    const records = [
+      ...Array.from({ length: 12 }, (_, index) => record(String(index + 1), 'study_goal', '志望校')),
+      record('13', 'concern', '英語'),
+      record('14', 'concern', '数学'),
+      record('15', 'concern', '数学', 'superseded'),
+      record('16', 'concern', '数学', 'revoked'),
+    ];
+    const strict = selectUserPlanningContextCandidatesV2({ records, relevantScopeKeys: [' 数学 '], scopePolicy: 'exact_only' });
+    expect(strict.map(candidate => candidate.record.id)).toEqual([...Array.from({ length: 10 }, (_, index) => String(index + 1)), '14']);
+    expect(strict[10]).toMatchObject({ record: records[13], scope: { type: 'subject', key: '数学' }, relevanceTier: 'relevant' });
+    expect(selectUserPlanningContextPromptRecordsV2({ records, relevantScopeKeys: [' 数学 '] }).map(candidate => candidate.id))
+      .toEqual([...strict.map(candidate => candidate.record.id), '11', '12', '13']);
+  });
+
 });

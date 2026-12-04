@@ -10,7 +10,7 @@ import type { WeeklyPlanningVNextDurableTurnInput, WeeklyPlanningVNextDurableTur
  */
 export async function executeIsolatedWeeklyPlanningVNextTurn(
   payload: WeeklyPlanningVNextDurableTurnInput,
-  provider: Pick<WeeklyPlanningVNextExperimentalPorts, 'client' | 'interpret' | 'createRenderer' | 'consultation'>,
+  provider: Pick<WeeklyPlanningVNextExperimentalPorts, 'client' | 'interpret' | 'createRenderer' | 'consultation' | 'workloadAmountContract'>,
 ): Promise<WeeklyPlanningVNextDurableTurnResult> {
   const input = payload.input;
   const clock = input.requestContext;

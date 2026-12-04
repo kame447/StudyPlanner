@@ -1,12 +1,11 @@
 import type { WeeklyPlanningVNextInterpretation, WeeklyPlanningVNextInterpretationInput,
   WeeklyPlanningVNextInterpreter } from '../weeklyPlanningVNextInterpretationContract';
-import type { VNextTurnError } from '../weeklyPlanningVNextTypes';
+import type { VNextTurnDelta, VNextTurnError, VNextWorkloadAmountContract } from '../weeklyPlanningVNextTypes';
 import { expandProvisionalDeferScope, resolveWeeklyPlanningVNextTurnDelta } from '../application/weeklyPlanningVNextAnswerBinding';
 import { applyWeeklyPlanningVNextTurn } from './weeklyPlanningVNextTransaction';
 import { buildWeeklyPlanningVNextProviderMessages } from './weeklyPlanningVNextProviderPrompt';
 import { decodeVNextProviderOutput, describeVNextProviderField, VNEXT_ESTIMATE_ANSWER_REQUIREMENT,
-  VNEXT_PROVIDER_RESPONSE_FORMAT, type VNextProviderReading } from './weeklyPlanningVNextProviderSchema';
-import { VNEXT_LABEL_REPAIR_RESPONSE_FORMAT } from './weeklyPlanningVNextProviderSchema';
+  vnextProviderResponseFormat, type VNextProviderReading } from './weeklyPlanningVNextProviderSchema';
 import { validateVNextProviderLabelEvidence } from './weeklyPlanningVNextProviderLabelEvidence';
 import { applyVNextStudyRecords } from '../weeklyPlanningVNextStudyRecords';
 import { resolveVNextEventRegistrationActs } from '../weeklyPlanningVNextEventRegistration';
@@ -75,10 +74,26 @@ function spliceRepair(original: unknown, repaired: unknown, errors: VNextTurnErr
   return next;
 }
 
+/** The transaction uses the bound turn; repair addresses must still name the provider's original clauses.
+ * The answer resolver prepends its own operations. Its generated clauses have no editable wire field.
+ * Deferral expansion may also change indices, but deferrals are never eligible for field splicing.
+ */
+function readingErrors(errors: VNextTurnError[], bound: VNextTurnDelta, original: VNextTurnDelta): VNextTurnError[] {
+  return errors.map(error => {
+    if (error.path === 'proposalDecision') return { ...error, path: 'answer', localId: null };
+    const match = /^(add|patch|remove|relate)\[(\d+)\](.*)$/.exec(error.path);
+    if (!match) return error;
+    const collection = match[1] as 'add' | 'patch' | 'remove' | 'relate';
+    const index = Number(match[2]) - (bound[collection].length - original[collection].length);
+    return index < 0 ? { ...error, path: 'answer', localId: null }
+      : { ...error, path: `${collection}[${index}]${match[3]}` };
+  });
+}
+
 // Dry-run through the session's shared answer resolver and transaction with the
 // same clock/horizons. A second validity rule here would admit readings the session
 // rejects. Provider.test.ts guards answer conflicts and dry-run/final date agreement.
-function validateReading(input: WeeklyPlanningVNextInterpretationInput, reading: VNextProviderReading): VNextTurnError[] {
+function validateReading(input: WeeklyPlanningVNextInterpretationInput, reading: VNextProviderReading, workloadAmountContract: VNextWorkloadAmountContract): VNextTurnError[] {
   const labelErrors = validateVNextProviderLabelEvidence(input, reading, reading.labelEvidence);
   if (labelErrors.length) return labelErrors;
   const evidence = reading.planningRequestEvidence;
@@ -87,24 +102,22 @@ function validateReading(input: WeeklyPlanningVNextInterpretationInput, reading:
     || !input.userText.includes(evidence.quote))) {
     return [{ code: 'invalid_value', path: 'planningRequestEvidence', localId: null, factId: null }];
   }
-  if (reading.answer) {
-    const resolved = resolveWeeklyPlanningVNextTurnDelta({ presentationFresh: true,
-      presented: input.presentedQuestion
-        ? { questionKey: input.presentedQuestion.key, graphRevision: input.projection.graphRevision } : null,
-      projection: input.projection, graph: input.state.graph, interpreted: reading });
-    if (resolved.status === 'conflict') return resolved.errors;
-  }
+  const resolved = resolveWeeklyPlanningVNextTurnDelta({ presentationFresh: true,
+    presented: input.presentedQuestion
+      ? { questionKey: input.presentedQuestion.key, graphRevision: input.projection.graphRevision } : null,
+    projection: input.projection, graph: input.state.graph, interpreted: reading });
+  if (resolved.status === 'conflict') return resolved.errors;
   if (reading.studyRecords?.length || reading.studyRestDays?.length) {
     // The same pure rule the session applies, so a reading the session would reject is repaired here.
     const records = applyVNextStudyRecords({ records: [], readings: reading.studyRecords ?? [], restDays: reading.studyRestDays, acceptedDate: input.clock.currentDate, ownerId: 'native-provider-dry-run' });
     if (records.status === 'rejected') return records.errors;
   }
-  // The session expands "the same for every remaining question" before the transaction; so does this dry run, or a reading
-  // that only defers would be rejected here for a scope the session accepts (the shared answer resolver alone does not run
-  // for a reading without an answer).
-  const delta = expandProvisionalDeferScope(reading.delta, input.projection);
-  const result = !Object.values(delta).some(items => items.length) ? { status: 'noop' as const, state: input.state } : applyWeeklyPlanningVNextTurn(input.state, delta, {
-    observedMemoryPace: input.observedMemoryPace,
+  // Validate the same combined turn the session would apply. An unbound answer remains a
+  // presentation concern; keep validating its independent reading without inventing a binding.
+  const delta = resolved.status === 'delta' ? resolved.delta : expandProvisionalDeferScope(reading.delta, input.projection);
+  const result = !delta.proposalDecision && ![delta.add, delta.patch, delta.remove, delta.relate, delta.defer].some(items => items.length)
+    ? { status: 'noop' as const, state: input.state } : applyWeeklyPlanningVNextTurn(input.state, delta, {
+    workloadAmountContract, observedMemoryPace: input.observedMemoryPace,
     expectedRevision: input.state.graph.revision,
     acceptedDate: input.clock.currentDate,
     weekStartsOn: input.clock.weekStartsOn,
@@ -113,7 +126,7 @@ function validateReading(input: WeeklyPlanningVNextInterpretationInput, reading:
     turnKey: `native-dry-run:${input.state.graph.revision}`,
     conversationId: 'native-provider-dry-run', turnId: 'native-provider-dry-run', sourceText: input.userText,
   });
-  if (result.status === 'rejected') return result.errors;
+  if (result.status === 'rejected') return readingErrors(result.errors, delta, reading.delta);
   const registration = resolveVNextEventRegistrationActs({ state: result.state, delta,
     acts: reading.conversationActs, currentTurnId: 'native-provider-dry-run' });
   return registration.status === 'rejected' ? registration.errors : [];
@@ -126,7 +139,7 @@ function validateReading(input: WeeklyPlanningVNextInterpretationInput, reading:
  * whole utterance when no safe address exists. Never merge unrelated repair edits
  * or replace a nonempty reading with silence (Provider.test.ts regressions).
  */
-export function createWeeklyPlanningVNextProviderInterpreter(): WeeklyPlanningVNextInterpreter {
+export function createWeeklyPlanningVNextProviderInterpreter(workloadAmountContract: VNextWorkloadAmountContract = 'explicit_basis'): WeeklyPlanningVNextInterpreter {
   return async input => {
     const started = Date.now();
     const metrics = { calls: 0, repairs: 0, latencyMs: 0 };
@@ -134,16 +147,16 @@ export function createWeeklyPlanningVNextProviderInterpreter(): WeeklyPlanningVN
       | Omit<Extract<WeeklyPlanningVNextInterpretation, { status: 'interpreted' }>, 'metrics'>): WeeklyPlanningVNextInterpretation =>
       ({ ...result, metrics: { ...metrics, latencyMs: Math.max(0, Date.now() - started) } });
     const references = createVNextProviderReferences();
-    const messages = buildWeeklyPlanningVNextProviderMessages(input, references);
+    const messages = buildWeeklyPlanningVNextProviderMessages(input, references, workloadAmountContract);
     const accept = ({ labelEvidence: _labelEvidence, ...reading }: VNextProviderReading) =>
       finish({ status: 'interpreted', ...reading });
     const decode = (value: unknown, allowLabelEvidence = false) => {
       const shaped = decodeVNextProviderOutput(value, allowLabelEvidence);
       return shaped.status === 'decoded' ? references.decodeReading(shaped.reading) : shaped;
     };
-    const request = async (responseFormat = VNEXT_PROVIDER_RESPONSE_FORMAT) => {
+    const request = async (labelRepair = false) => {
       metrics.calls++;
-      return input.client.createChatCompletion({ messages, responseFormat,
+      return input.client.createChatCompletion({ messages, responseFormat: vnextProviderResponseFormat(workloadAmountContract, labelRepair),
         purpose: 'weekly_planning_semantic_normalizer', maxCompletionTokens: VNEXT_PROVIDER_MAX_COMPLETION_TOKENS });
     };
     let raw: string;
@@ -153,7 +166,7 @@ export function createWeeklyPlanningVNextProviderInterpreter(): WeeklyPlanningVN
     try { original = JSON.parse(raw); }
     catch { return finish({ status: 'failed', reason: 'unparseable', errors: [] }); }
     const decoded = decode(original);
-    const errors = decoded.status === 'rejected' ? decoded.errors : validateReading(input, decoded.reading);
+    const errors = decoded.status === 'rejected' ? decoded.errors : validateReading(input, decoded.reading, workloadAmountContract);
     if (!errors.length && decoded.status === 'decoded') return accept(decoded.reading);
     const labelRepair = errors.some(error => error.path === 'labelEvidence');
     const formal = record(original) && errors.every(error => repairAddress(error, original));
@@ -167,7 +180,7 @@ export function createWeeklyPlanningVNextProviderInterpreter(): WeeklyPlanningVN
       }),
     }) });
     metrics.repairs++;
-    try { raw = await request(labelRepair ? VNEXT_LABEL_REPAIR_RESPONSE_FORMAT : VNEXT_PROVIDER_RESPONSE_FORMAT); }
+    try { raw = await request(labelRepair); }
     catch { return finish({ status: 'failed', reason: 'provider_error', errors }); }
     let repaired: unknown;
     try { repaired = JSON.parse(raw); }
@@ -178,7 +191,7 @@ export function createWeeklyPlanningVNextProviderInterpreter(): WeeklyPlanningVN
     if (!formal && final.status === 'decoded' && hasContributions(original) && !hasContributions(final.reading)) {
       return finish({ status: 'failed', reason: 'rejected_after_repair', errors });
     }
-    const finalErrors = final.status === 'rejected' ? final.errors : validateReading(input, final.reading);
+    const finalErrors = final.status === 'rejected' ? final.errors : validateReading(input, final.reading, workloadAmountContract);
     return final.status === 'decoded' && !finalErrors.length
       ? accept(final.reading)
       : finish({ status: 'failed', reason: 'rejected_after_repair', errors: finalErrors });

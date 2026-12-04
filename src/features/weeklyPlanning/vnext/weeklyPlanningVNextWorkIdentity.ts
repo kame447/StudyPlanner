@@ -165,7 +165,7 @@ const plainInteger = (value: string | null): number | null => {
  * The amount a stated range itself fixes: both ends plain integers (start ≤ end) on a numbered unit. Anything else
  * (a non-numeric end such as 「第3章」, a percentage or time unit, a reversed range) fixes nothing and returns null, so the
  * stated amount stands. The model's own arithmetic on a range is unreliable (30〜50 came back as 30, 40 and 50); the typed
- * ends are exact. Applied when a range is stated, never over an explicit later amount correction.
+ * ends are exact. The caller must establish that the range defines this amount; material identity alone is insufficient.
  */
 export function vnextRangeFixedAmount(workload: Pick<WorkloadFactV5, 'unitCode' | 'rangeStart' | 'rangeEnd'>): number | null {
   if (!RANGE_COUNTED_UNIT_CODES.has(workload.unitCode)) return null;
@@ -395,34 +395,38 @@ function computeUnits(graph: WeeklyPlanningVNextGraph, workRelations: readonly V
 }
 
 /**
- * The one place a total's binding is computed. A total about a completed
- * workload is an observed pace of that completed amount; a total about any
- * other workload, or about a projected work by identity, is the future time of
- * that work at its current amount. Null when the work does not exist.
+ * Bind totals against one settled graph: reuse lineage and workload lookups for the
+ * transaction's estimates, and compute projected work only if a future total needs it.
+ * Workloads, lifecycles and relations must stay fixed while this resolver is used;
+ * only the estimates' bindings change. Never retain it across turns or revisions.
  */
-export function resolveVNextEffortBinding(
+export function createVNextEffortBindingResolver(
   graph: WeeklyPlanningVNextGraph,
-  about: { workloadFactId: string } | { workLineageId: string },
   workRelations: readonly VNextWorkRelation[] = [],
-): VNextEffortWorkBinding | null {
+) {
   const resolver = createVNextLineageResolver(graph);
-  if ('workloadFactId' in about) {
-    const leaf = resolver.leafOf(about.workloadFactId);
-    const workload = filterActiveWeeklyPlanningFactsV5(graph, graph.workloads).find((fact) => fact.id === leaf);
-    if (!workload) return null;
-    if (workload.quantityRole === 'completed') {
-      return {
-        kind: 'observed_pace',
-        workLineageId: resolver.lineageOf(workload.id),
-        boundAmount: workload.amount,
-        boundBasisKey: vnextQuantityBasisKey(workload),
-      };
+  const workloadsById = new Map(filterActiveWeeklyPlanningFactsV5(graph, graph.workloads)
+    .map(workload => [workload.id, workload]));
+  let unitsByLineage: Map<string, VNextWorkUnit> | undefined;
+  return (about: { workloadFactId: string } | { workLineageId: string }): VNextEffortWorkBinding | null => {
+    if ('workloadFactId' in about) {
+      const workload = workloadsById.get(resolver.leafOf(about.workloadFactId) ?? '');
+      if (!workload) return null;
+      if (workload.quantityRole === 'completed') {
+        return {
+          kind: 'observed_pace',
+          workLineageId: resolver.lineageOf(workload.id),
+          boundAmount: workload.amount,
+          boundBasisKey: vnextQuantityBasisKey(workload),
+        };
+      }
     }
-  }
-  const lineageId = 'workLineageId' in about ? about.workLineageId : resolver.lineageOf(about.workloadFactId);
-  const unit = computeVNextWorkUnits(graph, workRelations).flatMap((owner) => owner.units)
-    .find((candidate) => candidate.workLineageId === lineageId);
-  return unit
-    ? { kind: 'future_work', workLineageId: unit.workLineageId, boundAmount: unit.amount, boundBasisKey: unit.basisKey }
-    : null;
+    const lineageId = 'workLineageId' in about ? about.workLineageId : resolver.lineageOf(about.workloadFactId);
+    unitsByLineage ??= new Map(computeVNextWorkUnits(graph, workRelations).flatMap(owner => owner.units)
+      .map(unit => [unit.workLineageId, unit]));
+    const unit = unitsByLineage.get(lineageId);
+    return unit
+      ? { kind: 'future_work', workLineageId: unit.workLineageId, boundAmount: unit.amount, boundBasisKey: unit.basisKey }
+      : null;
+  };
 }

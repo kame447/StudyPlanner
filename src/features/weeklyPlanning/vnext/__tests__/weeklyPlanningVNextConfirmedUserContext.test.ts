@@ -25,7 +25,7 @@ const select = (records: UserPlanningContextRecordV1[], relevantScopeKeys: strin
 const ids = (context: VNextConfirmedUserContext | null) => context?.records.map(item => item.id) ?? [];
 
 describe('confirmed user context selection', () => {
-  it('keeps only confirmed, owned, active records and reuses the V5 selector for the rest', () => {
+  it('keeps only confirmed, owned, active records and uses exact-scope candidate selection', () => {
     const context = select([
       record('goal'), record('inferred', { origin: 'ai_inferred' }), record('stated', { origin: 'user_stated' }),
       record('foreign', { ownerId: 'bob' }), record('revoked', { status: 'revoked' }), record('historical', { status: 'historical' }),
@@ -64,6 +64,32 @@ describe('confirmed user context selection', () => {
     expect(ids(context)).toContain('small');
     expect(ids(context).length).toBeLessThan(6);
     for (const item of context!.records) expect([long, '短い']).toContain(item.value);
+  });
+
+  it.each([4095, 4096, 4097])('matches the full JSON envelope at %i UTF-8 bytes', targetBytes => {
+    const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+    const records = Array.from({ length: 4 }, (_, index) =>
+      record(`edge${index}`, { label: '目標"\\\n', value: 'あ😀'.repeat(70) }));
+    const projected = records.map(item => select([item])!.records[0]);
+    let remaining = targetBytes - byteLength({ records: projected });
+    expect(remaining).toBeGreaterThanOrEqual(0);
+    for (const item of projected) {
+      const padding = Math.min(remaining, 600 - item.value!.length);
+      item.value += 'x'.repeat(padding);
+      remaining -= padding;
+    }
+    expect(remaining).toBe(0);
+    expect(byteLength({ records: projected })).toBe(targetBytes);
+    const expected = { records: [] as VNextConfirmedUserContext['records'] };
+    for (const item of projected) {
+      if (byteLength({ records: [...expected.records, item] }) <= VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES) {
+        expected.records.push(item);
+      }
+    }
+    const actual = select(records.map((item, index) => ({ ...item, value: projected[index].value })));
+    expect(actual).toEqual(expected);
+    expect(parseVNextConfirmedUserContext(actual, 'alice')).toEqual(expected);
+    expect(actual!.records).toHaveLength(targetBytes <= VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES ? 4 : 3);
   });
 
   it('bounds the record count', () => {

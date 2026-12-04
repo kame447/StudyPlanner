@@ -66,29 +66,33 @@ export function createWeeklyPlanningVNextRuntimeGateway(params: {
   return {
     runtimeGateway: { async execute(input) {
       const before = params.session.checkpoint.read();
-      const clock = createWeeklyPlanningTurnRequestContext({ startedAtIso: input.pending.startedAt,
-        timeZone: input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'Asia/Tokyo',
-        weekStartsOn: input.weekStartsOn ?? 'monday' });
-      const checkpoint = before === null ? null : parseWeeklyPlanningVNextSessionCheckpoint({ raw: before,
-        ownerId: input.userId, weekStartDate: input.snapshot.weekStartDate });
-      const shown = checkpoint?.vnext.preview;
-      const operations = params.approvalOperations?.();
-      const allowReplan = Boolean(shown && operations && !operations.some(operation => operation.userId === input.userId
-        && operation.previewId === shown.previewId && operation.previewStateRevision === shown.graphRevision));
-      // Fixed once per turn into the one payload that local and durable execution both read; the typed scope keys are
-      // the checkpoint's active task titles and the UI-selected starter target, never parsed from the user's words.
-      const state = checkpoint?.vnext.state;
-      const activeFacts = new Set(state?.graph.factLifecycles.filter(entry => entry.status === 'active').map(entry => entry.factId));
-      const records = params.userContextRecords?.(input.userId, clock.currentDate) ?? null;
-      const confirmedUserContext = records ? selectVNextConfirmedUserContext({ ownerId: input.userId, records,
-        relevantScopeKeys: vnextRelevantScopeKeys([...(state?.graph.tasks ?? []).filter(task => activeFacts.has(task.id)).map(task => task.title),
-          input.selectedStarterTarget?.label]) }) : null;
-      const payload = buildWeeklyPlanningVNextTurnPayload(input, before, params.session.legacyV5Checkpoint.read(),
-        clock, params.savingActualRecordIds?.() ?? new Set(), allowReplan, confirmedUserContext);
+      // A durable resume is GET-only and uses the already persisted turn identity and payload.
+      // Build fresh context only when submitting a new turn or executing locally.
+      const createPayload = () => {
+        const clock = createWeeklyPlanningTurnRequestContext({ startedAtIso: input.pending.startedAt,
+          timeZone: input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'Asia/Tokyo',
+          weekStartsOn: input.weekStartsOn ?? 'monday' });
+        const checkpoint = before === null ? null : parseWeeklyPlanningVNextSessionCheckpoint({ raw: before,
+          ownerId: input.userId, weekStartDate: input.snapshot.weekStartDate });
+        const shown = checkpoint?.vnext.preview;
+        const operations = params.approvalOperations?.();
+        const allowReplan = Boolean(shown && operations && !operations.some(operation => operation.userId === input.userId
+          && operation.previewId === shown.previewId && operation.previewStateRevision === shown.graphRevision));
+        // Fixed once per turn into the one payload that local and durable execution both read; the typed scope keys are
+        // the checkpoint's active task titles and the UI-selected starter target, never parsed from the user's words.
+        const state = checkpoint?.vnext.state;
+        const activeFacts = new Set(state?.graph.factLifecycles.filter(entry => entry.status === 'active').map(entry => entry.factId));
+        const records = params.userContextRecords?.(input.userId, clock.currentDate) ?? null;
+        const confirmedUserContext = records ? selectVNextConfirmedUserContext({ ownerId: input.userId, records,
+          relevantScopeKeys: vnextRelevantScopeKeys([...(state?.graph.tasks ?? []).filter(task => activeFacts.has(task.id)).map(task => task.title),
+            input.selectedStarterTarget?.label]) }) : null;
+        return buildWeeklyPlanningVNextTurnPayload(input, before, params.session.legacyV5Checkpoint.read(),
+          clock, params.savingActualRecordIds?.() ?? new Set(), allowReplan, confirmedUserContext);
+      };
       let completed: WeeklyPlanningVNextDurableTurnResult;
       if (durableWeeklyPlanningEnabled()) {
         const receipt = input.resumeDurable ? readWeeklyPlanningVNextDurableReceipt(input.userId) : {
-          version: 1 as const, ownerId: input.userId, snapshot: input.snapshot, pending: input.pending, payload,
+          version: 1 as const, ownerId: input.userId, snapshot: input.snapshot, pending: input.pending, payload: createPayload(),
         };
         if (!receipt || receipt.pending.requestId !== input.pending.requestId
           || receipt.pending.conversationId !== input.pending.conversationId || receipt.payload.checkpoint !== before) {
@@ -99,6 +103,7 @@ export function createWeeklyPlanningVNextRuntimeGateway(params: {
           resumeOnly: input.resumeDurable, isCurrent: input.isCurrentTurn,
         });
       } else {
+        const payload = createPayload();
         const { executeIsolatedWeeklyPlanningVNextTurn } = await loadWeeklyPlanningVNextRuntimeModule();
         completed = await executeIsolatedWeeklyPlanningVNextTurn(payload, await params.ports(input));
       }

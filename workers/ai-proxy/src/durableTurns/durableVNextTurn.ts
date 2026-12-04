@@ -1,4 +1,6 @@
-import { createWeeklyPlanningStableV5DialogueRendererCore } from '../../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextV5Boundary';
+import type { VNextWorkloadAmountContract } from '../../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextTypes';
+import type { WeeklyPlanningDialogueOutputContract } from '../../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextV5Boundary';
+import { createWeeklyPlanningVNextRuntimeRenderer } from '../../../../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextRuntimeRenderer';
 import { executeIsolatedWeeklyPlanningVNextTurn } from '../../../../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextIsolatedTurn';
 import type { WeeklyPlanningVNextDurableTurnInput } from '../../../../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextDurableTurn';
 import { createWeeklyPlanningVNextRuntimeInterpreter, VNEXT_OPTION_CHOICE_POLICY,
@@ -18,16 +20,18 @@ export function executeDurableVNextTurn(
   dispatch: Parameters<DurableTurnExecute>[1],
   sourceIp?: string,
   deadlineAt?: number,
+  rendererOutputContract: WeeklyPlanningDialogueOutputContract = 'text_only',
+  workloadAmountContract: VNextWorkloadAmountContract = 'explicit_basis',
 ) {
   const { userId, conversationId, traceRequestId } = payload.input;
   const client = createDurableTurnProvider(env, userId, dispatch, sourceIp, deadlineAt);
   const interpret = createWeeklyPlanningVNextRuntimeInterpreter({ ownerId: userId, conversationId: conversationId! }, {
     choice: createDurableVNextOptionChoicePort(env, userId, dispatch,
       { policy: VNEXT_OPTION_CHOICE_POLICY, semanticPolicy: VNEXT_OPTION_CHOICE_SEMANTIC_POLICY }, sourceIp, deadlineAt),
-    focusedRequestId: () => `${traceRequestId}:focused`,
+    focusedRequestId: () => `${traceRequestId}:focused`, workloadAmountContract,
   });
-  return executeIsolatedWeeklyPlanningVNextTurn(payload, { client, interpret,
-    createRenderer: options => createWeeklyPlanningStableV5DialogueRendererCore(client, options),
+  return executeIsolatedWeeklyPlanningVNextTurn(payload, { client, interpret, workloadAmountContract,
+    createRenderer: options => createWeeklyPlanningVNextRuntimeRenderer(client, options, rendererOutputContract),
     consultation: createWeeklyPlanningVNextConsultation(client) });
 }
 
