@@ -6,7 +6,7 @@ import { isVNextPatchField } from './weeklyPlanningVNextCorrectionSchema';
 const EXPECTED_PATCH_FIELDS = {
   task: ['category', 'title'], component: ['role', 'label'],
   study_context: ['purpose', 'contextLabel', 'activityKind'],
-  workload: ['quantityRole', 'amount', 'unitCode', 'unitLabel', 'rangeStart', 'rangeEnd', 'perOccurrence', 'periodExpression'],
+  workload: ['quantityRole', 'amount', 'amountBasis', 'unitCode', 'unitLabel', 'rangeStart', 'rangeEnd', 'perOccurrence', 'periodExpression'],
   effort_estimate: ['effortKind', 'minutes', 'unitCode', 'unitLabel', 'precision'],
   temporal_constraint: ['constraintKind', 'constraintLevel', 'dateExpression', 'namedTimePeriod', 'startTime', 'endTime', 'precision'],
   planning_window: ['windowKind', 'value', 'start', 'end', 'yearBasis'],
@@ -18,7 +18,7 @@ const EXPECTED_PATCH_FIELDS = {
 } as const;
 
 const workload = () => ({ kind: 'workload', localId: 'r8', targetFactId: 'r', amountDelta: null,
-  changes: { amount: 8, unitCode: null, unitLabel: null, quantityRole: null, rangeStart: null,
+  changes: { amount: 8, amountBasis: null, unitCode: null, unitLabel: null, quantityRole: null, rangeStart: null,
     rangeEnd: null, perOccurrence: null, periodExpression: null } });
 
 describe('VNext experimental provider correction fragment', () => {

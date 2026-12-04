@@ -10,7 +10,7 @@ import type { WeeklyPlanningVNextInterpretationInput, WeeklyPlanningVNextInterpr
 import { computeVNextWorkUnits, createVNextLineageResolver, withCurrentVNextReferences } from '../weeklyPlanningVNextWorkIdentity';
 import { bindWeeklyPlanningVNextAnswer } from './weeklyPlanningVNextAnswerBinding';
 import { applyWeeklyPlanningVNextTurn } from '../semantic/weeklyPlanningVNextTransaction';
-import type { VNextTurnDelta } from '../weeklyPlanningVNextTypes';
+import type { VNextTurnDelta, VNextWorkloadAmountContract } from '../weeklyPlanningVNextTypes';
 
 const empty = (): VNextTurnDelta => ({ add: [], patch: [], remove: [], relate: [], defer: [] });
 
@@ -49,7 +49,7 @@ function contextualInput(input: WeeklyPlanningVNextInterpretationInput, requestI
   } };
 }
 
-export function createWeeklyPlanningVNextFocusedInterpreter(params: { fullReading: WeeklyPlanningVNextInterpreter; requestId?: () => string }): WeeklyPlanningVNextInterpreter {
+export function createWeeklyPlanningVNextFocusedInterpreter(params: { fullReading: WeeklyPlanningVNextInterpreter; requestId?: () => string; workloadAmountContract?: VNextWorkloadAmountContract }): WeeklyPlanningVNextInterpreter {
   return async input => {
     const started = Date.now();
     const requestId = params.requestId?.() ?? `vnext-focused:${crypto.randomUUID()}`;
@@ -99,7 +99,7 @@ export function createWeeklyPlanningVNextFocusedInterpreter(params: { fullReadin
         changes: { quantityRole: decision.quantityRole!, amount: null, unitCode: null, unitLabel: null, rangeStart: null,
           rangeEnd: null, perOccurrence: null, periodExpression: null } }] };
     }
-    const dryRun = applyWeeklyPlanningVNextTurn(input.state, delta, { expectedRevision: input.state.graph.revision,
+    const dryRun = applyWeeklyPlanningVNextTurn(input.state, delta, { workloadAmountContract: params.workloadAmountContract, expectedRevision: input.state.graph.revision,
       acceptedDate: input.clock.currentDate, weekStartsOn: input.clock.weekStartsOn,
       planningHorizon: { startDate: input.clock.planningStartDate, endDate: input.clock.planningEndDate },
       defaultPlanningHorizon: input.clock.defaultPlanningHorizon, observedMemoryPace: input.observedMemoryPace,

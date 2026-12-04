@@ -34,7 +34,7 @@ const TARGETS: WeeklyPlanningSelectedStarterTargetV5[] = [
 const reading = (title: string, extra: Record<string, unknown> = {}) => ({ planningIntent: 'create_plan', conversationActs: [],
   delta: { ...EMPTY, add: [{ kind: 'task', localId: 'task', category: 'study', title } as VNextAddFact,
     { kind: 'workload', localId: 'work', taskRef: { localId: 'task' }, componentRef: null, quantityRole: 'remaining', amount: 30,
-      unitCode: 'minute', unitLabel: '分', rangeStart: null, rangeEnd: null, perOccurrence: false, periodExpression: null } as VNextAddFact] },
+      unitCode: 'minute', unitLabel: '分', amountBasis: 'stated', rangeStart: null, rangeEnd: null, perOccurrence: false, periodExpression: null } as VNextAddFact] },
   answer: null, ...extra });
 
 let restore: () => void;
@@ -121,7 +121,12 @@ describe('VNext selected starter targets', () => {
     await h.submit('これを計画したい', TARGETS[0]);
     const raw = h.local.checkpoint.read()!;
     const read = (ownerId: string, weekStartDate: string) => parseWeeklyPlanningVNextSessionCheckpoint({ raw, ownerId, weekStartDate });
-    expect(read(OWNER, WEEK)).not.toBeNull();
+    expect(read(OWNER, WEEK)?.vnext.state.graph.workloads[0].amountBasis).toBe('stated');
+    const checkpoint = JSON.parse(raw);
+    delete checkpoint.vnext.state.graph.workloads[0].amountBasis;
+    expect(parseWeeklyPlanningVNextSessionCheckpoint({ raw: JSON.stringify(checkpoint), ownerId: OWNER, weekStartDate: WEEK })).not.toBeNull();
+    checkpoint.vnext.state.graph.workloads[0].amountBasis = 'invalid';
+    expect(parseWeeklyPlanningVNextSessionCheckpoint({ raw: JSON.stringify(checkpoint), ownerId: OWNER, weekStartDate: WEEK })).toBeNull();
     expect(read('another-owner', WEEK)).toBeNull();
     expect(read(OWNER, '2026-11-09')).toBeNull();
   });
@@ -147,6 +152,7 @@ describe('VNext selected starter targets', () => {
     const requestEvent = events.find(event => event.stage === 'semantic_provider_request')!.data;
     expect(requestEvent).toMatchObject(large ? { traceProjectionTruncated: true, availableKeys: expect.arrayContaining(['request', 'requestBytes']) }
       : { request: { messages: sent.messages }, requestBytes: new TextEncoder().encode(JSON.stringify(sent)).byteLength });
+    expect(JSON.stringify(events.find(event => event.stage === 'semantic_provider_response'))).toContain('amountBasis');
     const queued = listWeeklyPlanningTraceOutboxItems({ userId: OWNER, conversationId: CONVERSATION });
     expect(queued).toHaveLength(1); expect(queued[0].input.debugTraceEvents).toEqual(events);
     resetWeeklyPlanningStableV5TraceRuntimeMemoryForTest();
@@ -164,7 +170,7 @@ describe('VNext selected starter targets', () => {
     const saved = JSON.stringify(server.entries[0]);
     // An oversized request is bounded by the shared trace collector (same as V5): the turn is kept, the giant value is not.
     if (large) expect(saved).not.toContain('z'.repeat(48 * 1024));
-    else { expect(saved).toContain('todo-ext-1'); expect(saved).toContain('future-starter-sentinel'); }
+    else { expect(saved).toContain('todo-ext-1'); expect(saved).toContain('future-starter-sentinel'); expect(saved).toContain('amountBasis'); }
     expect(measureWeeklyPlanningTraceJsonBytes(server.entries[0])).toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.maxDocumentBytes);
   });
 });

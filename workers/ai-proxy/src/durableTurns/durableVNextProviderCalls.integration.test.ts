@@ -42,15 +42,15 @@ function harness(turn = payload()) {
       record = structuredClone(next);
     } };
   let dispatchCount = 0;
-  const execute: DurableTurnExecute = (raw, dispatch, ip, deadline, contract) => executeDurableVNextJob(env, JSON.parse(raw),
-    (request, send) => { dispatchCount++; return dispatch(request, send); }, ip, deadline, contract ?? 'legacy_ack');
+  const execute: DurableTurnExecute = (raw, dispatch, ip, deadline, contract, amountContract) => executeDurableVNextJob(env, JSON.parse(raw),
+    (request, send) => { dispatchCount++; return dispatch(request, send); }, ip, deadline, contract ?? 'legacy_ack', amountContract ?? 'range_compat');
   return { input: { ownerId: 'alice', conversationId: 'chat', requestId: turn.input.traceRequestId!,
       baseRevision: turn.input.inputStateRevision ?? 0, startedAt, payload: JSON.stringify(turn) },
     create: () => new DurableTurnJob(storage, () => startedAt), execute,
     read: () => record, dispatches: () => dispatchCount,
     failCompletionOnce: () => { failCompletion = true; } };
 }
-function provider(options: { firstGate?: Promise<void>; onFirstSend?: () => void; legacyRenderer?: boolean; failure?: 'semantic' | 'renderer' } = {}) {
+function provider(options: { firstGate?: Promise<void>; onFirstSend?: () => void; legacyRenderer?: boolean; semanticOutput?: string; semanticResponses?: string[]; failure?: 'semantic' | 'renderer' } = {}) {
   const calls: { schema: string; fingerprint: string; bytes: number }[] = [];
   const send = vi.fn(async (_url: unknown, init?: RequestInit) => {
     const raw = init!.body as string;
@@ -58,12 +58,12 @@ function provider(options: { firstGate?: Promise<void>; onFirstSend?: () => void
     const schema = body.response_format?.json_schema?.name ?? 'none';
     calls.push({ schema, fingerprint: createHash('sha256').update(raw).digest('hex'), bytes: Buffer.byteLength(raw) });
     if (calls.length === 1) { options.onFirstSend?.(); if (options.firstGate) await options.firstGate; }
-    const native = schema === nativeSchema;
+    const native = schema === nativeSchema || schema === 'weekly_planning_vnext_label_repair_v1';
     const isFocused = schema === focusedSchema;
     if ((options.failure === 'semantic' && native) || (options.failure === 'renderer' && !native && !isFocused)) {
       return Response.json({ error: { message: 'synthetic unavailable' } }, { status: 503 });
     }
-    let content = native ? semantic : isFocused ? focused : await successfulWeeklyPlanningRendererCompletion(body);
+    let content = native ? (options.semanticResponses?.shift() ?? options.semanticOutput ?? semantic) : isFocused ? focused : await successfulWeeklyPlanningRendererCompletion(body);
     if (schema === rendererSchema && options.legacyRenderer) {
       expect(body.response_format.json_schema.schema.required).toContain('groundingAcknowledgement');
       expect(body.messages[0].content).toContain('groundingAcknowledgement');
@@ -94,7 +94,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(
 
 it('counts a normal production VNext job', async () => {
   const p = provider(); const h = harness(); const job = h.create();
-  await job.accept(h.input, 'text_only'); await job.run(h.execute);
+  await job.accept(h.input, 'text_only', 'explicit_basis'); await job.run(h.execute);
   const checkpoint = parseWeeklyPlanningVNextSessionCheckpoint({ raw: output(h).checkpointAfter!, ownerId: 'alice', weekStartDate: week });
   expect(checkpoint?.vnext.state.graph.tasks.map(t => t.title)).toEqual(['数学']);
   expectRequests(p, h, [nativeSchema, rendererSchema]);
@@ -105,23 +105,23 @@ it('shares simultaneous accept/alarm invocations through the existing job', asyn
   const sent = new Promise<void>(r => { entered = r; });
   const p = provider({ firstGate: new Promise<void>(r => { release = r; }), onFirstSend: entered });
   const h = harness(); const job = h.create();
-  await job.accept(h.input, 'text_only'); const first = job.run(h.execute);
+  await job.accept(h.input, 'text_only', 'explicit_basis'); const first = job.run(h.execute);
   await sent;
-  await job.accept(h.input, 'text_only'); const second = job.run(h.execute);
+  await job.accept(h.input, 'text_only', 'explicit_basis'); const second = job.run(h.execute);
   expect(second).toBe(first); release(); await Promise.all([first, second]); output(h);
   expectRequests(p, h, [nativeSchema, rendererSchema]);
 });
 it('reuses completed receipt after duplicate acceptance and a fresh job instance', async () => {
   const p = provider(); const h = harness(); const job = h.create();
-  await job.accept(h.input, 'text_only'); await job.run(h.execute); const before = h.read()!.result;
+  await job.accept(h.input, 'text_only', 'explicit_basis'); await job.run(h.execute); const before = h.read()!.result;
   const sent = p.calls.length; const resumed = h.create();
-  expect((await resumed.accept(h.input, 'text_only')).status).toBe('completed'); await resumed.run(h.execute);
+  expect((await resumed.accept(h.input, 'text_only', 'explicit_basis')).status).toBe('completed'); await resumed.run(h.execute);
   expect(p.calls).toHaveLength(sent); expect(h.read()!.result).toBe(before);
   expectRequests(p, h, [nativeSchema, rendererSchema]);
 });
 it('replays the real journal after result persistence is interrupted', async () => {
   const p = provider(); const h = harness(); const job = h.create(); h.failCompletionOnce();
-  await job.accept(h.input, 'text_only'); await expect(job.run(h.execute)).rejects.toThrow('Durable turn storage operation failed');
+  await job.accept(h.input, 'text_only', 'explicit_basis'); await expect(job.run(h.execute)).rejects.toThrow('Durable turn storage operation failed');
   expect(h.read()?.status).toBe('running'); expect(h.read()?.journal?.every(e => e.status === 'completed')).toBe(true);
   expect(h.read()?.rendererOutputContract).toBe('text_only');
   const sent = p.calls.length; await h.create().run(h.execute); output(h);
@@ -141,37 +141,79 @@ it('replays a pre-upgrade legacy renderer journal after accepting the duplicate 
   ]);
 
   const resumed = h.create();
-  expect((await resumed.accept(h.input, 'text_only')).status).toBe('running');
+  expect((await resumed.accept(h.input, 'text_only', 'explicit_basis')).status).toBe('running');
   expect(h.read()?.rendererOutputContract).toBeUndefined();
   await resumed.run(h.execute);
   output(h);
   expectRequests(p, h, [nativeSchema, rendererSchema], 4);
 });
+it.each(['range_compat', 'explicit_basis'] as const)('pins %s amounts through a text-only journal restart', async contract => {
+  const reading = JSON.parse(semantic);
+  const work = reading.delta.add[1];
+  Object.assign(work, { amount: 5, rangeStart: '30', rangeEnd: '50' });
+  if (contract === 'explicit_basis') work.amountBasis = 'stated';
+  const p = provider({ semanticOutput: JSON.stringify(reading) });
+  const h = harness(); h.failCompletionOnce(); const job = h.create();
+  await job.accept(h.input, 'text_only', contract === 'range_compat' ? undefined : contract);
+  await expect(job.run(h.execute)).rejects.toThrow('Durable turn storage operation failed');
+  expect(h.read()?.workloadAmountContract).toBe(contract === 'range_compat' ? undefined : contract);
+  const firstRequest = JSON.parse(p.send.mock.calls[0][1]!.body as string);
+  const workload = firstRequest.response_format.json_schema.schema.properties.delta.properties.add.items.anyOf
+    .find((variant: { properties: { kind: { enum: string[] } } }) => variant.properties.kind.enum.includes('workload'));
+  expect('amountBasis' in workload.properties).toBe(contract === 'explicit_basis');
+  const sent = p.calls.length;
+  const resumed = h.create(); await resumed.accept(h.input, 'text_only', 'explicit_basis');
+  await resumed.run(h.execute);
+  const checkpoint = parseWeeklyPlanningVNextSessionCheckpoint({ raw: output(h).checkpointAfter!, ownerId: 'alice', weekStartDate: week });
+  const fact = checkpoint!.vnext.state.graph.workloads[0];
+  expect(fact.amount).toBe(contract === 'range_compat' ? 21 : 5);
+  expect(fact.amountBasis).toBe(contract === 'range_compat' ? undefined : 'stated');
+  expect(p.calls).toHaveLength(sent);
+  expectRequests(p, h, [nativeSchema, rendererSchema], 4);
+});
+
+it('replays the old semantic label repair without adding a call or amount provenance', async () => {
+  const reading = JSON.parse(semantic);
+  reading.delta.add[0].title = '数学の学習';
+  const p = provider({ semanticResponses: [JSON.stringify(reading),
+    JSON.stringify({ ...reading, labelEvidence: [{ localId: 'task', quote: '数学' }] })] });
+  const h = harness(); h.failCompletionOnce(); const job = h.create();
+  await job.accept(h.input, 'text_only');
+  await expect(job.run(h.execute)).rejects.toThrow('Durable turn storage operation failed');
+  const repair = JSON.parse(p.send.mock.calls[1][1]!.body as string);
+  expect(repair.response_format.json_schema.name).toBe('weekly_planning_vnext_label_repair_v1');
+  expect(JSON.stringify(repair.response_format)).not.toContain('amountBasis');
+  const before = p.calls.map(call => call.fingerprint);
+  await h.create().run(h.execute); output(h);
+  expect(p.calls.map(call => call.fingerprint)).toEqual(before);
+  expectRequests(p, h, [nativeSchema, 'weekly_planning_vnext_label_repair_v1', rendererSchema], 6);
+});
+
 it('sends nothing when cancelled before execution', async () => {
   const p = provider(); const h = harness(); const job = h.create();
-  await job.accept(h.input, 'text_only'); await job.cancel(h.input); await job.run(h.execute);
+  await job.accept(h.input, 'text_only', 'explicit_basis'); await job.cancel(h.input); await job.run(h.execute);
   expect(h.read()?.failure).toBe('cancelled'); expectRequests(p, h, []);
 });
 it('does not expose another owner receipt or dispatch for that owner', async () => {
   const p = provider(); const h = harness(); const job = h.create();
-  await job.accept(h.input, 'text_only');
+  await job.accept(h.input, 'text_only', 'explicit_basis');
   await expect(job.accept({ ...h.input, ownerId: 'bob' })).rejects.toThrow('owner_mismatch');
   expect(h.read()?.identity.ownerId).toBe('alice'); expectRequests(p, h, []);
 });
 it.each(['semantic', 'renderer'] as const)('counts %s failure without extra recovery dispatch', async failure => {
   const p = provider({ failure }); const h = harness(); const job = h.create();
-  await job.accept(h.input, 'text_only'); await job.run(h.execute); output(h);
+  await job.accept(h.input, 'text_only', 'explicit_basis'); await job.run(h.execute); output(h);
   const sent = p.calls.length; await h.create().run(h.execute);
   expect(p.calls).toHaveLength(sent);
   expectRequests(p, h, failure === 'semantic' ? [nativeSchema] : [nativeSchema, rendererSchema]);
 });
 it('counts the focused next-turn path on its saved checkpoint', async () => {
   const p = provider(); const first = harness(); const job = first.create();
-  await job.accept(first.input, 'text_only'); await job.run(first.execute);
+  await job.accept(first.input, 'text_only', 'explicit_basis'); await job.run(first.execute);
   const next = payload(); next.checkpoint = output(first).checkpointAfter;
   next.input.traceRequestId = 'chat:request:2'; next.input.inputStateRevision = 2; next.input.userText = '1枚5分';
   p.calls.length = 0;
   const second = harness(next); const secondJob = second.create();
-  await secondJob.accept(second.input, 'text_only'); await secondJob.run(second.execute); output(second);
+  await secondJob.accept(second.input, 'text_only', 'explicit_basis'); await secondJob.run(second.execute); output(second);
   expectRequests(p, second, [focusedSchema, rendererSchema]);
 });

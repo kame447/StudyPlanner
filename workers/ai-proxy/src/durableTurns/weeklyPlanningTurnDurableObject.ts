@@ -13,7 +13,7 @@ import type { AiProxyWorkerEnv } from '../worker';
 export class WeeklyPlanningTurnDurableObject extends DurableObject<AiProxyWorkerEnv> {
   private readonly job = new DurableTurnJob(createDurableTurnStorage(this.ctx.storage));
   async accept(input: DurableTurnInput) {
-    try { return { accepted: true as const, value: await this.job.accept(input, 'text_only') }; }
+    try { return { accepted: true as const, value: await this.job.accept(input, 'text_only', 'explicit_basis') }; }
     catch (error) {
       if (error instanceof DurableTurnConflict) return { accepted: false as const, error: error.code };
       throw error;
@@ -22,10 +22,10 @@ export class WeeklyPlanningTurnDurableObject extends DurableObject<AiProxyWorker
   cancel(identity: DurableTurnIdentity) { return this.job.cancel(identity); }
   status(scope: Pick<DurableTurnIdentity, 'ownerId' | 'conversationId' | 'requestId'>) { return this.job.status(scope); }
   async alarm(): Promise<void> {
-    await this.job.run(async (payload, dispatch, sourceIp, deadlineAt, rendererOutputContract) => {
+    await this.job.run(async (payload, dispatch, sourceIp, deadlineAt, rendererOutputContract, workloadAmountContract) => {
       const envelope = JSON.parse(payload) as IsolatedWeeklyPlanningTurnInput | WeeklyPlanningVNextDurableTurnInput;
       if ('core' in envelope && envelope.core === 'vnext') {
-        return executeDurableVNextJob(this.env, envelope, dispatch, sourceIp, deadlineAt, rendererOutputContract ?? 'legacy_ack');
+        return executeDurableVNextJob(this.env, envelope, dispatch, sourceIp, deadlineAt, rendererOutputContract ?? 'legacy_ack', workloadAmountContract ?? 'range_compat');
       }
       const parsed = envelope as IsolatedWeeklyPlanningTurnInput;
       const referenceCalibration = readReplyReferenceCalibrationV5();

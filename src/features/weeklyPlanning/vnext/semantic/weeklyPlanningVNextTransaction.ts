@@ -6,7 +6,9 @@ import {
 import { isVNextPatchField } from './weeklyPlanningVNextCorrectionSchema';
 import { validateWeeklyPlanningFactGraphValueV5 } from '../../semantic/weeklyPlanningFactGraphValidatorV5';
 import {
+  isVNextAmountBasis,
   type VNextAddFact,
+  type VNextWorkloadFact,
   type VNextEffortWorkBinding,
   type VNextFactRef,
   type VNextTurnContext,
@@ -22,7 +24,7 @@ import {
   createVNextLineageResolver,
   isValidVNextQuantityBasis,
   vnextRangeFixedAmount,
-  resolveVNextEffortBinding,
+  createVNextEffortBindingResolver,
   vnextUnitIdentity,
   vnextLineageIdByFactId,
 } from '../weeklyPlanningVNextWorkIdentity';
@@ -97,6 +99,7 @@ export function applyWeeklyPlanningVNextTurn(
   statedDelta: VNextTurnDelta,
   context: VNextTurnContext,
 ): VNextTurnResult {
+  const legacyAmount = context.workloadAmountContract === 'range_compat';
   const errors: VNextTurnError[] = [];
   const error = (code: VNextTurnError['code'], path: string, factId: string | null = null,
     localId: string | null = null) => errors.push({ code, path, factId, localId });
@@ -224,7 +227,8 @@ export function applyWeeklyPlanningVNextTurn(
         role: fact.role, label: fact.label };
       case 'workload': return { taskId: ref(fact.taskRef, `${path}.taskRef`),
         componentId: fact.componentRef ? ref(fact.componentRef, `${path}.componentRef`) : null,
-        quantityRole: fact.quantityRole, amount: vnextRangeFixedAmount(fact) ?? fact.amount, unitCode: fact.unitCode, unitLabel: fact.unitLabel,
+        quantityRole: fact.quantityRole, amount: legacyAmount || fact.amountBasis === 'range_derived' ? vnextRangeFixedAmount(fact) ?? fact.amount : fact.amount,
+        ...(legacyAmount || fact.amountBasis == null ? {} : { amountBasis: fact.amountBasis }), unitCode: fact.unitCode, unitLabel: fact.unitLabel,
         rangeStart: fact.rangeStart, rangeEnd: fact.rangeEnd, perOccurrence: fact.perOccurrence, periodExpression: fact.periodExpression };
       case 'effort_estimate': return { taskId: ref(fact.taskRef, `${path}.taskRef`),
         targetFactId: 'workLineageId' in fact.targetRef
@@ -294,7 +298,7 @@ export function applyWeeklyPlanningVNextTurn(
       } else if (value !== null) changes[key === payloadKindFields[patch.kind] ? 'kind' : key] = value;
     }
     if ('amountDelta' in patch && patch.amountDelta !== null) {
-      if (patch.kind !== 'workload' || typeof patch.amountDelta !== 'number' || !Number.isFinite(patch.amountDelta)
+      if (patch.kind !== 'workload' || (!legacyAmount && changes.amountBasis === 'range_derived') || typeof patch.amountDelta !== 'number' || !Number.isFinite(patch.amountDelta)
         || changes.amount !== undefined) error('invalid_value', `${path}.amountDelta`, patch.targetFactId, patch.localId);
       else changes.amount = Number(found.fact.amount) + patch.amountDelta;
     }
@@ -303,10 +307,19 @@ export function applyWeeklyPlanningVNextTurn(
       ? freezeWindow({ ...found.fact, ...changes }, `${path}.changes`, patch.localId,
         'value' in changes && !('start' in changes) && !('end' in changes))
       : { ...found.fact, ...changes };
-    // A range stated now fixes its own amount, unless the same patch also states an amount (an explicit correction wins).
-    if (patch.kind === 'workload' && ('rangeStart' in changes || 'rangeEnd' in changes) && !('amount' in changes)
-      && !('amountDelta' in patch && patch.amountDelta !== null)) {
-      payload.amount = vnextRangeFixedAmount(payload as Parameters<typeof vnextRangeFixedAmount>[0]) ?? payload.amount;
+    // Pending pre-upgrade jobs must reproduce their accepted arithmetic and provider bytes.
+    if (legacyAmount && patch.kind === 'workload' && ('rangeStart' in changes || 'rangeEnd' in changes)
+      && !('amount' in changes) && !('amountDelta' in patch && patch.amountDelta !== null)) {
+      payload.amount = vnextRangeFixedAmount(payload as unknown as VNextWorkloadFact) ?? payload.amount;
+    }
+    // New turns use the quantity's meaning, not its material identity, to authorize arithmetic.
+    if (!legacyAmount && patch.kind === 'workload') {
+      if ('amount' in changes && !('amountBasis' in changes)
+        && (payload.amount !== found.fact.amount || found.fact.amountBasis === 'range_derived')) payload.amountBasis = 'stated';
+      if (payload.amountBasis === 'range_derived'
+        && ['rangeStart', 'rangeEnd', 'unitCode', 'amountBasis'].some(key => key in changes)) {
+        payload.amount = vnextRangeFixedAmount(payload as unknown as VNextWorkloadFact) ?? payload.amount;
+      }
     }
     if ('dateExpression' in changes) payload.dateExpression = fixDate(changes.dateExpression as string,
       dateMeaning(patch.kind, payload.recurrenceKind), `${path}.changes.dateExpression`, patch.localId);
@@ -395,6 +408,7 @@ export function applyWeeklyPlanningVNextTurn(
     const old = originalFacts.get(entry.id)?.fact as { workBinding?: VNextEffortWorkBinding | null } | undefined;
     if (replacementId) previousBindings.set(replacementId, old?.workBinding ?? null);
   }
+  let bindEffort: ReturnType<typeof createVNextEffortBindingResolver> | undefined;
   for (const effort of graph.effortEstimates) {
     if (!touchedEfforts.has(effort.id)) continue;
     const location = locations.get(effort.id)!;
@@ -408,7 +422,7 @@ export function applyWeeklyPlanningVNextTurn(
           : previous?.kind === 'observed_pace' ? { workloadFactId: previous.workLineageId }
             : graph.workloads.some(fact => fact.id === targetLeaf) ? { workloadFactId: targetLeaf } : null;
     if (about === null) { effort.workBinding = null; continue; }
-    const binding = resolveVNextEffortBinding(graph, about, next.workRelations);
+    const binding = (bindEffort ??= createVNextEffortBindingResolver(graph, next.workRelations))(about);
     if (!binding) { error('work_unavailable', location.path, effort.id, location.localId); continue; }
     effort.workBinding = binding;
   }
@@ -496,6 +510,9 @@ export function applyWeeklyPlanningVNextTurn(
   }
   for (const workload of graph.workloads) {
     const location = locations.get(workload.id);
+    if (location && workload.amountBasis !== undefined && !isVNextAmountBasis(workload.amountBasis)) {
+      error('invalid_value', `${location.path}.amountBasis`, workload.id, location.localId);
+    }
     if (location && !isValidVNextQuantityBasis(workload)) {
       error('invalid_value', `${location.path}.${workload.rangeStart === null ? 'rangeStart' : 'rangeEnd'}`, workload.id, location.localId);
     }

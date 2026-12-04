@@ -13,6 +13,7 @@ import type { WeeklyPlanningGroundingRecord } from '../../intake/weeklyPlanningI
 import { adaptWeeklyPlanningV5GraphToVNext, type WeeklyPlanningVNextAdapterNote } from '../projection/weeklyPlanningVNextV5Adapter';
 import {
   WEEKLY_PLANNING_VNEXT_STATE_VERSION,
+  isVNextAmountBasis,
   type VNextEffortEstimateFact,
   type WeeklyPlanningVNextState,
 } from '../weeklyPlanningVNextTypes';
@@ -128,6 +129,7 @@ function validState(value: unknown, conversationId: string): value is WeeklyPlan
     || !Array.isArray(value.workRelations) || !Array.isArray(value.deferrals)) return false;
   const graph = value.graph as unknown as WeeklyPlanningVNextState['graph'];
   if (!validateWeeklyPlanningFactGraphValueV5(graph).graph) return false;
+  if (graph.workloads.some(workload => workload.amountBasis !== undefined && !isVNextAmountBasis(workload.amountBasis))) return false;
   if (graph.planningWindows.some(window => window.yearBasis !== undefined && !isVNextPlanningWindowYearBasis(window.yearBasis, true))) return false;
   // Expand the reader before any producer emits this state (#868). Local/unknown/wrong-kind
   // references cannot become registration authority; the graph retains superseded fact identity.
