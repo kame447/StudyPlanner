@@ -3,7 +3,7 @@ import type { JsonSchemaResponseFormat } from '../../../../services/ai/openAiCom
 import { WEEKLY_PLANNING_SEMANTIC_RESPONSE_FORMAT_V5 } from '../../semantic/weeklyPlanningSemanticSchemaV5';
 import { SEMANTIC_CONSTRAINT_SOURCE_KINDS_V5 } from '../../semantic/weeklyPlanningSemanticTypesV5';
 import { VNEXT_CONSTRAINT_SOURCE_REQUIREMENT } from './weeklyPlanningVNextCorrectionSchema';
-import { VNEXT_AMOUNT_BASES } from '../weeklyPlanningVNextTypes';
+import { type VNextWorkloadAmountContract, VNEXT_AMOUNT_BASES } from '../weeklyPlanningVNextTypes';
 import { VNEXT_AMOUNT_BASIS_REQUIREMENT, VNEXT_PLANNING_YEAR_BASIS_SCHEMA } from './weeklyPlanningVNextCorrectionSchema';
 export { VNEXT_CONSTRAINT_SOURCE_REQUIREMENT } from './weeklyPlanningVNextCorrectionSchema';
 import { SEMANTIC_BASE_TEMPORAL_CONSTRAINT_KINDS_V5, SEMANTIC_COMPONENT_ROLES_V5,
@@ -154,6 +154,27 @@ const labelRepairRoot: Schema = { ...root,
 /** Only the existing semantic repair uses this extension; the first-call schema stays byte-identical. */
 export const VNEXT_LABEL_REPAIR_RESPONSE_FORMAT: JsonSchemaResponseFormat = { type: 'json_schema',
   json_schema: { name: 'weekly_planning_vnext_label_repair_v1', strict: true, schema: labelRepairRoot as Record<string, unknown> } };
+
+// Only the two changed schema fields differ for pre-upgrade journals. Build once, never per call.
+const legacyAmountFormats = /*#__PURE__*/ (() => {
+  const legacy = (format: JsonSchemaResponseFormat): JsonSchemaResponseFormat => {
+    const schema = structuredClone(format.json_schema.schema) as Schema;
+    const delta = schema.properties!.delta.properties!;
+    for (const collection of ['add', 'patch']) {
+      const workload = delta[collection].items!.anyOf!.find(variant => variant.properties!.kind.enum!.includes('workload'))!;
+      const fields = collection === 'add' ? workload : workload.properties!.changes;
+      delete fields.properties!.amountBasis;
+      fields.required = fields.required!.filter(field => field !== 'amountBasis');
+    }
+    return { ...format, json_schema: { ...format.json_schema, schema: schema as Record<string, unknown> } };
+  };
+  return { native: legacy(VNEXT_PROVIDER_RESPONSE_FORMAT), repair: legacy(VNEXT_LABEL_REPAIR_RESPONSE_FORMAT) };
+})();
+
+export function vnextProviderResponseFormat(contract: VNextWorkloadAmountContract, labelRepair = false): JsonSchemaResponseFormat {
+  return contract === 'range_compat' ? (labelRepair ? legacyAmountFormats.repair : legacyAmountFormats.native)
+    : (labelRepair ? VNEXT_LABEL_REPAIR_RESPONSE_FORMAT : VNEXT_PROVIDER_RESPONSE_FORMAT);
+}
 
 export interface VNextProviderReading {
   planningIntent: VNextPlanningIntent;

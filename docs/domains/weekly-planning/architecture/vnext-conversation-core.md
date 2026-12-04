@@ -73,6 +73,8 @@ S02の対照試験は、期間のpatchと取消＋新規指定が、同じ最終
 
 The material range identifies the work independently of the amount and the quantity role. The semantic provider declares `amountBasis`: `range_derived` when the numbered endpoints define the quantity, or `stated` for an independent amount. Only the former authorizes deterministic inclusive range counting. A range-only correction preserves an independent quantity; an explicit amount or increment replaces range-derived provenance. Unknown provenance in historical readings or checkpoints is not permission to infer a count. Persist the optional field on the workload fact so subsequent turns can distinguish the two without guessing from numeric equality. It is not part of work identity or scheduling authorization.
 
+Durable acceptance pins the server-selected workload amount contract separately from the renderer contract. Jobs accepted before this extension retain the prior provider schema, prompt and range arithmetic when replayed; they do not acquire amount provenance. New jobs and browser turns use explicit provenance. A duplicate POST cannot upgrade an already accepted job. This is pending-request compatibility, not permission to infer provenance from historical checkpoints. The dispatch journal still requires byte-identical requests and reuses completed responses without sending them again.
+
 ## Accepted dates are evidence, not a fresh guess each day
 
 今日・明日・来週などの単発の意味は、受理日の暦・週の始まり・最終的な計画期間を使って固定する。繰り返しの曜日フィルタは記号のまま期間内に展開する。単発の金曜締切と毎週金曜の規則を同じ再計算規則で扱わない。

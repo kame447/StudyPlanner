@@ -1,3 +1,4 @@
+import type { VNextWorkloadAmountContract } from '../../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextTypes';
 import type { WeeklyPlanningDialogueOutputContract } from '../../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextV5Boundary';
 
 /** Durable execution only. Semantic decisions and final plan saving belong to their existing owners. */
@@ -48,6 +49,8 @@ export interface DurableTurnRecord {
   status: 'queued' | 'running' | 'completed' | 'failed' | 'expired';
   /** Server-selected at acceptance; absent on jobs accepted before text-only rendering. */
   rendererOutputContract?: WeeklyPlanningDialogueOutputContract;
+  /** Absent on jobs accepted before typed workload amount provenance. */
+  workloadAmountContract?: VNextWorkloadAmountContract;
   payload?: string;
   sourceIp?: string;
   journal?: DispatchEntry[];
@@ -92,7 +95,7 @@ export type DurableTurnExecutionResult = string | { kind: 'provider_failure_reco
 
 export type DurableTurnExecute = (payload: string, dispatch: (
   request: string, send: () => Promise<string>,
-) => Promise<string>, sourceIp?: string, deadlineAt?: number, rendererOutputContract?: WeeklyPlanningDialogueOutputContract) => Promise<DurableTurnExecutionResult>;
+) => Promise<string>, sourceIp?: string, deadlineAt?: number, rendererOutputContract?: WeeklyPlanningDialogueOutputContract, workloadAmountContract?: VNextWorkloadAmountContract) => Promise<DurableTurnExecutionResult>;
 
 const bytes = (value: string) => new TextEncoder().encode(value).byteLength;
 async function fingerprint(value: string): Promise<string> {
@@ -138,7 +141,7 @@ export class DurableTurnJob {
     return next;
   }
 
-  accept(input: DurableTurnInput, rendererOutputContract?: WeeklyPlanningDialogueOutputContract): Promise<DurableTurnResult> {
+  accept(input: DurableTurnInput, rendererOutputContract?: WeeklyPlanningDialogueOutputContract, workloadAmountContract?: VNextWorkloadAmountContract): Promise<DurableTurnResult> {
     return this.serialized(async () => {
       if (![input.ownerId, input.conversationId, input.requestId].every((id) =>
         typeof id === 'string' && id.length > 0 && id.length <= 256)
@@ -169,6 +172,7 @@ export class DurableTurnJob {
         fingerprint: digest, acceptedAt: this.now(), expiresAt: this.now() + DURABLE_TURN_LIMITS.retentionMs,
         status: 'queued', payload: input.payload, journal: [], sourceIp: input.sourceIp,
         ...(rendererOutputContract === undefined ? {} : { rendererOutputContract }),
+        ...(workloadAmountContract === undefined ? {} : { workloadAmountContract }),
       };
       // Acceptance and its wake are one atomic commit: no accepted but unscheduled job.
       await this.storage.write(record, this.now());
@@ -311,7 +315,7 @@ export class DurableTurnJob {
           await this.storage.write({ ...latest, journal });
         });
         return response;
-      }, record.sourceIp, record.acceptedAt + DURABLE_TURN_LIMITS.executionMs, record.rendererOutputContract);
+      }, record.sourceIp, record.acceptedAt + DURABLE_TURN_LIMITS.executionMs, record.rendererOutputContract, record.workloadAmountContract);
       // Recovery completes the conversation, not the failed provider operation. Dispatch
       // stays stopped, and uncertain completion/ownership/limits cannot use this result.
       const recovered = typeof completion !== 'string' && completion.kind === 'provider_failure_recovered';

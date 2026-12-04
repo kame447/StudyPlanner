@@ -1,3 +1,4 @@
+import type { VNextWorkloadAmountContract } from '../weeklyPlanningVNextTypes';
 import { createWeeklyPlanningVNextProviderInterpreter } from '../semantic/weeklyPlanningVNextProvider';
 import { createWeeklyPlanningVNextFocusedInterpreter } from './weeklyPlanningVNextFocusedInterpreter';
 import { createWeeklyPlanningVNextOptionChoiceInterpreter, type WeeklyPlanningVNextOptionChoicePort } from './weeklyPlanningVNextOptionChoice';
@@ -7,11 +8,11 @@ import { createWeeklyPlanningVNextOptionChoiceInterpreter, type WeeklyPlanningVN
  */
 export function createWeeklyPlanningVNextRuntimeInterpreter(
   scope: { ownerId: string; conversationId: string },
-  options: { choice: WeeklyPlanningVNextOptionChoicePort; focusedRequestId?: () => string },
+  options: { choice: WeeklyPlanningVNextOptionChoicePort; focusedRequestId?: () => string; workloadAmountContract?: VNextWorkloadAmountContract },
 ) {
   return createWeeklyPlanningVNextOptionChoiceInterpreter({ scope, choice: options.choice,
-    fullReading: createWeeklyPlanningVNextFocusedInterpreter({ fullReading: createWeeklyPlanningVNextProviderInterpreter(),
-      requestId: options.focusedRequestId }) });
+    fullReading: createWeeklyPlanningVNextFocusedInterpreter({ fullReading: createWeeklyPlanningVNextProviderInterpreter(options.workloadAmountContract),
+      requestId: options.focusedRequestId, workloadAmountContract: options.workloadAmountContract }) });
 }
 
 export const VNEXT_OPTION_CHOICE_POLICY: WeeklyPlanningVNextOptionChoicePort['policy'] = {

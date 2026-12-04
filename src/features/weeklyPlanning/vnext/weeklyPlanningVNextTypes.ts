@@ -376,7 +376,11 @@ export interface VNextTurnDelta {
   defer: VNextDefer[];
 }
 
+/** Server-pinned semantics for replaying a turn accepted before amount provenance existed. */
+export type VNextWorkloadAmountContract = 'range_compat' | 'explicit_basis';
+
 export interface VNextTurnContext {
+  workloadAmountContract?: VNextWorkloadAmountContract;
   /** Accepted preview meaning: the transaction alone versions a newly approvable candidate set. */
   preview?: {
     shownPreviewBlockIds: readonly string[];

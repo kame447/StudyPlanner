@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { VNextAddFact, VNextAddWorkload, VNextTurnDelta, WeeklyPlanningVNextState } from '../weeklyPlanningVNextTypes';
+import type { VNextAddFact, VNextAddWorkload, VNextTurnDelta, VNextWorkloadAmountContract, WeeklyPlanningVNextState } from '../weeklyPlanningVNextTypes';
 import { vnextRangeFixedAmount } from '../weeklyPlanningVNextWorkIdentity';
 import { applyWeeklyPlanningVNextTurn, createEmptyWeeklyPlanningVNextState } from './weeklyPlanningVNextTransaction';
 import { projectWeeklyPlanningVNext } from '../projection/weeklyPlanningVNextProjection';
@@ -12,8 +12,8 @@ const task: VNextAddFact = { kind: 'task', localId: 'task', category: 'study', t
 const ranged = (amount: number, start: string | null, end: string | null, unitCode: 'page' | 'chapter' | 'minute' | 'custom' = 'page', unitLabel = 'ページ'): VNextAddWorkload => ({
   kind: 'workload', localId: 'w', taskRef: { localId: 'task' }, componentRef: null, quantityRole: 'target', amount, unitCode, unitLabel,
   amountBasis: 'range_derived', rangeStart: start, rangeEnd: end, perOccurrence: false, periodExpression: null });
-function apply(delta: VNextTurnDelta, state = createEmptyWeeklyPlanningVNextState()) {
-  return applyWeeklyPlanningVNextTurn(state, delta, { expectedRevision: state.graph.revision, acceptedDate: '2026-11-02', weekStartsOn: 'monday',
+function apply(delta: VNextTurnDelta, state = createEmptyWeeklyPlanningVNextState(), workloadAmountContract?: VNextWorkloadAmountContract) {
+  return applyWeeklyPlanningVNextTurn(state, delta, { workloadAmountContract, expectedRevision: state.graph.revision, acceptedDate: '2026-11-02', weekStartsOn: 'monday',
     planningHorizon: horizon, defaultPlanningHorizon: horizon, conversationId: 'c', turnKey: `t${state.graph.revision}`, turnId: `t${state.graph.revision}`, sourceText: 'synthetic' });
 }
 function applied(delta: VNextTurnDelta, state?: WeeklyPlanningVNextState): WeeklyPlanningVNextState {
@@ -114,4 +114,22 @@ describe('vnextRangeFixedAmount', () => {
     expect(vnextRangeFixedAmount({ unitCode: 'page', rangeStart: '30', rangeEnd: null })).toBeNull();
     expect(vnextRangeFixedAmount({ unitCode: 'hour', rangeStart: '1', rangeEnd: '3' })).toBeNull();
   });
+});
+
+it('keeps pre-upgrade range and explicit-amount corrections byte-compatible only for pinned jobs', () => {
+  const { amountBasis: _unused, ...oldWork } = ranged(5, '1', '10');
+  const initial = apply({ ...empty(), add: [task, oldWork] }, undefined, 'range_compat');
+  expect(initial.status).toBe('applied');
+  expect(stored(initial.state)).toEqual([10]);
+  const correct = (changes: Record<string, unknown>, amountDelta: number | null = null) => apply({ ...empty(), patch: [{
+    kind: 'workload', localId: 'p', targetFactId: initial.state.graph.workloads[0].id, amountDelta,
+    changes: { amount: null, unitCode: null, unitLabel: null, quantityRole: null, rangeStart: null,
+      rangeEnd: null, perOccurrence: null, periodExpression: null, ...changes } as never,
+  }] }, initial.state, 'range_compat');
+  for (const [result, amount] of [[correct({ rangeEnd: '20' }), 20], [correct({ rangeEnd: '20', amount: 5 }), 5],
+    [correct({}, -3), 7]] as const) {
+    expect(result.status).toBe('applied');
+    expect(stored(result.state)).toEqual([amount]);
+    expect(result.state.graph.workloads.every(work => work.amountBasis === undefined)).toBe(true);
+  }
 });
