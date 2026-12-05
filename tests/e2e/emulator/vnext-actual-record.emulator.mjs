@@ -809,14 +809,25 @@ test.describe('examinee week of study records by conversation (durable emulator 
     const statement = '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。';
     const rows = scenarioRows(week);
     await actualTurn(page, request, week, statement, 'actual_week');
+    const scope = await readVNextActualCheckpoint(page, week[0]);
+    const originalIds = scope.records.map(record => record.id);
+    expect(originalIds).toHaveLength(6);
     const dialog = await openConfirmation(page);
-    const firestoreRoute = /127\.0\.0\.1:8180/;
-    // Stage A scenario B: Firestore is unreachable only in this page. The synthetic Worker remains available for the resend.
-    await page.route(firestoreRoute, route => route.abort('connectionreset'));
+    // Hold only the actual batch after the sync admission check, so this exercises an
+    // unacknowledged write rather than a refused preflight or unrelated read failure.
+    let releaseWrite;
+    const writeGate = new Promise(resolve => { releaseWrite = resolve; });
+    const activeWrites = new Set();
+    const fault = await routeActualWrites(page, async route => {
+      const resumed = writeGate.then(() => route.continue());
+      activeWrites.add(resumed);
+      try { await resumed; } finally { activeWrites.delete(resumed); }
+    });
     try {
       await CONFIRM.save(dialog).click();
       await expect(CONFIRM.save(dialog)).toHaveText('保存中...');
       await expect(dialog).toContainText('保存中（まだ確定していません）');
+      await expectBlockedActualSave(page, week, originalIds, rows, fault, scope);
       await expect(dialog, 'the confirmation remains available while the write has no acknowledgement').toBeVisible();
       expect(await actualDocuments(request, userId), 'the server has not received the batch').toEqual([]);
 
@@ -830,15 +841,18 @@ test.describe('examinee week of study records by conversation (durable emulator 
       await expect(dialog).toBeVisible();
       await expect(CONFIRM.save(dialog)).toBeDisabled();
       expect(await actualDocuments(request, userId), 'a resend has not written a second batch').toEqual([]);
+      releaseWrite();
+      await expect.poll(async () => (await actualDocuments(request, userId)).length,
+        { timeout: 30_000, message: 'the queued batch reaches Firestore after reconnection' }).toBe(6);
+      const saved = expectSavedWeek(await actualDocuments(request, userId), week, rows);
+      expect(new Set(saved.map(record => record.docId)).size).toBe(6);
+      await expect(dialog, 'the confirmation closes only after the save resolves').toBeHidden();
+      await expectNeighboursUnchanged(request);
     } finally {
-      await page.unroute(firestoreRoute);
+      releaseWrite();
+      // Unrouting a held request can automatically resume it before its handler does.
+      try { await Promise.all(activeWrites); } finally { await fault.dispose(); }
     }
-    await expect.poll(async () => (await actualDocuments(request, userId)).length,
-      { timeout: 30_000, message: 'the queued batch reaches Firestore after reconnection' }).toBe(6);
-    const saved = expectSavedWeek(await actualDocuments(request, userId), week, rows);
-    expect(new Set(saved.map(record => record.docId)).size).toBe(6);
-    await expect(dialog, 'the confirmation closes only after the save resolves').toBeHidden();
-    await expectNeighboursUnchanged(request);
   });
 
   test('save failure: the emulator rejects the batch → nothing is saved, the student retries once it is accepted, and there are no duplicates', async ({ page, request }) => {
