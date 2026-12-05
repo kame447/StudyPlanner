@@ -44,6 +44,7 @@ export function useWeeklyPlanningConversationSync(ownerId: string, services: {
     // A new default-on account may start a turn while the first consent request is pending.
     // Never revoke that in-flight turn merely because the remote marker was written.
     const initiallyEnabled = hasMarker();
+    const initiallyPaused = isPaused();
     const valid = (ticket: number) => alive && ticket === generation;
     const load = async (ticket: number) => {
       if (!backend) {
@@ -156,8 +157,10 @@ export function useWeeklyPlanningConversationSync(ownerId: string, services: {
           resolve: async choice => { if (workspace) { await workspace.resolve(choice); notify(); } },
         };
       },
-      permitsEditing: () => !workspace?.installing && !(mode === 'checking' && initiallyEnabled && !isPaused()) && mode !== 'loading' && mode !== 'locked'
-        && !(mode === 'error' && hasMarker()) && workspace?.view.status !== 'conflict',
+      // Pausing remote sync does not change local storage authority. A paused
+      // replica must also hydrate IndexedDB before the application can load or write.
+      permitsEditing: () => !workspace?.installing && !(mode === 'checking' && (initiallyEnabled || initiallyPaused)) && mode !== 'loading' && mode !== 'locked'
+        && !(mode === 'error' && (hasMarker() || initiallyPaused)) && workspace?.view.status !== 'conflict',
       get unpersisted() { return workspace?.hasUnpersisted ?? false; },
       bind(ports: { busy(): boolean }, currentStorage: typeof services.storage) {
         bound = ports;

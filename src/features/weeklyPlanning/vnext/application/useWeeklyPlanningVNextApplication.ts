@@ -14,7 +14,7 @@ import { useWeeklyPlanningPersonalization } from '../../personalization/WeeklyPl
 import { isPlannerDataReadyForOwner } from '../../../../domain/plannerDataReadAuthority';
 import type { WeeklyPlanningAction, PlanningState } from '../../types';
 import { createAiPlanningChatSessionWithStore } from '../../chat/aiPlanningChatSession';
-import { hasStoredAiPlanningChatIndex, readAiPlanningChatSnapshotRaw, saveAiPlanningChatSearchText } from '../../chat/aiPlanningChatStore';
+import { hasStoredAiPlanningChatIndex, readAiPlanningChatSnapshotRaw, saveAiPlanningChatSearchText, type AiPlanningChatRecord } from '../../chat/aiPlanningChatStore';
 import { createWeeklyPlanningVNextLocalSession, type WeeklyPlanningVNextLocalSession, type WeeklyPlanningActualSaveAttempt } from './weeklyPlanningVNextLocalSession';
 import { createWeeklyPlanningVNextRuntimeGateway, readWeeklyPlanningVNextDurableReceipt, removeForgottenRecordFromVNextDurableReceipt } from './weeklyPlanningVNextRuntimeGateway';
 import { subscribeUserPlanningContextForgottenV1 } from '../../../userPlanningContext/userPlanningContextSyncEvents';
@@ -185,6 +185,19 @@ export function useWeeklyPlanningVNextApplication(
     captureReadback();
     redraw(value => value + 1);
   }
+  function prepareBlank(record: AiPlanningChatRecord) {
+    if (!runtime.ready || runtime.state.pendingTurn || runtime.state.pendingApproval) return null;
+    // Blank chats follow the selected calendar and must acquire a real owned session
+    // before the generic chat index can authorize a checkpoint or a turn.
+    const weekStartDate = week;
+    try {
+      const local = createWeeklyPlanningVNextLocalSession({ ownerId, weekStartDate, storage: services.storage,
+        chatId: record.id, legacyV5Raw: null });
+      const loaded = local.load();
+      return () => install({ ownerId, weekStartDate, conversationId: loaded.conversationId,
+        planningState: loaded.state, savedAt: services.now(), local });
+    } catch { return null; }
+  }
   const chat = useMemo(() => createAiPlanningChatSessionWithStore<Snapshot>(ownerId, {
     isCurrent: () => active.current === runtime,
     isBusy: () => Boolean(runtime.state.pendingTurn || runtime.state.pendingApproval),
@@ -198,25 +211,17 @@ export function useWeeklyPlanningVNextApplication(
         planningState: state, savedAt: services.now(), local: runtime.local };
     },
     prepareImport: snapshot => () => install(snapshot),
-    prepareNew: record => {
-      if (!runtime.ready || runtime.state.pendingTurn || runtime.state.pendingApproval) return null;
-      // A new chat follows the calendar, not the historical week of a restored conversation.
-      const weekStartDate = week;
-      const local = createWeeklyPlanningVNextLocalSession({ ownerId, weekStartDate, storage: services.storage,
-        chatId: record.id, legacyV5Raw: null });
-      const loaded = local.load();
-      return () => install({ ownerId, weekStartDate, conversationId: loaded.conversationId,
-        planningState: loaded.state, savedAt: services.now(), local });
-    },
+    prepareNew: prepareBlank,
+    prepareStoredBlank: prepareBlank,
     changed: () => redraw(value => value + 1),
   }, {
     load: (_owner, record) => {
       if (!record.weekStartDate) return null;
-      // Opening this runtime follows the selected week (as V5's per-week slot does); selecting
-      // another chat later restores that chat's own last week.
-      const preferred = runtime.session.conversationId === 'uninitialized-vnext' ? week : record.weekStartDate;
-      const target = cloud.storage && !runtime.followSelectedWeek && !services.storage.getItem(`studyplanner.weeklyPlanning.vnext.${ownerId}.${preferred}.${record.id}.ui`)
-        ? record.weekStartDate : preferred;
+      // An explicit calendar switch follows the selected week. On a hydrated replica,
+      // reopening follows the indexed conversation's last week, even if another week
+      // has a stale or empty UI snapshot. Selecting another chat follows its own index.
+      const opening = runtime.session.conversationId === 'uninitialized-vnext';
+      const target = opening && (!cloud.storage || runtime.followSelectedWeek) ? week : record.weekStartDate;
       try {
         const local = localFor(record.id, target);
         const loaded = local.load();

@@ -142,6 +142,28 @@ describe('VNext actual application with shared conversation storage', () => {
     expect(second.current!.chat.index.activeChatId).not.toBe(previousId);
     expect(second.current!.chat.index.chats.some(chat => chat.id === previousId)).toBe(true);
   });
+  it('binds a fresh owned conversation when a blank chat moves to the next calendar week', async () => {
+    const a = device(); const ref = await mount(a); await waitSynced(ref);
+    await act(async () => { await ref.current!.submitTurn('数学60分の計画'); }); await waitSynced(ref);
+    const original = ref.current!.getModuleRecoveryBinding()!;
+    await act(async () => { ref.current!.startConversation(); });
+    const blank = ref.current!.getModuleRecoveryBinding()!;
+    expect(blank.chatId).not.toBe(original.chatId);
+    expect(ref.current!.chat.index.chats.find(chat => chat.id === blank.chatId)?.weekStartDate).toBeNull();
+    await act(async () => { mounted!.update(<Harness ref={ref} input={{ ...a.input, selectedDate: '2026-11-09' }} services={a.services} />); });
+    const moved = ref.current!.getModuleRecoveryBinding()!;
+    expect(moved.chatId).toBe(blank.chatId);
+    expect(moved.weekStartDate).toBe('2026-11-09');
+    expect(moved.conversationId).toMatch(/^vnext-conversation-/);
+    expect(moved.conversationId).not.toBe(original.conversationId);
+    expect(ref.current!.state.messages).toEqual([]);
+    await act(async () => { expect((await ref.current!.submitTurn('次の週も数学60分')).accepted).toBe(true); });
+    await waitSynced(ref);
+    const stored = (await a.local.listOwner(OWNER)).find(row => row.scope.chatId === moved.chatId);
+    expect(stored?.scope.conversationId).toBe(moved.conversationId);
+    expect(stored?.scope.weekStartDate).toBe(moved.weekStartDate);
+    expect(a.savedPlan).not.toHaveBeenCalled(); expect(a.savedActuals).not.toHaveBeenCalled();
+  });
   it('persists post-migration UI changes to IndexedDB without writing the old localStorage snapshot', async () => {
     const a = device(); const ref = await mount(a);
     await act(async () => { await ref.current!.submitTurn('数学60分の計画'); });
@@ -244,6 +266,25 @@ describe('VNext actual application with shared conversation storage', () => {
     expect(second.current!.state.messages.map(row => row.content)).toContain('数学を60分');
     expect(a.savedPlan).not.toHaveBeenCalled(); expect(a.savedActuals).not.toHaveBeenCalled();
   });
+  it('restores the paused device from IndexedDB before a different calendar week can overwrite the index', async () => {
+    const a = device(); const first = await mount(a); await waitSynced(first);
+    await act(async () => { await first.current!.submitTurn('数学60分の計画'); }); await waitSynced(first);
+    const messages = first.current!.state.messages;
+    const activeChatId = first.current!.chat.index.activeChatId;
+    const rows = await a.local.listOwner(OWNER);
+    const writes = a.server.writes;
+    await act(async () => { await first.current!.conversationSync!.pause(); });
+    a.input.selectedDate = '2026-11-09';
+    a.services.now = () => '2026-11-09T03:00:00.000Z';
+    const restored = await mount(a);
+    expect(restored.current!.conversationSync?.status).toBe('paused');
+    expect(restored.current!.chat.index.activeChatId).toBe(activeChatId);
+    expect(restored.current!.state.weekStartDate).toBe(WEEK);
+    expect(restored.current!.state.messages).toEqual(messages);
+    expect(await a.local.listOwner(OWNER)).toEqual(rows);
+    expect(a.server.writes).toBe(writes);
+    expect(a.savedPlan).not.toHaveBeenCalled(); expect(a.savedActuals).not.toHaveBeenCalled();
+  });
   it('can pause for local-only use when auto-enable fails before the workspace opens', async () => {
     const a = device(); a.server.setOffline(true);
     const ref = await mount(a);
@@ -257,6 +298,48 @@ describe('VNext actual application with shared conversation storage', () => {
     await waitSynced(ref);
     expect(a.server.writes).toBe(1);
     expect(ref.current!.state.messages.map(row => row.content)).toContain('英語を30分');
+  });
+  it('restores the active future-week conversation rather than an older empty week after paused reload', async () => {
+    const a = device(); const first = await mount(a); await waitSynced(first);
+    const initialChatId = first.current!.chat.index.activeChatId;
+    await act(async () => { mounted!.update(<Harness ref={first} input={{ ...a.input, selectedDate: '2026-11-09' }} services={a.services} />); });
+    expect(first.current!.chat.index.activeChatId).toBe(initialChatId);
+    await act(async () => { expect((await first.current!.submitTurn('数学60分の計画')).accepted).toBe(true); }); await waitSynced(first);
+    const messages = first.current!.state.messages;
+    const rows = await a.local.listOwner(OWNER);
+    const writes = a.server.writes;
+    await act(async () => { await first.current!.conversationSync!.pause(); });
+    const restored = await mount(a);
+    expect(restored.current!.conversationSync?.status).toBe('paused');
+    expect(restored.current!.chat.index.activeChatId).toBe(initialChatId);
+    expect(restored.current!.state.weekStartDate).toBe('2026-11-09');
+    expect(restored.current!.state.messages).toEqual(messages);
+    expect(await a.local.listOwner(OWNER)).toEqual(rows);
+    expect(a.server.writes).toBe(writes);
+    expect(a.savedPlan).not.toHaveBeenCalled(); expect(a.savedActuals).not.toHaveBeenCalled();
+  });
+  it('finishes an admitted local turn before installing a newly paused first-use replica', async () => {
+    const a = device(); a.server.setOffline(true);
+    const interpret = a.services.interpret;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    a.services.interpret = scope => async (...args) => { await gate; return interpret(scope)(...args); };
+    const ref = await mount(a);
+    expect(ref.current!.conversationSync?.status).toBe('error');
+    let submission!: ReturnType<WeeklyPlanningApplication['submitTurn']>;
+    try {
+      await act(async () => {
+        submission = ref.current!.submitTurn('数学を60分');
+        await vi.waitFor(() => expect(ref.current!.state.pendingTurn).toBeDefined());
+      });
+      await act(async () => { await ref.current!.conversationSync!.pause(); });
+    } finally { release(); }
+    await act(async () => { expect((await submission).accepted).toBe(true); });
+    await act(async () => { await vi.waitFor(() => expect(ref.current!.conversationSync?.status).toBe('paused')); });
+    expect(ref.current!.state.pendingTurn).toBeUndefined();
+    expect(ref.current!.state.messages.map(row => row.content)).toContain('数学を60分');
+    expect(a.server.writes).toBe(0);
+    expect(a.savedPlan).not.toHaveBeenCalled(); expect(a.savedActuals).not.toHaveBeenCalled();
   });
   it('shows a locked state rather than opening a second writable browser replica', async () => {
     const a = device(); a.acquired.mockRejectedValue(new Error('conversation-open-in-another-tab'));
