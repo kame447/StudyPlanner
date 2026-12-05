@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryStorageHarness, installWeeklyPlanningTestStorage } from '../../testUtils/weeklyPlanningApplicationTestHarness';
 import { createConversationWorkspace } from './weeklyPlanningConversationWorkspace';
 import { conversationSyncFakeServer, conversationSyncMemoryStore, syncTestPayload, SYNC_TEST_NOW } from './conversationSyncTestFixture';
+import { createAiPlanningChat, readAiPlanningChatIndex, saveAiPlanningChatIndex } from '../../chat/aiPlanningChatStore';
 import type { ConversationScope } from './weeklyPlanningConversationSync';
 
 const scope: ConversationScope = { ownerId: 'owner', chatId: 'ai-chat-test', weekStartDate: '2026-11-02', conversationId: 'conversation-test' };
@@ -51,6 +52,18 @@ describe('conversation workspace migration and reconciliation', () => {
     expect(index.activeChatId).toBe(scope.chatId);
     expect(index.chats).toEqual([expect.objectContaining({ id: scope.chatId, title: '端末Aの会話' })]);
     expect(b.workspace.storage.getItem(`${prefix}.ui`)).toBe(syncTestPayload(scope, '端末Aの会話').ui);
+    expect(a.server.writes).toBe(1);
+  });
+  it('keeps the explicitly selected empty chat when an existing conversation is reconciled', async () => {
+    const a = fixture(); await a.workspace.open(); a.write('以前の会話'); await a.workspace.persist(); await a.workspace.synchronize();
+    const previous = readAiPlanningChatIndex(scope.ownerId);
+    if (previous.status === 'unavailable') throw new Error('missing chat index');
+    const { index, chat } = createAiPlanningChat(previous.index);
+    expect(saveAiPlanningChatIndex(scope.ownerId, index)).toBe(true);
+    expect(await a.workspace.synchronize()).toBe(true);
+    const after = readAiPlanningChatIndex(scope.ownerId);
+    expect(after).toMatchObject({ status: 'ready', index: { activeChatId: chat.id,
+      chats: expect.arrayContaining([expect.objectContaining({ id: chat.id }), expect.objectContaining({ id: scope.chatId })]) } });
     expect(a.server.writes).toBe(1);
   });
   it('preserves both devices until explicit conflict resolution and does not loop on retry', async () => {

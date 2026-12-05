@@ -80,7 +80,8 @@ const ALLOWED_COLLECTIONS = new Set(['profiles']);
 // Production uses remote/noop traces; direct trace writes are denied by Rules and fail classification.
 // Retain only their public collection names for the redacted failure evidence.
 const KNOWN_COLLECTIONS = new Set([...PROTECTED_COLLECTIONS, ...ALLOWED_COLLECTIONS,
-  'weekly_planning_trace_sessions', 'weekly_planning_trace_entries', 'user_planning_contexts']);
+  'weekly_planning_trace_sessions', 'weekly_planning_trace_entries', 'user_planning_contexts',
+  'weekly_planning_conversations', 'sessions']);
 export function redactedWriteObservation(value) {
   return {
     transport: ['write_channel', 'commit', 'batch_write', 'rest'].includes(value?.transport) ? value.transport : 'unknown',
@@ -118,6 +119,7 @@ export function classifyFirestoreWrite({ url: rawUrl, method, postData }, { with
   const unknown = (collections = []) => result('unclassified', collections);
   const targets = [];
   const verifiedTargets = [];
+  const allowedConversationUpdates = new Set();
   let malformed = false;
   let currentKind = 'unknown';
   const target = (name, destination = targets) => {
@@ -127,6 +129,12 @@ export function classifyFirestoreWrite({ url: rawUrl, method, postData }, { with
     if (!parts || parts.length < 2 || parts.length % 2 || parts.some(part => !part)) { malformed = true; return; }
     const collectionNames = parts.filter((_, index) => index % 2 === 0);
     destination.push(collectionNames);
+    // Default-on conversation sync updates the owner root and its direct sessions.
+    // This does not authorize formal plan/actual writes, arbitrary nested collections, or deletes.
+    if (currentKind === 'update' && collectionNames[0] === 'weekly_planning_conversations'
+      && (collectionNames.length === 1 || collectionNames.length === 2 && collectionNames[1] === 'sessions')) {
+      allowedConversationUpdates.add(collectionNames);
+    }
     operations.push({ kind: currentKind, collection: collectionNames[collectionNames.length - 1],
       ...(matchesDocument ? { targetMatched: matchesDocument(name) === true } : {}) });
   };
@@ -200,6 +208,6 @@ export function classifyFirestoreWrite({ url: rawUrl, method, postData }, { with
   } catch { return unknown([...targets.flat(), ...verifiedTargets.flat()]); }
   const collections = [...targets.flat(), ...verifiedTargets.flat()];
   if (targets.flat().some(name => PROTECTED_COLLECTIONS.has(name))) return result('forbidden', collections);
-  if (malformed || targets.some(path => path.length !== 1 || !ALLOWED_COLLECTIONS.has(path[0]))) return unknown(collections);
+  if (malformed || targets.some(path => !allowedConversationUpdates.has(path) && (path.length !== 1 || !ALLOWED_COLLECTIONS.has(path[0])))) return unknown(collections);
   return result(targets.length ? 'allowed' : 'protocol', collections);
 }

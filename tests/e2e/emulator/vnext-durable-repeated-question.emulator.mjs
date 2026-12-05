@@ -1,6 +1,8 @@
+import { startFreshVNextChat } from '../support/vnext-chat-storage.mjs';
 import { expect, test } from '@playwright/test';
 import { answer, nextCall, rendererReply } from '../support/synthetic-provider-client.mjs';
 import { goToTargetPlannerWeek, openAiPlanning } from '../support/vnext-production-flows.mjs';
+import { inspectVNextConversationStore } from '../support/vnext-conversation-store.mjs';
 import { emulatorUserId } from '../support/schedule-event-ledger.mjs';
 import { attachWriteLedger, protectedWritesIn } from '../support/vnext-firestore-writes.mjs';
 
@@ -35,14 +37,10 @@ async function send(page, text) {
 }
 
 async function checkpoint(page) {
-  return page.evaluate(() => {
-    const keys = Object.keys(localStorage).filter(key => !key.includes('.anonymous'));
-    const index = keys.find(key => key.startsWith('studyplanner.aiPlanning.chats.v1.'));
-    const chatId = index ? JSON.parse(localStorage.getItem(index)).activeChatId : null;
-    const core = chatId ? keys.filter(key => key.startsWith('studyplanner.weeklyPlanning.vnext.') && key.endsWith(`.${chatId}.core`)) : [];
-    if (core.length > 1) throw new Error(`Ambiguous active checkpoints: ${core.length}`);
-    return core.length ? JSON.parse(localStorage.getItem(core[0])) : null;
-  });
+  const { activeChatId, entries } = await inspectVNextConversationStore(page, { includeCore: true });
+  const cores = entries.filter(row => row.hasCore && row.chatId === activeChatId);
+  if (cores.length > 1) throw new Error(`Ambiguous active checkpoints: ${cores.length}`);
+  return cores.length ? JSON.parse(cores[0].rawCore) : null;
 }
 
 async function documents(request, collection) {
@@ -90,6 +88,7 @@ test('three unanswered effort questions offer a provisional plan that stays unsa
     if (outgoing.method() === 'POST' && new URL(outgoing.url()).pathname === '/weekly-planning/turns') posts.push(outgoing);
   });
   await openAiPlanning(page);
+  await startFreshVNextChat(page);
   await goToTargetPlannerWeek(page);
   const beforePlans = await documents(request, 'schedule_events');
   const beforeActuals = await documents(request, 'actuals');

@@ -112,7 +112,9 @@ export function useWeeklyPlanningVNextApplication(
   const readbackCandidate = useRef<{ local: WeeklyPlanningVNextLocalSession; conversationId: string;
     weekStartDate: string; attempt: WeeklyPlanningActualSaveAttempt } | null>(null);
   const retryEligible = useRef<typeof readbackCandidate.current>(null);
-  const readbackSeen = useRef<Set<string>>(new Set());
+  // A readback grants authority only to its installed local session. Reopening the
+  // same receipt in a new session needs fresh server evidence, not a lifetime-wide cache.
+  const readbackSeen = useRef<WeakMap<WeeklyPlanningVNextLocalSession, string>>(new WeakMap());
   const runtime = useMemo(() => {
     const local = createWeeklyPlanningVNextLocalSession({ ownerId, weekStartDate: week, storage: services.storage });
     let loaded: ReturnType<typeof local.load>;
@@ -198,7 +200,8 @@ export function useWeeklyPlanningVNextApplication(
     prepareImport: snapshot => () => install(snapshot),
     prepareNew: record => {
       if (!runtime.ready || runtime.state.pendingTurn || runtime.state.pendingApproval) return null;
-      const weekStartDate = runtime.state.weekStartDate;
+      // A new chat follows the calendar, not the historical week of a restored conversation.
+      const weekStartDate = week;
       const local = createWeeklyPlanningVNextLocalSession({ ownerId, weekStartDate, storage: services.storage,
         chatId: record.id, legacyV5Raw: null });
       const loaded = local.load();
@@ -223,10 +226,15 @@ export function useWeeklyPlanningVNextApplication(
     },
     save: (_owner, chatId, snapshot) => {
       try {
-        const destination = localFor(chatId, snapshot.weekStartDate);
-        const core = snapshot.local.checkpoint.read();
-        if (core !== null) destination.checkpoint.write(core);
-        else destination.checkpoint.remove();
+        // An ordinary checkpoint is not a conversation replacement. Preserve the live
+        // slot identity (including readback authorization) and only copy core on migration.
+        const sameSlot = snapshot.local.matchesSlot(chatId, snapshot.weekStartDate);
+        const destination = sameSlot ? snapshot.local : localFor(chatId, snapshot.weekStartDate);
+        if (!sameSlot) {
+          const core = snapshot.local.checkpoint.read();
+          if (core !== null) destination.checkpoint.write(core);
+          else destination.checkpoint.remove();
+        }
         destination.save(snapshot.conversationId, snapshot.planningState,
           snapshot.local.readActualSaveAttempt(snapshot.conversationId));
         saveAiPlanningChatSearchText(ownerId, chatId, snapshot.planningState.messages);
@@ -258,8 +266,8 @@ export function useWeeklyPlanningVNextApplication(
     retryEligible.current = null;
     if (input.userId.trim() !== ownerId) return;
     const key = `${ownerId}:${candidate.conversationId}:${candidate.attempt.attemptedAt}`;
-    if (readbackSeen.current.has(key)) return;
-    readbackSeen.current.add(key);
+    if (readbackSeen.current.get(candidate.local) === key) return;
+    readbackSeen.current.set(candidate.local, key);
     actualReadbackInFlight.current = true;
     const stillCurrent = () => {
       if (!current() || runtime.local !== candidate.local || runtime.session.conversationId !== candidate.conversationId
@@ -520,13 +528,6 @@ export function useWeeklyPlanningVNextApplication(
           role: 'assistant', content, createdAt: services.now() } });
       }
     };
-    // The exact attempt must be durable before a server write can begin.
-    if (cloud.storage) {
-      actualRecordsInFlight.current = true;
-      try { await cloud.persist(); }
-      catch (error) { actualRecordsInFlight.current = false; throw error; }
-      if (!current() || runtime.local !== saveLocal) { actualRecordsInFlight.current = false; return; }
-    }
     actualRecordsInFlight.current = true;
     savingActualRecordIds.current = new Set(records.map(record => record.id));
     redraw(value => value + 1);
@@ -552,6 +553,13 @@ export function useWeeklyPlanningVNextApplication(
           saveLocal.save(saveConversationId, runtime.state, { attemptedAt,
             records: records.map(({ id, minutes }) => ({ id, minutes })) });
         }
+      }
+      // Persist the exact batch after any correction to the retry receipt, and before
+      // the external write. The same durability boundary applies to first saves and retries.
+      if (cloud.storage) {
+        await cloud.persist();
+        if (!current() || runtime.local !== saveLocal || runtime.session.conversationId !== saveConversationId
+          || committedInput.current?.userId?.trim() !== ownerId) return;
       }
       try { await input.saveWeeklyActualRecords(ownerId, toActualRecordsToSave(records)); }
       catch (error) {

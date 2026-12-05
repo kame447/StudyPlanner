@@ -21,6 +21,8 @@ import { VNEXT_STUDY_RECORD_SAVE_GUIDE, VNEXT_STUDY_RECORD_UNCHANGED } from '../
 import { readAndClassifyActualSave } from '../weeklyPlanningVNextActualSaveReadback';
 import { ActualSaveReadbackUnknownError } from '../../../../domain/actualSaveReadback';
 import { PlannerMutationScopeExpiredError } from '../../../../lib/plannerMutationScopeExpiredError';
+import { conversationSyncFakeServer, conversationSyncMemoryStore } from '../sync/conversationSyncTestFixture';
+import { CONVERSATION_SYNC_POLICY, conversationSyncPreferenceKey } from '../sync/weeklyPlanningConversationSyncPolicy';
 
 const OWNER = 'exam-owner'; const WEEK = '2026-11-02'; const TODAY = '2026-11-03'; const NOW = `${TODAY}T00:00:00.000Z`;
 const scope: WeeklyPlanningVNextExperimentalScope = { ownerId: OWNER, weekStartDate: WEEK, conversationId: 'exam-conversation',
@@ -466,6 +468,50 @@ describe('VNext application: study records waiting for confirmation (#973)', () 
     expect(again.current!.pendingActualRecords).toEqual([]);
   });
 
+  it('durably records the corrected retry batch before the external save in a synced conversation', async () => {
+    const local = conversationSyncMemoryStore();
+    const server = conversationSyncFakeServer();
+    const save = vi.fn().mockImplementationOnce(() => new Promise<void>(() => undefined));
+    const { records: original } = await reloadUnansweredSave(save);
+    const offline = await mount(inputWith(save), {
+      readActualSave: async () => { throw new ActualSaveReadbackUnknownError('unavailable'); },
+      interpret: () => async () => ({ status: 'interpreted' as const, planningIntent: 'discuss' as const,
+        answer: null, conversationActs: [], studyRecords: [rec('2026-10-27', '英語', 50)], studyRecordQuestion: null,
+        delta: { add: [], patch: [], remove: [], relate: [], defer: [] }, metrics: { calls: 1, repairs: 0, latencyMs: 1 } }),
+    });
+    await act(async () => { await vi.waitFor(() => expect(offline.current!.state.messages.some(message =>
+      message.content.includes('サーバーに接続できないため'))).toBe(true)); });
+    await act(async () => { await offline.current!.submitTurn('火曜の英語は50分でした。'); });
+    expect(sumActualRecordMinutes(offline.current!.pendingActualRecords!)).toBe(400);
+    await act(async () => { renderer!.unmount(); }); renderer = undefined;
+
+    await server.remote.enable();
+    storage.storage.setItem(conversationSyncPreferenceKey(OWNER), CONVERSATION_SYNC_POLICY);
+    const corrected = original.map(({ id, minutes }) => ({ id, minutes: id === original[1].id ? 50 : minutes }));
+    let durableAtWrite: unknown;
+    save.mockImplementationOnce(async () => {
+      const rows = await local.listOwner(OWNER);
+      durableAtWrite = JSON.parse(rows.find(row => row.working && JSON.parse(row.working.ui).actualSaveAttempt)!.working!.ui).actualSaveAttempt.records;
+      throw new PlannerMutationScopeExpiredError();
+    });
+    const retry = await mount(inputWith(save), {
+      conversationSync: async () => ({ local, remote: server.remote, keys: () => [...storage.values.keys()],
+        online: () => true, acquire: async () => () => {} }),
+      readActualSave: (ownerId, attempted) => readAndClassifyActualSave({ ownerId, attempted,
+        readConfirmed: async () => ({ fromCache: false, hasPendingWrites: false, records: [] }) }),
+    });
+    await act(async () => { await vi.waitFor(() => {
+      expect(retry.current!.conversationSync?.status).toBe('pending');
+      expect(retry.current!.state.messages.some(message => message.content.includes('サーバー上に保存されていません'))).toBe(true);
+    }); });
+    expect(save).toHaveBeenCalledOnce();
+    expect(server.writes).toBe(0);
+    await act(async () => { await expect(retry.current!.approveActualRecords!()).rejects.toThrow(PlannerMutationScopeExpiredError); });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(durableAtWrite).toEqual(corrected);
+    expect(server.writes).toBe(0);
+  });
+
   it.each([
     { kind: 'saved', expected: '保存を確認しました', statuses: ['saved', 'saved', 'saved', 'saved', 'saved', 'saved'] },
     { kind: 'not_saved', expected: 'サーバー上に保存されていません', statuses: ['pending', 'pending', 'pending', 'pending', 'pending', 'pending'] },
@@ -570,6 +616,8 @@ describe('VNext application: study records waiting for confirmation (#973)', () 
       message.content.includes('サーバー上に保存されていません'))).toBe(true)); });
     expect(save).toHaveBeenCalledOnce();
     expect(storedStatuses(reloaded)).toEqual(Array(6).fill('pending'));
+    // The view checkpoints the active chat without changing its conversation or receipt.
+    await act(async () => { expect(reloaded.current!.chat.checkpoint().status).toBe('saved'); });
     await act(async () => { await Promise.all([reloaded.current!.approveActualRecords!(), reloaded.current!.approveActualRecords!()]); });
     expect(save).toHaveBeenCalledTimes(2);
     expect(save.mock.calls[1][1]).toEqual(save.mock.calls[0][1]);
@@ -579,6 +627,34 @@ describe('VNext application: study records waiting for confirmation (#973)', () 
     expect(reloaded.current!.state.messages.some(message => message.content.includes('保存しました'))).toBe(true);
     await act(async () => { await reloaded.current!.approveActualRecords!(); });
     expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks a durable absent batch after leaving and returning to its week before an explicit retry', async () => {
+    const save = vi.fn().mockImplementationOnce(() => new Promise<void>(() => undefined)).mockResolvedValue(undefined);
+    const { records } = await reloadUnansweredSave(save);
+    const readActualSave = vi.fn((ownerId: string, attempted: Parameters<typeof readAndClassifyActualSave>[0]['attempted']) =>
+      readAndClassifyActualSave({ ownerId, attempted, readConfirmed: async () => ({
+        fromCache: false, hasPendingWrites: false, records: [],
+      }) }));
+    const stableServices = { ...services(), readActualSave };
+    const input = inputWith(save);
+    const ref = createRef<WeeklyPlanningApplication>();
+    await act(async () => { renderer = create(<Harness ref={ref} input={input} services={stableServices} />); });
+    await act(async () => { await vi.waitFor(() => expect(ref.current!.state.messages.some(message =>
+      message.content.includes('サーバー上に保存されていません'))).toBe(true)); });
+    expect(readActualSave).toHaveBeenCalledOnce();
+    await act(async () => { renderer!.update(<Harness ref={ref} input={{ ...input, selectedDate: '2026-11-09' }} services={stableServices} />); });
+    expect(ref.current!.state.weekStartDate).toBe('2026-11-09');
+    await act(async () => { renderer!.update(<Harness ref={ref} input={input} services={stableServices} />); });
+    expect(ref.current!.state.weekStartDate).toBe(WEEK);
+    expect(ref.current!.pendingActualRecords).toHaveLength(6);
+    expect(save).toHaveBeenCalledOnce();
+    await act(async () => { await ref.current!.approveActualRecords!(); });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1][1]).toEqual(records.map(({ id, occurrenceDate, subject, minutes }) =>
+      ({ id, occurrenceDate, subject, minutes })));
+    expect(readActualSave).toHaveBeenCalledTimes(3);
+    expect(ref.current!.pendingActualRecords).toEqual([]);
   });
 
   it.each([

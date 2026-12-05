@@ -155,6 +155,18 @@ describe('production Firestore write scope', () => {
   it.each(['profiles'])('records explicitly allowed root %s writes, never silently discards them', collection => {
     expect(classify(form(writes(update(collection))))).toEqual({ transport: 'write_channel', classification: 'allowed', operationKinds: ['update'], collections: [collection] });
   });
+  it('allows only the default-on conversation root and direct session updates, not other writes', () => {
+    const root = name('weekly_planning_conversations');
+    const session = { update: { name: root + '/sessions/PRIVATE_SESSION', fields: {} } };
+    expect(classify(form(writes(update('weekly_planning_conversations'), session))).classification).toBe('allowed');
+    expect(classify(form(writes(session, update('actuals')))).classification).toBe('forbidden');
+    for (const write of [{ delete: root }, { delete: session.update.name },
+      { update: { name: root + '/unknown/PRIVATE_CHILD', fields: {} } },
+      { update: { name: name('profiles') + '/sessions/PRIVATE_CHILD', fields: {} } }]) {
+      expect(classify(form(writes(write))).classification).toBe('unclassified');
+    }
+    expect(JSON.stringify(classify(form(writes(session))))).not.toContain('PRIVATE_');
+  });
   it.each(['weekly_planning_trace_sessions', 'weekly_planning_trace_entries'])('fails direct writes to production-denied %s', collection => {
     expect(classify(form(writes(update(collection))))).toEqual({ transport: 'write_channel', classification: 'unclassified', operationKinds: ['update'], collections: [collection] });
   });

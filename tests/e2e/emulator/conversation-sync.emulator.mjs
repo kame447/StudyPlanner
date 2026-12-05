@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { answer, nextCall, rendererReply } from '../support/synthetic-provider-client.mjs';
-import { goToTargetPlannerWeek } from '../support/vnext-production-flows.mjs';
+import { goToTargetPlannerWeek, openAiPlanning } from '../support/vnext-production-flows.mjs';
+import { openScheduleDay } from '../support/schedule-plan-cleanup.mjs';
 
 const origin = 'http://127.0.0.1:4176';
 const email = 'e2e-conversation-sync@example.test';
@@ -64,14 +65,18 @@ async function inspect(page) {
   });
 }
 
-test('real UI opts in, restores across independent devices and reloads, with no implicit Plan/Actual save', async ({ page, browser, request }, testInfo) => {
+test('default-on UI restores across independent devices and reloads without implicit Plan/Actual save', async ({ page, browser, request }, testInfo) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  await signIn(page); await goToTargetPlannerWeek(page);
-  await expect(sync(page)).toHaveAttribute('data-sync-state', 'disabled');
+  await signIn(page);
+  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+  // An empty synced chat intentionally has no persisted week. Select a future day
+  // through the actual UI instead of requiring a saved conversation before its first turn.
+  const tomorrow = await page.evaluate(() => new Date(Date.now() + 33 * 3600_000).toISOString().slice(0, 10));
+  await openScheduleDay(page, tomorrow);
+  await openAiPlanning(page);
+  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
   await message(page, '数学を60分、この条件で予定を作ってください。'); await completePlan(request);
   await expect(page.locator('.ai-planning-plan-card')).toBeVisible();
-  await page.getByRole('button', { name: '端末間同期を有効にする' }).click();
-  await page.getByRole('button', { name: '同意して同期する', exact: true }).click();
   await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
   const a = await inspect(page);
   expect(a.rows).toHaveLength(1); expect(a.rows[0].pending).toBeNull();
@@ -135,7 +140,15 @@ test('real UI opts in, restores across independent devices and reloads, with no 
     await expect.poll(async () => (await inspect(page)).rows[0].confirmed?.payload?.core).toContain('英語');
     const acceptedA = await inspect(page);
     await second.unroute('http://127.0.0.1:8180/**');
-    await other.getByRole('button', { name: /会話を更新|同期を再試行/ }).click();
+    // The Firestore watch may detect the conflict before a manual refresh can be clicked.
+    // Accept only that same conflict state if the refresh button disappears mid-click.
+    if (await sync(other).getAttribute('data-sync-state') !== 'conflict') {
+      try {
+        await other.getByRole('button', { name: /会話を更新|同期を再試行/ }).click({ timeout: 5_000 });
+      } catch (error) {
+        if (error.name !== 'TimeoutError' || await sync(other).getAttribute('data-sync-state') !== 'conflict') throw error;
+      }
+    }
     await expect(sync(other)).toHaveAttribute('data-sync-state', 'conflict', { timeout: 20_000 });
     const conflict = await inspect(other);
     expect(JSON.parse(conflict.rows[0].working.core).vnext.state.graph.tasks.map(task => task.title)).toContain('化学');
@@ -148,6 +161,17 @@ test('real UI opts in, restores across independent devices and reloads, with no 
     expect((await inspect(other)).rows[0].working.core).toBe(acceptedA.rows[0].working.core);
     await other.screenshot({ path: testInfo.outputPath('mobile-sync.png'), fullPage: true });
   } finally { await second.close(); }
+  await page.getByRole('button', { name: 'この端末の同期を停止' }).click();
+  await expect(sync(page)).toHaveAttribute('data-sync-state', 'paused');
+  await page.reload();
+  await page.locator('.primary-bottom-nav').getByRole('button', { name: 'AI計画', exact: true }).click();
+  await expect(sync(page)).toHaveAttribute('data-sync-state', 'paused');
+  // Both accepted turns must survive the paused-device reload, in their original order.
+  await expect(page.locator('.ai-planning-message-row.user .ai-planning-bubble')).toHaveText([
+    '数学を60分、この条件で予定を作ってください。', '英語も30分あります。',
+  ]);
+  await page.getByRole('button', { name: 'この端末の同期を再開' }).click();
+  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
   await page.screenshot({ path: testInfo.outputPath('desktop-sync.png'), fullPage: true });
   expect(errors).toEqual([]);
 });
@@ -156,14 +180,11 @@ test('pending edits reach the other device exactly once after reconnect without 
   const firstMessage = '再接続確認の数学を60分予定にしてください。';
   const edit = '地理も30分あります。';
   await signIn(page);
-  await expect(sync(page)).toHaveAttribute('data-sync-state', /disabled|synced/);
+  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
   // Synced sessions live in IndexedDB, so a fresh device has no legacy .ui
   // localStorage key for the week helper. Use the hydrated chat index instead.
-  let plannerWeek = null;
-  if (await sync(page).getAttribute('data-sync-state') === 'synced') {
-    const { index } = await inspect(page);
-    plannerWeek = index.chats.find(chat => chat.id === index.activeChatId)?.weekStartDate;
-  }
+  const { index } = await inspect(page);
+  const plannerWeek = index.chats.find(chat => chat.id === index.activeChatId)?.weekStartDate;
   await goToTargetPlannerWeek(page, { plannerWeek });
   // A separate chat keeps this case independent of the preceding conflict case.
   await page.getByLabel('チャット一覧を開く').click();
@@ -171,10 +192,6 @@ test('pending edits reach the other device exactly once after reconnect without 
   await expect(page.locator('.ai-planning-message-row')).toHaveCount(0);
   await message(page, firstMessage); await completePlan(request);
   await expect(page.locator('.ai-planning-plan-card')).toBeVisible();
-  if (await sync(page).getAttribute('data-sync-state') === 'disabled') {
-    await page.getByRole('button', { name: '端末間同期を有効にする' }).click();
-    await page.getByRole('button', { name: '同意して同期する', exact: true }).click();
-  }
   await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
   await expect.poll(async () => {
     const current = await inspect(page);

@@ -141,7 +141,8 @@ export function createWeeklyPlanningVNextLocalSession(params: {
     return { kind: 'available', stableV5: true, runtimeSnapshot: { conversationId: accepted.conversationId,
       stateRevision: accepted.vnext.state.graph.revision, proposalRecords: [] } };
   };
-  return { load, save, readActualSaveAttempt, clearActualSaveAttempt, checkpoint, legacyV5Checkpoint, resolveRuntime,
+  return { matchesSlot: (chatId: string, week: string) => params.chatId === chatId && weekStartDate === week,
+    load, save, readActualSaveAttempt, clearActualSaveAttempt, checkpoint, legacyV5Checkpoint, resolveRuntime,
     readCheckpoint: core,
     clear: () => { checkpoint.remove(); storage.removeItem(`${prefix}.ui`); } };
 }

@@ -1,6 +1,8 @@
+import { startFreshVNextChat } from '../support/vnext-chat-storage.mjs';
 import { expect, test } from '@playwright/test';
 import { answer, answerScriptedTurn, nextCall, rendererReply } from '../support/synthetic-provider-client.mjs';
 import { defineVNextProductionFlows, goToTargetPlannerWeek } from '../support/vnext-production-flows.mjs';
+import { inspectVNextConversationStore } from '../support/vnext-conversation-store.mjs';
 import { DURABLE_TURNS_PATH, expectDurableVNext, observeDurableTurns } from '../support/vnext-durable-observation.mjs';
 import { attachWriteLedger, protectedWritesIn } from '../support/vnext-firestore-writes.mjs';
 
@@ -45,18 +47,17 @@ test('P1 durable recovery: keeps the unsaved preview and accepts the next checkp
   await signIn(page);
   await page.locator('.primary-bottom-nav').getByRole('button', { name: 'AI計画', exact: true }).click();
   await expect(page.locator('.ai-planning-view')).toBeVisible();
+  await startFreshVNextChat(page);
   // Keep the real clock aligned with the Worker's request deadline. The existing
   // week helper ensures capacity remains even when CI runs late on Sunday.
   const target = await goToTargetPlannerWeek(page);
-  const rawCheckpoint = () => page.evaluate(week => {
-    const keys = Object.keys(localStorage);
-    const index = keys.find(key => key.startsWith('studyplanner.aiPlanning.chats.v1.') && !key.endsWith('.anonymous'));
-    const chatId = index ? JSON.parse(localStorage.getItem(index)).activeChatId : null;
-    const cores = chatId ? keys.filter(key => key.startsWith('studyplanner.weeklyPlanning.vnext.')
-      && key.endsWith(`.${week}.${chatId}.core`)) : [];
-    if (cores.length !== 1) throw new Error(`Expected one active checkpoint for ${week}, found ${cores.length}`);
-    return localStorage.getItem(cores[0]);
-  }, target.weekStart);
+  const rawCheckpoint = async () => {
+    const { activeChatId, entries } = await inspectVNextConversationStore(page, { includeCore: true });
+    const cores = entries.filter(row => row.hasCore && row.chatId === activeChatId
+      && row.weekStartDate === target.weekStart);
+    if (cores.length !== 1) throw new Error('Expected one active checkpoint for ' + target.weekStart + ', found ' + cores.length);
+    return cores[0].rawCore;
+  };
   const bubbles = page.locator('.ai-planning-message-row.assistant .ai-planning-bubble');
   const baseline = await bubbles.count();
   const composer = page.locator('.ai-planning-composer textarea');

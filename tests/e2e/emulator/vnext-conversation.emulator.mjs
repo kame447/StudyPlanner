@@ -1,6 +1,7 @@
 import { expect, test } from '../support/fixed-clock.mjs';
 import { SYNTHETIC, answer, nextCall, rendererReply } from '../support/synthetic-provider-client.mjs';
-import { expectTurnPersisted, previewDialog, promoteThenSave, readVNextChatStorage } from '../support/vnext-chat-storage.mjs';
+import { expectTurnPersisted, startFreshVNextChat, previewDialog, promoteThenSave, readVNextChatStorage } from '../support/vnext-chat-storage.mjs';
+import { inspectVNextConversationStore } from '../support/vnext-conversation-store.mjs';
 import { emulatorUserId, notSavedYet, placement, savedAtLeastOnce, savedExactlyOnce, savedFor, unchangedSince } from '../support/schedule-event-ledger.mjs';
 import { attachWriteLedger, protectedWritesIn } from '../support/vnext-firestore-writes.mjs';
 
@@ -72,15 +73,11 @@ async function firestoreDocuments(request, collection) {
 // A response can precede publication of the chat index/core. Poll absence as pending;
 // malformed data and multiple active checkpoints still fail rather than becoming readiness.
 async function readActiveVNextCheckpoint(page) {
-  return page.evaluate(() => {
-    const keys = Object.keys(localStorage).filter(key => !key.includes('.anonymous'));
-    const indexKey = keys.find(key => key.startsWith('studyplanner.aiPlanning.chats.v1.'));
-    const chatId = indexKey ? JSON.parse(localStorage.getItem(indexKey)).activeChatId : null;
-    const coreKeys = chatId ? keys.filter(key => key.startsWith('studyplanner.weeklyPlanning.vnext.') && key.endsWith(`.${chatId}.core`)) : [];
-    if (coreKeys.length === 0) return null;
-    if (coreKeys.length !== 1) throw new Error(`Expected one active VNext checkpoint, found ${coreKeys.length}`);
-    return JSON.parse(localStorage.getItem(coreKeys[0]));
-  });
+  const { activeChatId, entries } = await inspectVNextConversationStore(page, { includeCore: true });
+  const cores = entries.filter(row => row.hasCore && row.chatId === activeChatId);
+  if (cores.length === 0) return null;
+  if (cores.length !== 1) throw new Error('Expected one active VNext checkpoint, found ' + cores.length);
+  return JSON.parse(cores[0].rawCore);
 }
 
 async function activeVNextCheckpoint(page) {
@@ -97,6 +94,7 @@ test('VNext core: UI → Worker → Auth/Firestore/trace → preview → approva
   const holds = (problems) => expect(problems).toEqual([]);
   await signIn(page, PLANNING);
   await openPlanning(page);
+  await startFreshVNextChat(page);
 
   // Turn 1: facts alone. The user's text reaches the VNext interpreter through the Worker; it reads no
   // request to create a plan, so, as in Stable V5, the facts are kept but no preview is made (#926 A).
@@ -194,6 +192,7 @@ test('P1 worker-first: a provider outage preserves the unsaved plan and the next
     .filter(document => document.fields?.userId?.stringValue === userId);
   await signIn(page, PLANNING);
   await openPlanning(page);
+  await startFreshVNextChat(page);
   const eventsBefore = await events();
 
   await send(page, '数学を60分');

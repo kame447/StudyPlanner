@@ -1,3 +1,4 @@
+import { startFreshVNextChat } from '../support/vnext-chat-storage.mjs';
 import { expect, test } from '@playwright/test';
 import { answer, nextCall, VNEXT_READING_SCHEMA } from '../support/synthetic-provider-client.mjs';
 import { scriptedActualReading, WEEK_RECORDS, WEEK_TOTAL_AFTER_TUESDAY_FIX, WEEK_TOTAL_MINUTES } from '../support/vnext-actual-readings.mjs';
@@ -40,12 +41,13 @@ async function previousWeekOf(page) {
   return Array.from({ length: 7 }, (_, index) => isoDay(addDays(monday, index)));
 }
 
-async function openPlannerOnPreviousWeek(page) {
+async function openPlannerOnPreviousWeek(page, { fresh = false } = {}) {
   await page.locator('.primary-bottom-nav button').filter({ hasText: '予定' }).click();
   await page.getByRole('tab', { name: '日', exact: true }).click();
   const previous = page.getByRole('button', { name: '前の期間へ' });
   for (let step = 0; step < 7; step++) await previous.click();
   await openAiPlanning(page);
+  if (fresh) await startFreshVNextChat(page);
 }
 
 async function actualTurn(page, request, week, utterance, kind) {
@@ -145,7 +147,7 @@ test('correct before approval: 395 pending → Tuesday 50 → 400 saved → relo
   await signIn(page);
   const week = await previousWeekOf(page);
   const plansBefore = await planDocuments(request, ownerId);
-  await openPlannerOnPreviousWeek(page);
+  await openPlannerOnPreviousWeek(page, { fresh: true });
 
   await actualTurn(page, request, week,
     '先週の勉強をまとめて記録したいです。月曜は数学を60分、火曜は英語を45分、水曜は現代文を30分、木曜は休みでした。金曜は英語を50分、土曜は数学を120分、日曜は化学を90分やりました。',
