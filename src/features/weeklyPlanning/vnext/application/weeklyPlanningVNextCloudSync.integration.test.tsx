@@ -299,6 +299,25 @@ describe('VNext actual application with shared conversation storage', () => {
     expect(a.server.writes).toBe(1);
     expect(ref.current!.state.messages.map(row => row.content)).toContain('英語を30分');
   });
+  it('restores the active future-week conversation rather than an older empty week after paused reload', async () => {
+    const a = device(); const first = await mount(a); await waitSynced(first);
+    const initialChatId = first.current!.chat.index.activeChatId;
+    await act(async () => { mounted!.update(<Harness ref={first} input={{ ...a.input, selectedDate: '2026-11-09' }} services={a.services} />); });
+    expect(first.current!.chat.index.activeChatId).toBe(initialChatId);
+    await act(async () => { expect((await first.current!.submitTurn('数学60分の計画')).accepted).toBe(true); }); await waitSynced(first);
+    const messages = first.current!.state.messages;
+    const rows = await a.local.listOwner(OWNER);
+    const writes = a.server.writes;
+    await act(async () => { await first.current!.conversationSync!.pause(); });
+    const restored = await mount(a);
+    expect(restored.current!.conversationSync?.status).toBe('paused');
+    expect(restored.current!.chat.index.activeChatId).toBe(initialChatId);
+    expect(restored.current!.state.weekStartDate).toBe('2026-11-09');
+    expect(restored.current!.state.messages).toEqual(messages);
+    expect(await a.local.listOwner(OWNER)).toEqual(rows);
+    expect(a.server.writes).toBe(writes);
+    expect(a.savedPlan).not.toHaveBeenCalled(); expect(a.savedActuals).not.toHaveBeenCalled();
+  });
   it('finishes an admitted local turn before installing a newly paused first-use replica', async () => {
     const a = device(); a.server.setOffline(true);
     const interpret = a.services.interpret;

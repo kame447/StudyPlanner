@@ -217,11 +217,11 @@ export function useWeeklyPlanningVNextApplication(
   }, {
     load: (_owner, record) => {
       if (!record.weekStartDate) return null;
-      // Opening this runtime follows the selected week (as V5's per-week slot does); selecting
-      // another chat later restores that chat's own last week.
-      const preferred = runtime.session.conversationId === 'uninitialized-vnext' ? week : record.weekStartDate;
-      const target = cloud.storage && !runtime.followSelectedWeek && !services.storage.getItem(`studyplanner.weeklyPlanning.vnext.${ownerId}.${preferred}.${record.id}.ui`)
-        ? record.weekStartDate : preferred;
+      // An explicit calendar switch follows the selected week. On a hydrated replica,
+      // reopening follows the indexed conversation's last week, even if another week
+      // has a stale or empty UI snapshot. Selecting another chat follows its own index.
+      const opening = runtime.session.conversationId === 'uninitialized-vnext';
+      const target = opening && (!cloud.storage || runtime.followSelectedWeek) ? week : record.weekStartDate;
       try {
         const local = localFor(record.id, target);
         const loaded = local.load();
