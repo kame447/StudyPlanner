@@ -138,8 +138,9 @@ export function createConversationWorkspace(ports: {
     const previous = existing.index;
     const byChat = new Map<string, AiPlanningChatRecord>(previous.chats.map(row => [row.id, row]));
     const available = [...records.values()].filter(row => row.working !== null);
+    const availableChatIds = new Set(available.map(row => row.scope.chatId));
     const deletedChatIds = new Set([...records.values()].filter(row => row.working === null).map(row => row.scope.chatId));
-    for (const chatId of deletedChatIds) if (!available.some(row => row.scope.chatId === chatId)) byChat.delete(chatId);
+    for (const chatId of deletedChatIds) if (!availableChatIds.has(chatId)) byChat.delete(chatId);
     for (const row of available) {
       const old = byChat.get(row.scope.chatId);
       const updatedAt = row.editedAt ?? row.confirmed?.updatedAt ?? ports.now();
@@ -147,11 +148,21 @@ export function createConversationWorkspace(ports: {
       byChat.set(row.scope.chatId, { id: row.scope.chatId, title: row.working!.title,
         createdAt: old?.createdAt ?? updatedAt, updatedAt, weekStartDate: row.scope.weekStartDate });
     }
+    // A fresh device's sole placeholder can yield to restored history. A blank
+    // selected alongside existing chats is a local navigation decision, not a
+    // shared record to prune or replace on every reconciliation.
+    let selectedLocalBlank = false;
     if (available.length) for (const candidate of previous.chats) {
-      if (available.some(row => row.scope.chatId === candidate.id)) continue;
+      if (availableChatIds.has(candidate.id) || !byChat.has(candidate.id)) continue;
       const raw = candidate.weekStartDate ? memory.get(`${pair({ chatId: candidate.id, weekStartDate: candidate.weekStartDate })}.ui`) : null;
       const state = raw ? JSON.parse(raw).payload?.state : null;
-      if (candidate.title === '新しいチャット' && (!state || (!state.messages.length && !state.draftBlocks.length))) byChat.delete(candidate.id);
+      if (candidate.title === '新しいチャット' && (!state || (!state.messages.length && !state.draftBlocks.length))) {
+        if (candidate.id === previous.activeChatId && previous.chats.length > 1) {
+          selectedLocalBlank = true;
+          // An empty local chat has no durable snapshot to restore after reload.
+          byChat.set(candidate.id, { ...candidate, weekStartDate: null });
+        } else byChat.delete(candidate.id);
+      }
     }
     const chats = [...byChat.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     if (!chats.length) {
@@ -162,7 +173,7 @@ export function createConversationWorkspace(ports: {
     const previousRecord = previous.chats.find(row => row.id === previous.activeChatId);
     const activeHasContent = available.some(row => row.scope.chatId === previous.activeChatId
       && JSON.parse(row.working!.ui).payload.state.messages.length > 0);
-    const activeChatId = byChat.has(previous.activeChatId) && activeHasContent
+    const activeChatId = byChat.has(previous.activeChatId) && (activeHasContent || selectedLocalBlank)
       ? previous.activeChatId : available.find(row => JSON.parse(row.working!.ui).payload.state.messages.length > 0)?.scope.chatId ?? previousRecord?.id ?? chats[0].id;
     if (!saveAiPlanningChatIndex(ports.ownerId, { version: 1, activeChatId, chats })) throw new Error('chat-index-write-failed');
   }
