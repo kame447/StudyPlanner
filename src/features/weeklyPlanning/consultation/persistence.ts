@@ -126,7 +126,10 @@ export function validateConsultationSessionState(value: unknown, scope: { ownerI
     if (typeof checked === 'string') return fail(checked);
     const target = byId.get(checked.targetAdviceId);
     if (!target || target.revision !== checked.expectedAdviceRevision) return fail('decision target');
-    if (checked.targetScope.kind === 'option' && checked.targetScope.optionIndex >= target.answer.options.length) return fail('decision scope');
+    // Withdrawal replaces all original options with one fixed placeholder. The recorded index then refers to
+    // history, not to an available option. Its identity and revision still have to match the withdrawn proposal.
+    if (target.withdrawnAt === undefined && checked.targetScope.kind === 'option'
+      && checked.targetScope.optionIndex >= target.answer.options.length) return fail('decision scope');
     decisions.push(checked);
   }
   if (new Set(decisions.map(decision => decision.decisionId)).size !== decisions.length

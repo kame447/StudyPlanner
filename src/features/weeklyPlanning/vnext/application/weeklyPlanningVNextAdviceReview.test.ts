@@ -250,6 +250,26 @@ describe('a forgotten memory withdraws the advice written from it', () => {
     expect(h.slots.get('vnext')).toBe(raw);
   });
 
+  it('withdraws an adopted second option without losing its historical review or restoring its words', async () => {
+    const h = harness([reading('discuss')], [{ kind: 'proposal', proposal: proposal('志望校向けの助言です。', ['基礎案', '志望校案']) }]);
+    await h.turn('志望校に向けて何から？', [memory('goal-1', '志望校')]);
+    expect(h.review({ optionIndex: 1 })).toMatchObject({ status: 'reviewed' });
+    const before = h.checkpoint().vnext;
+    expect(withdrawWeeklyPlanningVNextAdviceForRecords(scope, h.ports, new Set(['goal-1']))).toBe(true);
+    const after = h.checkpoint().vnext;
+    expect(after.consultation!.reviewDecisions).toEqual(before.consultation!.reviewDecisions);
+    expect(after.consultation!.proposals[0]).toMatchObject({ adviceId: before.consultation!.activeAdviceId, withdrawnAt: expect.any(String) });
+    expect(JSON.stringify(after.consultation)).not.toContain('志望校案');
+    expect(JSON.stringify(after.consultation)).not.toContain('志望校向けの助言です。');
+    expect(projectWeeklyPlanningVNextAdvice(after.consultation)).toMatchObject({ status: 'withdrawn', optionTitles: [] });
+    expect(h.review({ optionIndex: 1 })).toEqual({ status: 'rejected', reason: 'advice_withdrawn' });
+    const raw = h.slots.get('vnext');
+    expect(withdrawWeeklyPlanningVNextAdviceForRecords(scope, h.ports, new Set(['goal-1']))).toBe(false);
+    expect(h.slots.get('vnext')).toBe(raw);
+    expect([after.state, after.preview, after.messages]).toEqual([before.state, before.preview, before.messages]);
+    expect(h.saveBlock).not.toHaveBeenCalled();
+  });
+
   it('a withdrawn active advice is shown as withdrawn and cannot be adopted', async () => {
     const h = harness([reading('discuss')]);
     await h.turn('志望校に向けて何から？', [memory('goal-1', '志望校')]);
