@@ -21,6 +21,8 @@ import { VNEXT_STUDY_RECORD_SAVE_GUIDE, VNEXT_STUDY_RECORD_UNCHANGED } from '../
 import { readAndClassifyActualSave } from '../weeklyPlanningVNextActualSaveReadback';
 import { ActualSaveReadbackUnknownError } from '../../../../domain/actualSaveReadback';
 import { PlannerMutationScopeExpiredError } from '../../../../lib/plannerMutationScopeExpiredError';
+import { conversationSyncFakeServer, conversationSyncMemoryStore } from '../sync/conversationSyncTestFixture';
+import { CONVERSATION_SYNC_POLICY, conversationSyncPreferenceKey } from '../sync/weeklyPlanningConversationSyncPolicy';
 
 const OWNER = 'exam-owner'; const WEEK = '2026-11-02'; const TODAY = '2026-11-03'; const NOW = `${TODAY}T00:00:00.000Z`;
 const scope: WeeklyPlanningVNextExperimentalScope = { ownerId: OWNER, weekStartDate: WEEK, conversationId: 'exam-conversation',
@@ -464,6 +466,50 @@ describe('VNext application: study records waiting for confirmation (#973)', () 
     expect([...server.keys()].sort()).toEqual(original.map(record => record.id).sort());
     expect([...server.values()].reduce((sum, record) => sum + record.minutes, 0)).toBe(400);
     expect(again.current!.pendingActualRecords).toEqual([]);
+  });
+
+  it('durably records the corrected retry batch before the external save in a synced conversation', async () => {
+    const local = conversationSyncMemoryStore();
+    const server = conversationSyncFakeServer();
+    const save = vi.fn().mockImplementationOnce(() => new Promise<void>(() => undefined));
+    const { records: original } = await reloadUnansweredSave(save);
+    const offline = await mount(inputWith(save), {
+      readActualSave: async () => { throw new ActualSaveReadbackUnknownError('unavailable'); },
+      interpret: () => async () => ({ status: 'interpreted' as const, planningIntent: 'discuss' as const,
+        answer: null, conversationActs: [], studyRecords: [rec('2026-10-27', '英語', 50)], studyRecordQuestion: null,
+        delta: { add: [], patch: [], remove: [], relate: [], defer: [] }, metrics: { calls: 1, repairs: 0, latencyMs: 1 } }),
+    });
+    await act(async () => { await vi.waitFor(() => expect(offline.current!.state.messages.some(message =>
+      message.content.includes('サーバーに接続できないため'))).toBe(true)); });
+    await act(async () => { await offline.current!.submitTurn('火曜の英語は50分でした。'); });
+    expect(sumActualRecordMinutes(offline.current!.pendingActualRecords!)).toBe(400);
+    await act(async () => { renderer!.unmount(); }); renderer = undefined;
+
+    await server.remote.enable();
+    storage.storage.setItem(conversationSyncPreferenceKey(OWNER), CONVERSATION_SYNC_POLICY);
+    const corrected = original.map(({ id, minutes }) => ({ id, minutes: id === original[1].id ? 50 : minutes }));
+    let durableAtWrite: unknown;
+    save.mockImplementationOnce(async () => {
+      const rows = await local.listOwner(OWNER);
+      durableAtWrite = JSON.parse(rows.find(row => row.working && JSON.parse(row.working.ui).actualSaveAttempt)!.working!.ui).actualSaveAttempt.records;
+      throw new PlannerMutationScopeExpiredError();
+    });
+    const retry = await mount(inputWith(save), {
+      conversationSync: async () => ({ local, remote: server.remote, keys: () => [...storage.values.keys()],
+        online: () => true, acquire: async () => () => {} }),
+      readActualSave: (ownerId, attempted) => readAndClassifyActualSave({ ownerId, attempted,
+        readConfirmed: async () => ({ fromCache: false, hasPendingWrites: false, records: [] }) }),
+    });
+    await act(async () => { await vi.waitFor(() => {
+      expect(retry.current!.conversationSync?.status).toBe('pending');
+      expect(retry.current!.state.messages.some(message => message.content.includes('サーバー上に保存されていません'))).toBe(true);
+    }); });
+    expect(save).toHaveBeenCalledOnce();
+    expect(server.writes).toBe(0);
+    await act(async () => { await expect(retry.current!.approveActualRecords!()).rejects.toThrow(PlannerMutationScopeExpiredError); });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(durableAtWrite).toEqual(corrected);
+    expect(server.writes).toBe(0);
   });
 
   it.each([

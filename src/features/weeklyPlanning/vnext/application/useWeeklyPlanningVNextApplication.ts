@@ -527,13 +527,6 @@ export function useWeeklyPlanningVNextApplication(
           role: 'assistant', content, createdAt: services.now() } });
       }
     };
-    // The exact attempt must be durable before a server write can begin.
-    if (cloud.storage) {
-      actualRecordsInFlight.current = true;
-      try { await cloud.persist(); }
-      catch (error) { actualRecordsInFlight.current = false; throw error; }
-      if (!current() || runtime.local !== saveLocal) { actualRecordsInFlight.current = false; return; }
-    }
     actualRecordsInFlight.current = true;
     savingActualRecordIds.current = new Set(records.map(record => record.id));
     redraw(value => value + 1);
@@ -559,6 +552,13 @@ export function useWeeklyPlanningVNextApplication(
           saveLocal.save(saveConversationId, runtime.state, { attemptedAt,
             records: records.map(({ id, minutes }) => ({ id, minutes })) });
         }
+      }
+      // Persist the exact batch after any correction to the retry receipt, and before
+      // the external write. The same durability boundary applies to first saves and retries.
+      if (cloud.storage) {
+        await cloud.persist();
+        if (!current() || runtime.local !== saveLocal || runtime.session.conversationId !== saveConversationId
+          || committedInput.current?.userId?.trim() !== ownerId) return;
       }
       try { await input.saveWeeklyActualRecords(ownerId, toActualRecordsToSave(records)); }
       catch (error) {
