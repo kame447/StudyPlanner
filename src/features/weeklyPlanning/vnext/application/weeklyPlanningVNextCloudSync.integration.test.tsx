@@ -277,6 +277,29 @@ describe('VNext actual application with shared conversation storage', () => {
     expect(a.server.writes).toBe(1);
     expect(ref.current!.state.messages.map(row => row.content)).toContain('英語を30分');
   });
+  it('finishes an admitted local turn before installing a newly paused first-use replica', async () => {
+    const a = device(); a.server.setOffline(true);
+    const interpret = a.services.interpret;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    a.services.interpret = scope => async (...args) => { await gate; return interpret(scope)(...args); };
+    const ref = await mount(a);
+    expect(ref.current!.conversationSync?.status).toBe('error');
+    let submission!: ReturnType<WeeklyPlanningApplication['submitTurn']>;
+    try {
+      await act(async () => {
+        submission = ref.current!.submitTurn('数学を60分');
+        await vi.waitFor(() => expect(ref.current!.state.pendingTurn).toBeDefined());
+      });
+      await act(async () => { await ref.current!.conversationSync!.pause(); });
+    } finally { release(); }
+    await act(async () => { expect((await submission).accepted).toBe(true); });
+    await act(async () => { await vi.waitFor(() => expect(ref.current!.conversationSync?.status).toBe('paused')); });
+    expect(ref.current!.state.pendingTurn).toBeUndefined();
+    expect(ref.current!.state.messages.map(row => row.content)).toContain('数学を60分');
+    expect(a.server.writes).toBe(0);
+    expect(a.savedPlan).not.toHaveBeenCalled(); expect(a.savedActuals).not.toHaveBeenCalled();
+  });
   it('shows a locked state rather than opening a second writable browser replica', async () => {
     const a = device(); a.acquired.mockRejectedValue(new Error('conversation-open-in-another-tab'));
     const ref = await mount(a); await act(async () => { await ref.current!.conversationSync!.enable(); });
