@@ -317,6 +317,7 @@ function OwnerScopedAiPlanningView(props: AiPlanningViewProps) {
     <div
       ref={shellRef}
       hidden={!active}
+      data-planner-week-start={state.weekStartDate}
       className={`ai-planning-view-shell-v2 ${[showingPreview && 'is-preview-open', entrySuppressed && 'is-entry-suppressed'].filter(Boolean).join(' ')}`}
       onClickCapture={handleLegacySurfaceClickCapture}
     >

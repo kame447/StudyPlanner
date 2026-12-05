@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test';
 import { startFreshVNextChat, waitForVNextTurnPersisted, previewDialog, promoteThenSave, readVNextChatStorage } from './vnext-chat-storage.mjs';
-import { inspectVNextConversationStore, readVNextChatIndex } from './vnext-conversation-store.mjs';
+import { inspectVNextConversationStore } from './vnext-conversation-store.mjs';
 import { expectDurableVNext, observeDurableTurns } from './vnext-durable-observation.mjs';
 import { openScheduleDay, removeSavedPlansByTitle, sweepLeftoverPlans } from './schedule-plan-cleanup.mjs';
 import { isSavedPlanTitle } from './schedule-plan-title.mjs';
@@ -69,14 +69,12 @@ const readKeys = async page => {
   return { names: data.names, active: data.activeChatId, entries: data.entries };
 };
 
-// Use navigation metadata, not stored session contents: blank synced chats have no durable .ui row.
+// The rendered planner state owns the current week. A blank synced chat has
+// neither a durable session nor a week in its chat-list record.
 async function plannerWeekStart(page) {
-  let week;
-  await expect.poll(async () => {
-    week = (await readVNextChatIndex(page)).activeWeekStartDate;
-    return week;
-  }).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
-  return week;
+  const planner = page.locator('.ai-planning-view-shell-v2:visible');
+  await expect(planner).toHaveAttribute('data-planner-week-start', /^\d{4}-\d{2}-\d{2}$/u);
+  return planner.getAttribute('data-planner-week-start');
 }
 
 // Weeks in which the active chat has an accepted turn (its `.core` keys).
@@ -164,10 +162,10 @@ async function selectDayOfPreviousWeek(page, expectedPlannerWeek) {
   await page.getByRole('tab', { name: '日', exact: true }).click();
   const previous = page.getByRole('button', { name: '前の期間へ' });
   for (let step = 0; step < 7; step++) await previous.click();
-  // Observe the day and the planner's current navigation metadata, even for an empty chat.
   await expect(page.getByText(dayText(day)).first()).toBeVisible();
-  await expect.poll(async () => (await readVNextChatIndex(page)).activeWeekStartDate,
-    { message: 'the planner moved to the previous week', timeout: 30_000 }).toBe(expectedPlannerWeek);
+  await openAiPlanning(page);
+  await expect(page.locator('.ai-planning-view-shell-v2:visible')).toHaveAttribute(
+    'data-planner-week-start', expectedPlannerWeek, { timeout: 30_000 });
 }
 
 // Observe the same saved-only, run-specific title identity that cleanup will remove.
@@ -353,7 +351,7 @@ export function defineVNextProductionFlows(options) {
         await signIn(page);
         await openAiPlanning(page);
         await startFreshVNextChat(page);
-        // The planner's own week, read while it has a single `.ui` (before any week change).
+        // Observe the planner's current runtime week before changing it.
         let plannerWeek = null;
         if (week) {
           const current = await plannerWeekStart(page);

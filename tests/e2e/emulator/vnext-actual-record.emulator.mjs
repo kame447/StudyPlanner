@@ -10,6 +10,7 @@ import { actualsCommitProblems, attachWriteLedger, protectedWritesIn } from '../
 import { expectDurableVNext, observeDurableTurns } from '../support/vnext-durable-observation.mjs';
 import { emulatorUserId } from '../support/schedule-event-ledger.mjs';
 import { VNEXT_STUDY_RECORD_SAVE_GUIDE, VNEXT_STUDY_RECORD_UNCHANGED } from '../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextStudyRecords.ts';
+import { readVNextActualCheckpoint, capturedActualSaveAttempt } from '../support/vnext-conversation-store.mjs';
 import { goToTargetPlannerWeek, openAiPlanning } from '../support/vnext-production-flows.mjs';
 // The wording and arithmetic of the records belong to ONE owner (fix-01 B): expected texts are built from its functions, never from a
 // second format kept in this spec.
@@ -293,19 +294,9 @@ test.describe('examinee week of study records by conversation (durable emulator 
     try { return JSON.parse(localStorage.getItem(index)).chats.length; } catch { return null; }
   });
 
-  /** The persisted `status id` of the conversation's records, from the chat checkpoint in this browser (no text, only status and id). */
-  const recordStates = page => page.evaluate(() => {
-    const find = value => {
-      if (Array.isArray(value)) return null;
-      if (value && typeof value === 'object') {
-        if (Array.isArray(value.actualRecords)) return value.actualRecords;
-        for (const item of Object.values(value)) { const found = find(item); if (found) return found; }
-      }
-      return null;
-    };
-    return Object.keys(localStorage).filter(key => key.includes('.weeklyPlanning.vnext.') && key.endsWith('.core') && !key.includes('.anonymous'))
-      .flatMap(key => { try { return (find(JSON.parse(localStorage.getItem(key))) ?? []).map(record => `${record.status} ${record.id}`); } catch { return []; } });
-  });
+  /** Only the active chat's exact week, from its authoritative durable checkpoint. */
+  const recordStates = async (page, week) => (await readVNextActualCheckpoint(page, week[0])).records
+    .map(record => `${record.status} ${record.id}`);
 
   test('S1: one long utterance → confirmation (6 rows, 6時間35分) → nothing saved before the click → one batch of 6 duration records → views and reload agree', async ({ page, request }) => {
     const firestore = attachWriteLedger(page);
@@ -456,7 +447,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     expect(actualsCommitProblems(firestore.commitsIn('save-actuals'), 6), 'two clicks make one commit of 6').toEqual([]);
     const first = await actualDocuments(request, userId);
     expectSavedWeek(first, week, scenarioRows(week));
-    const afterSave = await recordStates(page);
+    const afterSave = await recordStates(page, week);
     expect(afterSave.map(state => state.split(' ')[0]), 'the save marks every record saved in the conversation').toEqual(Array(6).fill('saved'));
     const userMessagesBeforeReload = await page.locator('.ai-planning-message-row.user .ai-planning-bubble').allTextContents();
     const assistantMessagesBeforeReload = await assistantBubbles(page).allTextContents();
@@ -474,9 +465,9 @@ test.describe('examinee week of study records by conversation (durable emulator 
     expect(await restoredUserMessages.allTextContents()).toEqual(userMessagesBeforeReload);
     expect(await assistantBubbles(page).allTextContents()).toEqual(assistantMessagesBeforeReload);
     await expect(page.locator('.ai-planning-actual-card'), 'saved records are not offered for confirmation again').toHaveCount(0);
-    expect(await recordStates(page), 'the saved mark and the record ids survive the reload').toEqual(afterSave);
+    expect(await recordStates(page, week), 'the saved mark and the record ids survive the reload').toEqual(afterSave);
     await actualTurn(page, request, week, '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。', 'actual_week');
-    await testInfo.attach('record-states-after-resend.txt', { body: (await recordStates(page)).join('\n') + `\nchat count: ${(await readChatCount(page))}`, contentType: 'text/plain' });
+    await testInfo.attach('record-states-after-resend.txt', { body: (await recordStates(page, week)).join('\n') + `\nchat count: ${(await readChatCount(page))}`, contentType: 'text/plain' });
     // The resent records equal the saved ones (same id, same minutes), so the chat must say they are already saved, built from the
     // owner's function, exactly (when only saved records are stated nothing is waiting, so the session adds no total or guidance:
     // vnextStudyRecordReply), and must not call them unsaved (fix-03).
@@ -523,7 +514,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await actualTurn(page, request, week,
       '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。', 'actual_week');
     await expectPendingReply(page, rows, WEEK_TOTAL_MINUTES);
-    const originalIds = (await recordStates(page)).map(state => state.split(' ')[1]);
+    const originalIds = (await recordStates(page, week)).map(state => state.split(' ')[1]);
     expect(originalIds).toHaveLength(6);
     expect(new Set(originalIds).size).toBe(6);
     expect(await actualDocuments(request, userId), 'the conversation does not save').toEqual([]);
@@ -581,7 +572,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     const rows = scenarioRows(week);
     const statement = '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。';
     await actualTurn(page, request, week, statement, 'actual_week');
-    const originalIds = (await recordStates(page)).map(state => state.split(' ')[1]);
+    const originalIds = (await recordStates(page, week)).map(state => state.split(' ')[1]);
     expect(new Set(originalIds).size).toBe(6);
     const dialog = await openConfirmation(page);
     const firstWrites = attachWriteLedger(page);
@@ -606,16 +597,16 @@ test.describe('examinee week of study records by conversation (durable emulator 
         // Preserve the application's real pre-ack checkpoint in memory, including emulator auth.
         // Reopening this snapshot below injects loss of the acknowledgement; it does not
         // claim that the resumed SDK itself failed to receive an acknowledgement.
+        let checkpoint;
+        await expect.poll(async () => {
+          checkpoint = await readVNextActualCheckpoint(page, week[0]);
+          return checkpoint.attempt?.records.length ?? 0;
+        }).toBe(6);
         unacknowledged = await page.context().storageState({ indexedDB: true });
-        const attempts = unacknowledged.origins.flatMap(origin => origin.localStorage)
-          .filter(entry => entry.name.includes('.weeklyPlanning.vnext.') && entry.name.endsWith('.ui'))
-          .flatMap(entry => {
-            const attempt = JSON.parse(entry.value).actualSaveAttempt;
-            return attempt ? [attempt] : [];
-          });
-        expect(attempts, 'recovery uses an actual persisted in-flight attempt').toHaveLength(1);
-        expect(attempts[0].records.map(record => record.id).sort()).toEqual([...originalIds].sort());
-        expect(attempts[0].records.map(record => record.minutes)).toEqual(rows.map(row => row.minutes));
+        const attempt = capturedActualSaveAttempt(unacknowledged, new URL(page.url()).origin, checkpoint, week[0]);
+        expect(attempt, 'recovery uses the actual captured in-flight attempt').toEqual(checkpoint.attempt);
+        expect(attempt.records.map(record => record.id).sort()).toEqual([...originalIds].sort());
+        expect(attempt.records.map(record => record.minutes)).toEqual(rows.map(row => row.minutes));
 
         releaseWrite();
         await awaitSavedCommit(firstWrites, request, 6);
@@ -643,7 +634,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
       })), originalIds, []));
       expect(await lastReply(recovered).innerText(), 'committed records are never labelled unsaved').not.toContain('未保存');
       const savedStates = originalIds.map(id => `saved ${id}`).sort();
-      expect((await recordStates(recovered)).sort()).toEqual(savedStates);
+      expect((await recordStates(recovered, week)).sort()).toEqual(savedStates);
       await expect(recovered.locator('.ai-planning-actual-card'), 'readback offers no duplicate save').toHaveCount(0);
       expect(await actualDocuments(request, userId), 'readback preserves the first commit, including updatedAt').toEqual(saved);
 
@@ -654,7 +645,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
       await recovered.reload();
       await expect(recovered.locator('.primary-bottom-nav')).toBeVisible({ timeout: 30_000 });
       await openPlannerOnPreviousWeek(recovered);
-      expect((await recordStates(recovered)).sort()).toEqual(savedStates);
+      expect((await recordStates(recovered, week)).sort()).toEqual(savedStates);
       await expect(recovered.locator('.ai-planning-actual-card')).toHaveCount(0);
       expect(await actualDocuments(request, userId), 'resending and reloading neither duplicate nor rewrite the six records').toEqual(saved);
       expect(protectedWritesIn(recoveryWrites.writes()), 'recovery and the repeated statement perform no protected write').toEqual([]);
@@ -676,7 +667,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await actualTurn(page, request, week,
       '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。', 'actual_week');
     await expectPendingReply(page, rows, WEEK_TOTAL_MINUTES);
-    const originalIds = (await recordStates(page)).map(state => state.split(' ')[1]);
+    const originalIds = (await recordStates(page, week)).map(state => state.split(' ')[1]);
     expect(originalIds).toHaveLength(6);
     expect(new Set(originalIds).size).toBe(6);
     expect(await actualDocuments(request, userId)).toEqual([]);
@@ -692,25 +683,10 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await expect(dialog).toContainText('保存中（まだ確定していません）');
     expect(await actualDocuments(request, userId)).toEqual([]);
 
-    const readAttempt = () => page.evaluate(() => Object.keys(localStorage)
-      .filter(key => key.includes('.weeklyPlanning.vnext.') && key.endsWith('.ui') && !key.includes('.anonymous'))
-      .flatMap(key => {
-        try { const attempt = JSON.parse(localStorage.getItem(key)).actualSaveAttempt; return attempt ? [attempt] : []; }
-        catch { return []; }
-      }));
-    const recordsInCheckpoint = () => page.evaluate(() => {
-      const find = value => {
-        if (Array.isArray(value)) return null;
-        if (value && typeof value === 'object') {
-          if (Array.isArray(value.actualRecords)) return value.actualRecords;
-          for (const item of Object.values(value)) { const found = find(item); if (found) return found; }
-        }
-        return null;
-      };
-      return Object.keys(localStorage).filter(key => key.includes('.weeklyPlanning.vnext.') && key.endsWith('.core') && !key.includes('.anonymous'))
-        .flatMap(key => { try { return find(JSON.parse(localStorage.getItem(key))) ?? []; } catch { return []; } });
-    });
-    const attempt = (await readAttempt())[0];
+    const readAttempt = async () => (await readVNextActualCheckpoint(page, week[0])).attempt;
+    const recordsInCheckpoint = async () => (await readVNextActualCheckpoint(page, week[0])).records;
+    await expect.poll(async () => (await readAttempt())?.records.length ?? 0).toBe(6);
+    const attempt = await readAttempt();
     expect(attempt?.records).toHaveLength(6);
     expect(attempt.records.map(record => record.id).sort()).toEqual([...originalIds].sort());
     expect(attempt.records.map(record => record.minutes)).toEqual(rows.map(row => row.minutes));
@@ -753,7 +729,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
       const corrected = await recordsInCheckpoint();
       expect(corrected).toHaveLength(6);
       expect(corrected.find(record => record.id === originalIds[1])).toMatchObject({ minutes: 50, status: 'pending' });
-      expect((await readAttempt())[0]).toEqual(attempt);
+      expect(await readAttempt()).toEqual(attempt);
       expect(await actualDocuments(request, userId), 'the correction does not save').toEqual([]);
       expectNothingWrittenYet(firestore);
     } finally {
@@ -778,7 +754,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
       expect(pending).toHaveLength(6);
       expect(pending.every(record => record.status === 'pending')).toBe(true);
       expect(pending.find(record => record.id === originalIds[1])).toMatchObject({ minutes: 50, status: 'pending' });
-      expect((await readAttempt())[0]).toEqual(attempt);
+      expect(await readAttempt()).toEqual(attempt);
       expect(await actualDocuments(request, userId), 'readback never saves automatically').toEqual([]);
       expectNothingWrittenYet(firestore);
 

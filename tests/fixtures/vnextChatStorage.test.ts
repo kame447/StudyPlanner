@@ -2,7 +2,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
 // Execute the shared reader and its browser callback, without importing Playwright.
-import { readVNextChatIndex, readVNextChatStorage } from '../e2e/support/vnext-conversation-store.mjs';
+import { capturedActualSaveAttempt, readVNextActualCheckpoint, readVNextChatIndex, readVNextChatStorage } from '../e2e/support/vnext-conversation-store.mjs';
 
 const owner = 'emulator-owner', chat = 'ai-chat-current';
 const oldWeek = '2026-11-02', targetWeek = '2026-11-09';
@@ -35,13 +35,13 @@ describe('VNext persisted-turn oracle follows the named planning week', () => {
   it('keeps the ordinary unambiguous single-week reader', async () => {
     expect(await read([index, [key(oldWeek), ui(oldWeek)]])).toMatchObject({ messages: 2, userTextPersisted: true });
   });
-  it('reads the blank chat week from navigation metadata without querying session storage', async () => {
-    const storage: Record<string, string> = { [index[0]]: JSON.stringify({ activeChatId: chat, chats: [{ id: chat, weekStartDate: targetWeek }] }) };
+  it('identifies a blank chat without treating its historical week as the runtime week', async () => {
+    const storage: Record<string, string> = { [index[0]]: JSON.stringify({ activeChatId: chat, chats: [{ id: chat, weekStartDate: null }] }) };
     Object.defineProperty(storage, 'getItem', { value: (name: string) => storage[name] ?? null });
     const actual = await readVNextChatIndex({ evaluate: async (callback: () => unknown) =>
       runInNewContext(`(${callback.toString()})()`, { localStorage: storage })
     });
-    expect(actual).toEqual({ activeChatId: chat, activeWeekStartDate: targetWeek });
+    expect(actual).toEqual({ activeChatId: chat });
   });
   it('cannot satisfy an active turn using a previous cloud chat checkpoint or preview', async () => {
     const other = (suffix: string) => key(targetWeek, suffix).replace(chat, 'ai-chat-previous');
@@ -55,5 +55,32 @@ describe('VNext persisted-turn oracle follows the named planning week', () => {
   it('does not pass using another week when the target turn was never persisted', async () => {
     expect(await read([index, [key(oldWeek), ui(oldWeek)]], targetWeek))
       .toMatchObject({ messages: 0, userTextPersisted: false });
+  });
+});
+
+describe('actual recovery reads the authoritative conversation', () => {
+  const attempt = { attemptedAt: '2026-11-09T00:00:00Z', records: [{ id: 'actual', minutes: 45 }] };
+  const scope = { ownerId: owner, chatId: chat, replica: true };
+  const origin = 'http://127.0.0.1:4180';
+  const storedUi = JSON.stringify({ actualSaveAttempt: attempt });
+  it('uses only the active chat and named week for actual records and save attempt', async () => {
+    const row = { id: 'actual', minutes: 50, status: 'pending' };
+    const storage = Object.fromEntries([index, [key(targetWeek), storedUi],
+      [key(targetWeek, 'core'), JSON.stringify({ vnext: { actualRecords: [row] } })],
+      [key(oldWeek, 'core'), JSON.stringify({ vnext: { actualRecords: [{ id: 'other' }] } })]]);
+    Object.defineProperty(storage, 'getItem', { value: (name: string) => storage[name] ?? null });
+    const actual = await readVNextActualCheckpoint({ evaluate: async (callback: (arg: unknown) => unknown, arg: unknown) =>
+      runInNewContext(`(${callback.toString()})(arg)`, { localStorage: storage, document: { querySelector: () => null }, arg })
+    }, targetWeek);
+    expect(actual).toEqual({ ...scope, replica: false, records: [row], attempt });
+  });
+  it('uses the actual captured replica instead of stale localStorage', () => {
+    const snapshot = { origins: [{ origin, localStorage: [{ name: key(targetWeek), value: '{}' }],
+      indexedDB: [{ name: 'laplance-conversation-sync-v1', stores: [{ name: 'sessions', records: [
+        { value: { scope: { ownerId: owner, chatId: 'ai-chat-other', weekStartDate: targetWeek }, working: { ui: '{}' } } },
+        { value: { scope: { ownerId: owner, chatId: chat, weekStartDate: targetWeek }, working: { ui: storedUi } } },
+      ] }] }] }] };
+    expect(capturedActualSaveAttempt(snapshot, origin, scope, targetWeek)).toEqual(attempt);
+    expect(capturedActualSaveAttempt(snapshot, origin, { ...scope, replica: false }, targetWeek)).toBeNull();
   });
 });
