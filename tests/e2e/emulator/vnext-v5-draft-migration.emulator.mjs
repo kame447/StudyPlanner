@@ -1,6 +1,8 @@
 import { E2E_FIXED_NOW, expect, test } from '../support/fixed-clock.mjs';
 import { emulatorUserId } from '../support/schedule-event-ledger.mjs';
 import { attachWriteLedger, protectedWritesIn } from '../support/vnext-firestore-writes.mjs';
+import { inspectVNextConversationStore } from '../support/vnext-conversation-store.mjs';
+import { conversationSyncPausedKey } from '../../../src/features/weeklyPlanning/vnext/sync/weeklyPlanningConversationSyncPolicy.ts';
 import { createEmptyWeeklyPlanningFactGraphV5 } from '../../../src/features/weeklyPlanning/semantic/weeklyPlanningFactGraphV5.ts';
 import { createInitialPlanningState } from '../../../src/features/weeklyPlanning/weeklyPlanningReducer.ts';
 import { largestWeeklyPlanningStableV5Checkpoint, prepareWeeklyPlanningStableV5Checkpoint,
@@ -40,11 +42,14 @@ function editedV5Checkpoint(ownerId) {
   return written.raw;
 }
 
-async function openWithV5Source(page, key, raw) {
+async function openWithV5Source(page, key, raw, pausedKey = null) {
   await page.goto('/');
   const signInTab = page.getByRole('tab', { name: 'ログイン', exact: true });
   await expect(signInTab).toBeVisible();
-  await page.evaluate(({ key, raw }) => localStorage.setItem(key, raw), { key, raw });
+  await page.evaluate(({ key, raw, pausedKey }) => {
+    localStorage.setItem(key, raw);
+    if (pausedKey) localStorage.setItem(pausedKey, 'paused');
+  }, { key, raw, pausedKey });
   await signInTab.click();
   await page.getByLabel('メールアドレス').fill(email());
   await page.getByLabel('パスワード', { exact: true }).fill(password());
@@ -61,12 +66,10 @@ async function ownerEvents(request, ownerId) {
 }
 
 async function activeDraft(page, ownerId) {
-  return page.evaluate(({ ownerId, week }) => {
-    const index = JSON.parse(localStorage.getItem(`studyplanner.aiPlanning.chats.v1.${ownerId}`) ?? 'null');
-    if (!index?.activeChatId) return null;
-    const raw = localStorage.getItem(`studyplanner.weeklyPlanning.vnext.${ownerId}.${week}.${index.activeChatId}.ui`);
-    return raw ? JSON.parse(raw).payload?.state?.draftBlocks?.[0] ?? null : null;
-  }, { ownerId, week: WEEK });
+  const data = await inspectVNextConversationStore(page, { includeDraftBlocks: true, replicaMode: true });
+  expect(data.ownerId).toBe(ownerId);
+  return data.entries.find(row => row.chatId === data.activeChatId && row.weekStartDate === WEEK)
+    ?.draftBlockDetails[0] ?? null;
 }
 
 async function dragBy(locator, page, deltaY) {
@@ -90,6 +93,7 @@ test('C1 migration: an edited V5 draft stays visible and editable without regain
   const eventsBefore = await ownerEvents(request, ownerId);
 
   await openWithV5Source(page, key, raw);
+  await expect(page.locator('.ai-planning-sync')).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
   await expect(page.locator('.ai-planning-plan-card')).toContainText('1件');
   await expect.poll(() => activeDraft(page, ownerId)).toMatchObject({
     id: 'c1-edited-draft', memo: '利用者が変更した未保存の仮予定', userEdited: true,
@@ -106,6 +110,7 @@ test('C1 migration: an edited V5 draft stays visible and editable without regain
 
   await page.reload();
   await page.locator('.primary-bottom-nav').getByRole('button', { name: 'AI計画' }).click();
+  await expect(page.locator('.ai-planning-sync')).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
   await expect(page.locator('.ai-planning-plan-card')).toContainText('1件');
   await expect.poll(() => activeDraft(page, ownerId)).toMatchObject({
     id: 'c1-edited-draft', memo: '利用者が変更した未保存の仮予定', userEdited: true,
@@ -124,15 +129,24 @@ test('C1 migration: an edited V5 draft stays visible and editable without regain
   expect(await ownerEvents(request, ownerId)).toEqual(eventsBefore);
   expect(protectedWritesIn(writes.writes())).toEqual([]);
 
-  // A fresh browser context avoids reusing the successfully migrated VNext chat for the two rejection cases.
+  // A fresh browser alone is not isolated from the same owner's cloud history.
+  // Pause the new device before sign-in so these cases exercise only the supplied
+  // rejected legacy source, not the legitimate draft synchronized above.
   for (const rejectedRaw of [editedV5Checkpoint('different-owner'), '{invalid-json']) {
     const context = await browser.newContext({ baseURL: 'http://127.0.0.1:4176', storageState: cleanStorage,
       timezoneId: 'Asia/Tokyo' });
     try {
       await context.clock.install({ time: E2E_FIXED_NOW });
       const isolated = await context.newPage();
-      await openWithV5Source(isolated, key, rejectedRaw);
+      const rejectedWrites = attachWriteLedger(isolated);
+      await openWithV5Source(isolated, key, rejectedRaw, conversationSyncPausedKey(ownerId));
+      await expect(isolated.locator('.ai-planning-sync')).toHaveAttribute('data-sync-state', 'paused');
       await expect(isolated.locator('.ai-planning-plan-card')).toHaveCount(0);
+      const rejectedStore = await inspectVNextConversationStore(isolated, { replicaMode: true });
+      expect(rejectedStore.ownerId).toBe(ownerId);
+      expect(rejectedStore.entries.every(row => row.draftBlocks === 0)).toBe(true);
+      expect(await ownerEvents(request, ownerId)).toEqual(eventsBefore);
+      expect(protectedWritesIn(rejectedWrites.writes())).toEqual([]);
     } finally {
       await context.close();
     }

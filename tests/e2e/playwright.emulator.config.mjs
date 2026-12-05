@@ -32,6 +32,7 @@ Object.assign(process.env, {
 });
 
 const VNEXT_STATE = path.join(repoRoot, 'artifacts/playwright-emulator-vnext-state.json');
+const VNEXT_MIGRATION_STATE = path.join(repoRoot, 'artifacts/playwright-emulator-vnext-migration-state.json');
 const ACTUAL_WEEK_STATE = path.join(repoRoot, 'artifacts/playwright-emulator-actual-week-state.json');
 
 // The durable-turn target (#926): the production durable job on, the model still the synthetic provider. It is
@@ -106,10 +107,24 @@ export default defineConfig({
     },
     {
       name: 'chromium-emulator-vnext',
-      testMatch: ['emulator/vnext-conversation.emulator.mjs', 'emulator/vnext-v5-draft-migration.emulator.mjs'],
+      testMatch: 'emulator/vnext-conversation.emulator.mjs',
       dependencies: ['emulator-vnext-setup'],
       metadata: { email: 'e2e-vnext@example.test' },
       use: { ...devices['Desktop Chrome'], storageState: VNEXT_STATE },
+    },
+    // V5 migration needs a cloud history independent of the ordinary VNext dialogue tests.
+    {
+      name: 'emulator-vnext-migration-setup',
+      testMatch: 'emulator/account.setup.mjs',
+      metadata: { email: 'e2e-vnext-migration@example.test', statePath: VNEXT_MIGRATION_STATE },
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
+      name: 'chromium-emulator-vnext-migration',
+      testMatch: 'emulator/vnext-v5-draft-migration.emulator.mjs',
+      dependencies: ['emulator-vnext-migration-setup'],
+      metadata: { email: 'e2e-vnext-migration@example.test' },
+      use: { ...devices['Desktop Chrome'], storageState: VNEXT_MIGRATION_STATE },
     },
     // The examinee's week of study records through the existing record UI (no model, no Worker call), own account.
     {
