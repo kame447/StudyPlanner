@@ -9,6 +9,7 @@ import type {
   ReviewTargetScope,
   TemporalResolution,
 } from './contracts';
+import { findActiveAdvice, findAdviceReview } from './adviceReviewRead';
 
 export function createConsultationSession(params: {
   consultationId: string;
@@ -36,14 +37,6 @@ export type ConsultationTransitionResult =
   | { accepted: true; state: ConsultationSessionState }
   | { accepted: false; state: ConsultationSessionState; reason: string };
 
-function activeProposal(state: ConsultationSessionState): AdviceProposal | null {
-  if (!state.activeAdviceId || state.activeAdviceRevision === null) return null;
-  return state.proposals.find(
-    (proposal) => proposal.adviceId === state.activeAdviceId
-      && proposal.revision === state.activeAdviceRevision,
-  ) ?? null;
-}
-
 export function commitAdviceProposal(
   state: ConsultationSessionState,
   params: {
@@ -65,7 +58,7 @@ export function commitAdviceProposal(
     return { accepted: false, state, reason: 'duplicate_advice_id' };
   }
 
-  const previous = activeProposal(state);
+  const previous = findActiveAdvice(state);
   const nextAdviceRevision = (previous?.revision ?? 0) + 1;
   const nextProposal: AdviceProposal = {
     adviceId: params.adviceId,
@@ -132,7 +125,7 @@ export function applyReviewDecision(
     return { accepted: false, state, reason: 'stale_consultation_revision' };
   }
 
-  const proposal = activeProposal(state);
+  const proposal = findActiveAdvice(state);
   if (!proposal
       || proposal.adviceId !== decision.targetAdviceId
       || proposal.revision !== decision.expectedAdviceRevision) {
@@ -143,10 +136,7 @@ export function applyReviewDecision(
   if (!scopeExists(proposal, decision.targetScope)) {
     return { accepted: false, state, reason: 'invalid_review_scope' };
   }
-  if (state.reviewDecisions.some(
-    (candidate) => candidate.targetAdviceId === proposal.adviceId
-      && candidate.expectedAdviceRevision === proposal.revision,
-  )) {
+  if (findAdviceReview(state, proposal)) {
     return { accepted: false, state, reason: 'review_already_consumed' };
   }
 
@@ -192,11 +182,7 @@ export function isAdviceReviewable(
   adviceId: string,
   adviceRevision: number,
 ): boolean {
-  if (state.lifecycle !== 'active') return false;
-  if (state.activeAdviceId !== adviceId || state.activeAdviceRevision !== adviceRevision) return false;
-  if (state.proposals.some((proposal) => proposal.adviceId === adviceId && proposal.revision === adviceRevision && proposal.withdrawnAt)) return false;
-  return !state.reviewDecisions.some(
-    (decision) => decision.targetAdviceId === adviceId
-      && decision.expectedAdviceRevision === adviceRevision,
-  );
+  const proposal = findActiveAdvice(state);
+  return proposal !== null && proposal.adviceId === adviceId && proposal.revision === adviceRevision
+    && !proposal.withdrawnAt && !findAdviceReview(state, proposal);
 }

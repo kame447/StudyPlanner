@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ConsultationSessionState, ProposalAnswer } from './contracts';
 import { projectAdviceView } from './adviceView';
+import { findActiveAdvice, findAdviceReview } from './adviceReviewRead';
 import { CONSULTATION_NO_FRESHNESS_FINGERPRINT, CONSULTATION_WITHDRAWN_ANSWER } from './persistence';
 import { applyReviewDecision, commitAdviceProposal, createConsultationSession, isAdviceReviewable } from './state';
 
@@ -14,9 +15,9 @@ const propose = (state: ConsultationSessionState, id: string) => {
   if (!result.accepted) throw new Error(result.reason);
   return result.state;
 };
-const review = (state: ConsultationSessionState, action: 'approve' | 'dismiss') => {
+const review = (state: ConsultationSessionState, action: 'approve' | 'dismiss', optionIndex?: number) => {
   const result = applyReviewDecision(state, { ...scope, decision: { decisionId: `d-${state.revision}`, consultationId: state.consultationId, targetAdviceId: state.activeAdviceId!,
-    expectedAdviceRevision: state.activeAdviceRevision!, expectedConsultationRevision: state.revision, targetScope: { kind: 'proposal' }, action, feedback: null,
+    expectedAdviceRevision: state.activeAdviceRevision!, expectedConsultationRevision: state.revision, targetScope: optionIndex === undefined ? { kind: 'proposal' } : { kind: 'option', optionIndex }, action, feedback: null,
     sourceTurnId: 'ui', decidedAt: at } });
   if (!result.accepted) throw new Error(result.reason);
   return result.state;
@@ -34,6 +35,18 @@ describe('the advice view (#246 slice 3)', () => {
       const reviewable = state.activeAdviceId !== null && isAdviceReviewable(state, state.activeAdviceId, state.activeAdviceRevision!);
       expect(view?.status === 'reviewable').toBe(reviewable);
     }
+  });
+
+  it('reads the selected scope only from the decision on the active revision', () => {
+    const old = review(propose(fresh(), 'a1'), 'approve');
+    const current = propose(old, 'a2');
+    expect(findAdviceReview(current, findActiveAdvice(current)!)).toBeUndefined();
+    expect(projectAdviceView(current)?.status).toBe('reviewable');
+    const adopted = review(current, 'approve', 0);
+    expect(findAdviceReview(adopted, findActiveAdvice(adopted)!)).toMatchObject({
+      targetAdviceId: 'a2', expectedAdviceRevision: 2, targetScope: { kind: 'option', optionIndex: 0 },
+    });
+    expect(projectAdviceView(adopted)?.status).toBe('approved');
   });
 
   it('names the status, options and revisions the screen needs', () => {
