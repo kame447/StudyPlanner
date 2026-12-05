@@ -2,7 +2,7 @@
 // history, close a consultation, and withdraw what a forgotten memory fed. Pure; the stored shape is persistence.ts's.
 import type { ConsultationSessionState, ProposalAnswer } from './contracts';
 import {
-  CONSULTATION_MAX_PROPOSALS, CONSULTATION_MAX_PROPOSAL_BYTES, CONSULTATION_NO_FRESHNESS_FINGERPRINT, CONSULTATION_WITHDRAWN_ANSWER,
+  CONSULTATION_MAX_PROPOSALS, CONSULTATION_NO_FRESHNESS_FINGERPRINT, CONSULTATION_WITHDRAWN_ANSWER,
   validateConsultationSessionState,
 } from './persistence';
 import { commitAdviceProposal, createConsultationSession } from './state';
@@ -44,8 +44,7 @@ export function commitStoredAdvice(prior: ConsultationSessionState | undefined, 
   const leafId = result.state.activeAdviceId;
   const state = trimConsultationHistory({ ...result.state, proposals: result.state.proposals.map(proposal =>
     proposal.adviceId === leafId && derived.length ? { ...proposal, derivedFromRecordIds: derived } : proposal) });
-  const leaf = state.proposals.find(proposal => proposal.adviceId === leafId);
-  if (!leaf || new TextEncoder().encode(JSON.stringify(leaf)).byteLength > CONSULTATION_MAX_PROPOSAL_BYTES) return null;
+  // The checkpoint validator owns the active-leaf and serialized proposal size checks.
   return validateConsultationSessionState(state, { ownerId: params.ownerId, conversationId: params.conversationId }).ok ? state : null;
 }
 
