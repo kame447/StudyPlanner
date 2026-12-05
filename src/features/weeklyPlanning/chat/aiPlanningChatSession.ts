@@ -24,6 +24,8 @@ interface ChatSessionPorts<StoredSnapshot extends ChatSnapshot> {
   exportSnapshot(includeEmpty: boolean): StoredSnapshot | null;
   prepareImport(snapshot: StoredSnapshot): (() => void) | null;
   prepareNew(chat: AiPlanningChatRecord): (() => void) | null;
+  /** Bind a stored index entry that has not yet acquired a weekly snapshot. */
+  prepareStoredBlank?(chat: AiPlanningChatRecord): (() => void) | null;
   changed(): void;
 }
 
@@ -113,6 +115,11 @@ export function createAiPlanningChatSessionWithStore<StoredSnapshot extends Chat
       phase = 'ready'; commit(); return publish(current);
     }
     if (active.weekStartDate !== null) { phase = 'snapshot-unavailable'; return fail('initialization-unavailable'); }
+    if (hadStoredIndex && ports.prepareStoredBlank) {
+      const commit = ports.prepareStoredBlank(active);
+      if (!commit) { phase = 'snapshot-unavailable'; return fail('initialization-unavailable'); }
+      commit();
+    }
     phase = 'ready';
     if (!hadStoredIndex && ports.exportSnapshot(false)) return checkpoint();
     if (!saveAiPlanningChatIndex(ownerId, current)) return fail('index-write-failed');
