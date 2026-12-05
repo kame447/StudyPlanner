@@ -583,6 +583,34 @@ describe('VNext application: study records waiting for confirmation (#973)', () 
     expect(save).toHaveBeenCalledTimes(2);
   });
 
+  it('rechecks a durable absent batch after leaving and returning to its week before an explicit retry', async () => {
+    const save = vi.fn().mockImplementationOnce(() => new Promise<void>(() => undefined)).mockResolvedValue(undefined);
+    const { records } = await reloadUnansweredSave(save);
+    const readActualSave = vi.fn((ownerId: string, attempted: Parameters<typeof readAndClassifyActualSave>[0]['attempted']) =>
+      readAndClassifyActualSave({ ownerId, attempted, readConfirmed: async () => ({
+        fromCache: false, hasPendingWrites: false, records: [],
+      }) }));
+    const stableServices = { ...services(), readActualSave };
+    const input = inputWith(save);
+    const ref = createRef<WeeklyPlanningApplication>();
+    await act(async () => { renderer = create(<Harness ref={ref} input={input} services={stableServices} />); });
+    await act(async () => { await vi.waitFor(() => expect(ref.current!.state.messages.some(message =>
+      message.content.includes('サーバー上に保存されていません'))).toBe(true)); });
+    expect(readActualSave).toHaveBeenCalledOnce();
+    await act(async () => { renderer!.update(<Harness ref={ref} input={{ ...input, selectedDate: '2026-11-09' }} services={stableServices} />); });
+    expect(ref.current!.state.weekStartDate).toBe('2026-11-09');
+    await act(async () => { renderer!.update(<Harness ref={ref} input={input} services={stableServices} />); });
+    expect(ref.current!.state.weekStartDate).toBe(WEEK);
+    expect(ref.current!.pendingActualRecords).toHaveLength(6);
+    expect(save).toHaveBeenCalledOnce();
+    await act(async () => { await ref.current!.approveActualRecords!(); });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1][1]).toEqual(records.map(({ id, occurrenceDate, subject, minutes }) =>
+      ({ id, occurrenceDate, subject, minutes })));
+    expect(readActualSave).toHaveBeenCalledTimes(3);
+    expect(ref.current!.pendingActualRecords).toEqual([]);
+  });
+
   it.each([
     { kind: 'saved', expected: '保存を確認しました' },
     { kind: 'partial', expected: '未保存の記録' },

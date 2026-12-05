@@ -112,7 +112,9 @@ export function useWeeklyPlanningVNextApplication(
   const readbackCandidate = useRef<{ local: WeeklyPlanningVNextLocalSession; conversationId: string;
     weekStartDate: string; attempt: WeeklyPlanningActualSaveAttempt } | null>(null);
   const retryEligible = useRef<typeof readbackCandidate.current>(null);
-  const readbackSeen = useRef<Set<string>>(new Set());
+  // A readback grants authority only to its installed local session. Reopening the
+  // same receipt in a new session needs fresh server evidence, not a lifetime-wide cache.
+  const readbackSeen = useRef<WeakMap<WeeklyPlanningVNextLocalSession, string>>(new WeakMap());
   const runtime = useMemo(() => {
     const local = createWeeklyPlanningVNextLocalSession({ ownerId, weekStartDate: week, storage: services.storage });
     let loaded: ReturnType<typeof local.load>;
@@ -263,8 +265,8 @@ export function useWeeklyPlanningVNextApplication(
     retryEligible.current = null;
     if (input.userId.trim() !== ownerId) return;
     const key = `${ownerId}:${candidate.conversationId}:${candidate.attempt.attemptedAt}`;
-    if (readbackSeen.current.has(key)) return;
-    readbackSeen.current.add(key);
+    if (readbackSeen.current.get(candidate.local) === key) return;
+    readbackSeen.current.set(candidate.local, key);
     actualReadbackInFlight.current = true;
     const stillCurrent = () => {
       if (!current() || runtime.local !== candidate.local || runtime.session.conversationId !== candidate.conversationId
