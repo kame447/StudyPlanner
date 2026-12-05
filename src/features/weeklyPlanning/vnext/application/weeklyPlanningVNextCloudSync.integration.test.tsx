@@ -244,6 +244,25 @@ describe('VNext actual application with shared conversation storage', () => {
     expect(second.current!.state.messages.map(row => row.content)).toContain('数学を60分');
     expect(a.savedPlan).not.toHaveBeenCalled(); expect(a.savedActuals).not.toHaveBeenCalled();
   });
+  it('restores the paused device from IndexedDB before a different calendar week can overwrite the index', async () => {
+    const a = device(); const first = await mount(a); await waitSynced(first);
+    await act(async () => { await first.current!.submitTurn('数学60分の計画'); }); await waitSynced(first);
+    const messages = first.current!.state.messages;
+    const activeChatId = first.current!.chat.index.activeChatId;
+    const rows = await a.local.listOwner(OWNER);
+    const writes = a.server.writes;
+    await act(async () => { await first.current!.conversationSync!.pause(); });
+    a.input.selectedDate = '2026-11-09';
+    a.services.now = () => '2026-11-09T03:00:00.000Z';
+    const restored = await mount(a);
+    expect(restored.current!.conversationSync?.status).toBe('paused');
+    expect(restored.current!.chat.index.activeChatId).toBe(activeChatId);
+    expect(restored.current!.state.weekStartDate).toBe(WEEK);
+    expect(restored.current!.state.messages).toEqual(messages);
+    expect(await a.local.listOwner(OWNER)).toEqual(rows);
+    expect(a.server.writes).toBe(writes);
+    expect(a.savedPlan).not.toHaveBeenCalled(); expect(a.savedActuals).not.toHaveBeenCalled();
+  });
   it('can pause for local-only use when auto-enable fails before the workspace opens', async () => {
     const a = device(); a.server.setOffline(true);
     const ref = await mount(a);

@@ -156,8 +156,10 @@ export function useWeeklyPlanningConversationSync(ownerId: string, services: {
           resolve: async choice => { if (workspace) { await workspace.resolve(choice); notify(); } },
         };
       },
-      permitsEditing: () => !workspace?.installing && !(mode === 'checking' && initiallyEnabled && !isPaused()) && mode !== 'loading' && mode !== 'locked'
-        && !(mode === 'error' && hasMarker()) && workspace?.view.status !== 'conflict',
+      // Pausing remote sync does not change local storage authority. A paused
+      // replica must also hydrate IndexedDB before the application can load or write.
+      permitsEditing: () => !workspace?.installing && !(mode === 'checking' && (initiallyEnabled || isPaused())) && mode !== 'loading' && mode !== 'locked'
+        && !(mode === 'error' && (hasMarker() || isPaused())) && workspace?.view.status !== 'conflict',
       get unpersisted() { return workspace?.hasUnpersisted ?? false; },
       bind(ports: { busy(): boolean }, currentStorage: typeof services.storage) {
         bound = ports;
