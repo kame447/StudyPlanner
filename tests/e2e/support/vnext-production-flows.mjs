@@ -133,6 +133,7 @@ export async function goToTargetPlannerWeek(page, { sweepLeftovers = false, plan
   // The planner follows the selected day's week (the day view ends on the target day); the first turn's week is checked
   // after it (expectTurnInTargetWeek), because a fresh week has no `.ui` of its own to read before a turn.
   if (visitedDayView) await openAiPlanning(page);
+  await expect(page.locator('.ai-planning-view-shell-v2:visible')).toHaveAttribute('data-planner-week-start', target.weekStart);
   return { ...target, iso: isoDay(target.date), text: dayText(target.date), swept };
 }
 

@@ -10,10 +10,10 @@ export const requestContextOf = (messages) => messages.map((message) => { try { 
  * (activeFacts with the stored ids), so a correction targets the stored workload exactly as a model would.
  *   consultation  advice only: no facts, no plan
  *   registration  a fixed event on `date`, with the user's request to register it
- *   plan          one study task of 90 minutes on `date`, plan requested
+ *   plan          one study task of `minutes` (default 90) on `date`, plan requested
  *   correction    the same task's amount corrected to 60 minutes
  */
-export function scriptedReading(kind, { title, date }, context) {
+export function scriptedReading(kind, { title, date, minutes = 90 }, context) {
   switch (kind) {
     case 'consultation': return reading('discuss');
     case 'registration': return reading('discuss', { add: [
@@ -24,7 +24,7 @@ export function scriptedReading(kind, { title, date }, context) {
     case 'plan': return reading('create_plan', { add: [
       { kind: 'task', localId: 'reading', category: 'study', title },
       { kind: 'workload', localId: 'reading-work', taskRef: { localId: 'reading' }, componentRef: null, quantityRole: 'remaining',
-        amount: 90, unitCode: 'minute', unitLabel: '分', rangeStart: null, rangeEnd: null, perOccurrence: false, periodExpression: null },
+        amount: minutes, unitCode: 'minute', unitLabel: '分', rangeStart: null, rangeEnd: null, perOccurrence: false, periodExpression: null },
       { kind: 'task_date_rule', localId: 'reading-day', taskRef: { localId: 'reading' }, targetRef: { localId: 'reading' },
         ruleKind: 'allowed_date', dateExpression: date, constraintLevel: 'hard' }] });
     case 'correction': return reading('update_plan', { patch: [{ kind: 'workload', localId: 'amount-correction',

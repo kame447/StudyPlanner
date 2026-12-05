@@ -437,7 +437,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     // A day inside the planner's own week (as the plan flows do), so the application can answer with a plan preview.
     const target = await goToTargetPlannerWeek(page);
     await sendTurn(page, request, `${target.text}に数学の計画を60分入れてください。`,
-      () => scriptedReading('plan', { title: '数学', date: target.iso }, null));
+      () => scriptedReading('plan', { title: '数学', date: target.iso, minutes: 60 }, null));
     expect(await actualDocuments(request, userId), 'a plan sentence creates no record').toEqual([]);
     expectNothingWrittenYet(firestore);
     await expect(page.locator('.ai-planning-actual-card'), 'a plan turn offers no 実績 card').toHaveCount(0);

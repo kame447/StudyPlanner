@@ -30,7 +30,7 @@ function harness(kinds: string[]) {
       const kind = script.shift(); if (!kind) throw new Error('synthetic script exhausted'); readings++;
       const context = JSON.parse(input.messages[1].content) as Context;
       return JSON.stringify(kind === 'plan'
-        ? scriptedReading('plan', { title: '数学', date: '2026-11-04' }, context)
+        ? scriptedReading('plan', { title: '数学', date: '2026-11-04', minutes: 60 }, context)
         : scriptedActualReading(kind, { week: RECORDED_WEEK }));
     } }, approvalLedger: { read: () => null, write: () => undefined },
     plans: { findExistingPlanId: async () => undefined, async saveBlock(block) { return { planId: `plan:${block.id}` }; } },

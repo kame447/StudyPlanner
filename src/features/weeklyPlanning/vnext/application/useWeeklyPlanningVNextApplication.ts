@@ -200,7 +200,8 @@ export function useWeeklyPlanningVNextApplication(
     prepareImport: snapshot => () => install(snapshot),
     prepareNew: record => {
       if (!runtime.ready || runtime.state.pendingTurn || runtime.state.pendingApproval) return null;
-      const weekStartDate = runtime.state.weekStartDate;
+      // A new chat follows the calendar, not the historical week of a restored conversation.
+      const weekStartDate = week;
       const local = createWeeklyPlanningVNextLocalSession({ ownerId, weekStartDate, storage: services.storage,
         chatId: record.id, legacyV5Raw: null });
       const loaded = local.load();

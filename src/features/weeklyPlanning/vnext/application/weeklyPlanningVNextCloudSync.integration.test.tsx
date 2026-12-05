@@ -127,6 +127,21 @@ describe('VNext actual application with shared conversation storage', () => {
     expect((await b.local.listOwner(OWNER))[0].confirmed?.payload?.core).toBe(rows[0].confirmed?.payload?.core);
     expect(b.savedPlan).not.toHaveBeenCalled(); expect(b.savedActuals).not.toHaveBeenCalled();
   });
+  it('starts a new chat in the selected calendar week after restoring an older conversation', async () => {
+    const a = device(); const first = await mount(a); await waitSynced(first);
+    await act(async () => { await first.current!.submitTurn('数学60分の計画'); }); await waitSynced(first);
+    const previous = first.current!.state.messages;
+    const previousId = first.current!.chat.index.activeChatId;
+    const b = device(a.server); b.input.selectedDate = '2026-11-09';
+    const second = await mount(b); await waitSynced(second);
+    expect(second.current!.state.weekStartDate).toBe(WEEK);
+    expect(second.current!.state.messages).toEqual(previous);
+    await act(async () => { second.current!.startConversation(); });
+    expect(second.current!.state.weekStartDate).toBe('2026-11-09');
+    expect(second.current!.state.messages).toEqual([]);
+    expect(second.current!.chat.index.activeChatId).not.toBe(previousId);
+    expect(second.current!.chat.index.chats.some(chat => chat.id === previousId)).toBe(true);
+  });
   it('persists post-migration UI changes to IndexedDB without writing the old localStorage snapshot', async () => {
     const a = device(); const ref = await mount(a);
     await act(async () => { await ref.current!.submitTurn('数学60分の計画'); });
