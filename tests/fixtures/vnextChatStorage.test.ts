@@ -74,6 +74,33 @@ describe('actual recovery reads the authoritative conversation', () => {
     }, targetWeek);
     expect(actual).toEqual({ ...scope, replica: false, records: [row], attempt });
   });
+  it('keeps the observed replica authority when the confirmation overlay hides the sync status', async () => {
+    const row = { id: 'actual', minutes: 45, status: 'pending' };
+    const storage = Object.fromEntries([index, [key(targetWeek), '{}']]);
+    Object.defineProperty(storage, 'getItem', { value: (name: string) => storage[name] ?? null });
+    const entries = [{ scope: { ownerId: owner, chatId: chat, weekStartDate: targetWeek },
+      working: { ui: storedUi, core: JSON.stringify({ vnext: { actualRecords: [row] } }) } }];
+    const indexedDB = { open() {
+      const request: any = { result: { close() {}, transaction() {
+        const tx: any = { objectStore: () => ({ index: () => ({ getAll: () => {
+          const read: any = { result: entries };
+          queueMicrotask(() => { read.onsuccess(); tx.oncomplete(); });
+          return read;
+        } }) }) };
+        return tx;
+      } } };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    } };
+    const page = { evaluate: async (callback: (arg: unknown) => unknown, arg: unknown) =>
+      runInNewContext(`(${callback.toString()})(arg)`, { localStorage: storage, indexedDB,
+        document: { querySelector: () => null }, arg })
+    };
+    expect(await readVNextActualCheckpoint(page, targetWeek, scope))
+      .toEqual({ ...scope, records: [row], attempt });
+    await expect(readVNextActualCheckpoint(page, targetWeek, { ...scope, chatId: 'ai-chat-other' }))
+      .rejects.toThrow('identity changed');
+  });
   it('uses the actual captured replica instead of stale localStorage', () => {
     const snapshot = { origins: [{ origin, localStorage: [{ name: key(targetWeek), value: '{}' }],
       indexedDB: [{ name: 'laplance-conversation-sync-v1', stores: [{ name: 'sessions', records: [

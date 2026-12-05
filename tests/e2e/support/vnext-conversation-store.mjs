@@ -8,14 +8,14 @@ export const readVNextChatIndex = page => page.evaluate(() => {
 
 // Inspect the actual durable conversation store without leaking message bodies to test logs.
 // Default-on sync uses IndexedDB; local-only sessions still use localStorage.
-export const inspectVNextConversationStore = (page, { userText = null, includeCore = false, actualWeek = null } = {}) =>
-  page.evaluate(async ({ text, includeCore, actualWeek }) => {
+export const inspectVNextConversationStore = (page, { userText = null, includeCore = false, actualWeek = null, replicaMode = null } = {}) =>
+  page.evaluate(async ({ text, includeCore, actualWeek, replicaMode }) => {
     const keys = Object.keys(localStorage).filter(name => !name.includes('.anonymous'));
     const indexKey = keys.find(name => name.startsWith('studyplanner.aiPlanning.chats.v1.'));
     const ownerId = indexKey?.slice('studyplanner.aiPlanning.chats.v1.'.length) ?? null;
     const index = indexKey ? JSON.parse(localStorage.getItem(indexKey)) : null;
     const status = document.querySelector('.ai-planning-sync')?.getAttribute('data-sync-state');
-    const replica = ['loading', 'synced', 'pending', 'offline', 'conflict', 'paused', 'error'].includes(status);
+    const replica = replicaMode ?? ['loading', 'synced', 'pending', 'offline', 'conflict', 'paused', 'error'].includes(status);
     const prefix = 'studyplanner.weeklyPlanning.vnext.' + ownerId + '.';
     let entries;
     if (replica) {
@@ -79,7 +79,7 @@ export const inspectVNextConversationStore = (page, { userText = null, includeCo
       chats: Array.isArray(index?.chats) ? index.chats.length : null,
       stableV5Keys: keys.filter(key => key.includes('.weeklyPlanning.stableV5.')).length,
       entries: summaries };
-  }, { text: userText, includeCore, actualWeek });
+  }, { text: userText, includeCore, actualWeek, replicaMode });
 
 // Shared by the production smoke (weekly-planning-vnext-production.live.mjs) and the CI emulator spec
 // (emulator/vnext-conversation.emulator.mjs) so one contract runs before and after every deploy.
@@ -109,9 +109,14 @@ export const readVNextChatStorage = async (page, userText = null, weekStartDate 
 };
 
 // Read only the current conversation/week, never records from earlier synced chats.
-export async function readVNextActualCheckpoint(page, weekStartDate) {
-  const data = await inspectVNextConversationStore(page, { actualWeek: weekStartDate });
+// The confirmation overlay removes the sync-status element; keep the storage
+// authority observed before opening it. Never silently read a legacy replica.
+export async function readVNextActualCheckpoint(page, weekStartDate, expectedScope = null) {
+  const data = await inspectVNextConversationStore(page, { actualWeek: weekStartDate,
+    replicaMode: expectedScope?.replica ?? null });
   if (!data.activeChatId || !data.ownerId) throw new Error('Missing active conversation identity');
+  if (expectedScope && (data.ownerId !== expectedScope.ownerId || data.activeChatId !== expectedScope.chatId))
+    throw new Error('Actual recovery conversation identity changed');
   const rows = data.entries.filter(row => row.chatId === data.activeChatId && row.weekStartDate === weekStartDate);
   if (rows.length > 1) throw new Error('Ambiguous actual record checkpoint');
   return { ownerId: data.ownerId, chatId: data.activeChatId, replica: data.replica,

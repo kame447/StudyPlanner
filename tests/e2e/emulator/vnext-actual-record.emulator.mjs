@@ -6,7 +6,7 @@ import path from 'node:path';
 import { answer, nextCall, rendererReply, RENDERER_SCHEMA, VNEXT_READING_SCHEMA } from '../support/synthetic-provider-client.mjs';
 import { requestContextOf, scriptedReading } from '../support/vnext-scripted-readings.mjs';
 import { RECORD_ONLY_KINDS, scriptedActualReading, WEEK_RECORDS, WEEK_TOTAL_AFTER_TUESDAY_FIX, WEEK_TOTAL_MINUTES } from '../support/vnext-actual-readings.mjs';
-import { actualsCommitProblems, attachWriteLedger, protectedWritesIn } from '../support/vnext-firestore-writes.mjs';
+import { actualsCommitProblems, attachWriteLedger, createWriteLedger, protectedWritesIn } from '../support/vnext-firestore-writes.mjs';
 import { expectDurableVNext, observeDurableTurns } from '../support/vnext-durable-observation.mjs';
 import { emulatorUserId } from '../support/schedule-event-ledger.mjs';
 import { VNEXT_STUDY_RECORD_SAVE_GUIDE, VNEXT_STUDY_RECORD_UNCHANGED } from '../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextStudyRecords.ts';
@@ -54,6 +54,41 @@ const email = () => test.info().project.metadata.email;
 const password = () => process.env.STUDYPLANNER_LIVE_PASSWORD;
 const composer = page => page.locator('.ai-planning-composer textarea');
 const assistantBubbles = page => page.locator('.ai-planning-message-row.assistant .ai-planning-bubble');
+
+// Default-on conversation sync performs a preflight before actual-save persistence.
+// Inject the fault at the actuals mutation, not its prerequisite reads or unrelated
+// conversation writes. Use the same wire decoder as the protected-write observer.
+async function routeActualWrites(page, handle) {
+  const pattern = /127\.0\.0\.1:8180/;
+  let intercepted = 0;
+  const handler = async route => {
+    const request = route.request();
+    const write = createWriteLedger().record({ url: request.url(), method: request.method(), postData: request.postData() });
+    if (!write?.operations?.some(operation => operation.kind === 'update' && operation.collection === 'actuals')) {
+      return route.fallback();
+    }
+    intercepted += 1;
+    return handle(route);
+  };
+  await page.route(pattern, handler);
+  return {
+    count: () => intercepted,
+    dispose: () => page.unroute(pattern, handler),
+  };
+}
+
+async function expectBlockedActualSave(page, week, originalIds, rows, fault, scope) {
+  await expect.poll(fault.count, { message: 'the actuals mutation reached the fault boundary' }).toBeGreaterThan(0);
+  let attempt;
+  await expect.poll(async () => {
+    attempt = (await readVNextActualCheckpoint(page, week[0], scope)).attempt;
+    return attempt?.records.length ?? 0;
+  }).toBe(6);
+  expect(attempt.records.map(record => record.id).sort()).toEqual([...originalIds].sort());
+  expect(attempt.records.map(record => record.minutes)).toEqual(rows.map(row => row.minutes));
+  return attempt;
+}
+
 
 async function signIn(page) {
   await page.goto('/');
@@ -514,26 +549,27 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await actualTurn(page, request, week,
       '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。', 'actual_week');
     await expectPendingReply(page, rows, WEEK_TOTAL_MINUTES);
-    const originalIds = (await recordStates(page, week)).map(state => state.split(' ')[1]);
+    const scope = await readVNextActualCheckpoint(page, week[0]);
+    const originalIds = scope.records.map(record => record.id);
     expect(originalIds).toHaveLength(6);
     expect(new Set(originalIds).size).toBe(6);
     expect(await actualDocuments(request, userId), 'the conversation does not save').toEqual([]);
     const dialog = await openConfirmation(page);
     await expectConfirmationRows(dialog, rows, WEEK_TOTAL_MINUTES);
 
-    const firestoreRoute = /127\.0\.0\.1:8180/;
-    await page.route(firestoreRoute, route => route.abort('connectionreset'));
+    const fault = await routeActualWrites(page, route => route.abort('connectionreset'));
     try {
       await CONFIRM.save(dialog).click();
       await expect(CONFIRM.save(dialog)).toHaveText('保存中...');
       await expect(dialog).toContainText('保存中（まだ確定していません）');
+      await expectBlockedActualSave(page, week, originalIds, rows, fault, scope);
       expect(await actualDocuments(request, userId), 'the blocked first batch never reached the server').toEqual([]);
       // Keep transport blocked until the old page and its SDK queue are disposed.
       // Reconnecting that queue first can legitimately commit the original batch;
       // the separate late-commit test below preserves that recovery contract.
       await page.reload();
     } finally {
-      await page.unroute(firestoreRoute);
+      await fault.dispose();
     }
 
     await expect(page.locator('.primary-bottom-nav')).toBeVisible({ timeout: 30_000 });
@@ -572,16 +608,14 @@ test.describe('examinee week of study records by conversation (durable emulator 
     const rows = scenarioRows(week);
     const statement = '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。';
     await actualTurn(page, request, week, statement, 'actual_week');
-    const originalIds = (await recordStates(page, week)).map(state => state.split(' ')[1]);
+    const scope = await readVNextActualCheckpoint(page, week[0]);
+    const originalIds = scope.records.map(record => record.id);
     expect(new Set(originalIds).size).toBe(6);
     const dialog = await openConfirmation(page);
     const firstWrites = attachWriteLedger(page);
-    const writeChannel = '**/google.firestore.v1.Firestore/Write/channel**';
     let releaseWrite;
     const writeGate = new Promise(resolve => { releaseWrite = resolve; });
-    let sawQueuedWrite = false;
-    await page.route(writeChannel, async route => {
-      sawQueuedWrite = true;
+    const fault = await routeActualWrites(page, async route => {
       await writeGate;
       await route.continue();
     });
@@ -591,17 +625,14 @@ test.describe('examinee week of study records by conversation (durable emulator 
       await firstWrites.during('save-actuals', async () => {
         await CONFIRM.save(dialog).click();
         await expect(CONFIRM.save(dialog)).toHaveText('保存中...');
-        await expect.poll(() => sawQueuedWrite, { message: 'the SDK has queued its first save behind the transport gate' }).toBe(true);
+        const expectedAttempt = await expectBlockedActualSave(page, week, originalIds, rows, fault, scope);
         expect(await actualDocuments(request, userId), 'the queued save has not reached the server').toEqual([]);
 
         // Preserve the application's real pre-ack checkpoint in memory, including emulator auth.
         // Reopening this snapshot below injects loss of the acknowledgement; it does not
         // claim that the resumed SDK itself failed to receive an acknowledgement.
-        let checkpoint;
-        await expect.poll(async () => {
-          checkpoint = await readVNextActualCheckpoint(page, week[0]);
-          return checkpoint.attempt?.records.length ?? 0;
-        }).toBe(6);
+        const checkpoint = await readVNextActualCheckpoint(page, week[0], scope);
+        expect(checkpoint.attempt).toEqual(expectedAttempt);
         unacknowledged = await page.context().storageState({ indexedDB: true });
         const attempt = capturedActualSaveAttempt(unacknowledged, new URL(page.url()).origin, checkpoint, week[0]);
         expect(attempt, 'recovery uses the actual captured in-flight attempt').toEqual(checkpoint.attempt);
@@ -617,7 +648,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
       });
     } finally {
       releaseWrite();
-      await page.unroute(writeChannel);
+      await fault.dispose();
     }
     const origin = new URL(page.url()).origin;
     const viewport = page.viewportSize();
@@ -667,7 +698,8 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await actualTurn(page, request, week,
       '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。', 'actual_week');
     await expectPendingReply(page, rows, WEEK_TOTAL_MINUTES);
-    const originalIds = (await recordStates(page, week)).map(state => state.split(' ')[1]);
+    const scope = await readVNextActualCheckpoint(page, week[0]);
+    const originalIds = scope.records.map(record => record.id);
     expect(originalIds).toHaveLength(6);
     expect(new Set(originalIds).size).toBe(6);
     expect(await actualDocuments(request, userId)).toEqual([]);
@@ -676,20 +708,15 @@ test.describe('examinee week of study records by conversation (durable emulator 
 
     // This aborts before the server receives the first save: it deliberately
     // tests not_saved readback, not a committed write whose ack was lost.
-    const firestoreRoute = /127\.0\.0\.1:8180/;
-    await page.route(firestoreRoute, route => route.abort('connectionreset'));
+    const fault = await routeActualWrites(page, route => route.abort('connectionreset'));
     await CONFIRM.save(dialog).click();
     await expect(CONFIRM.save(dialog)).toHaveText('保存中...');
     await expect(dialog).toContainText('保存中（まだ確定していません）');
     expect(await actualDocuments(request, userId)).toEqual([]);
 
-    const readAttempt = async () => (await readVNextActualCheckpoint(page, week[0])).attempt;
-    const recordsInCheckpoint = async () => (await readVNextActualCheckpoint(page, week[0])).records;
-    await expect.poll(async () => (await readAttempt())?.records.length ?? 0).toBe(6);
-    const attempt = await readAttempt();
-    expect(attempt?.records).toHaveLength(6);
-    expect(attempt.records.map(record => record.id).sort()).toEqual([...originalIds].sort());
-    expect(attempt.records.map(record => record.minutes)).toEqual(rows.map(row => row.minutes));
+    const readAttempt = async () => (await readVNextActualCheckpoint(page, week[0], scope)).attempt;
+    const recordsInCheckpoint = async () => (await readVNextActualCheckpoint(page, week[0], scope)).records;
+    const attempt = await expectBlockedActualSave(page, week, originalIds, rows, fault, scope);
 
     // Allow ordinary startup reads but fail the exact-id Listen requests used
     // by getDocsFromServer. The request count proves this seam was exercised.
@@ -714,10 +741,9 @@ test.describe('examinee week of study records by conversation (durable emulator 
     await page.route(listenPattern, blockReadback);
     const firestore = attachWriteLedger(page);
     try {
-      // End the blocked document immediately after reconnecting. If its SDK
-      // retries a write in this interval, the ledger/server checks fail.
-      await page.unroute(firestoreRoute);
+      // Dispose the old SDK queue before reconnecting the write transport.
       await page.reload();
+      await fault.dispose();
       await expect(page.locator('.primary-bottom-nav')).toBeVisible({ timeout: 30_000 });
       expect(await actualDocuments(request, userId), 'the first attempt did not reach Firestore').toEqual([]);
       await openPlannerOnPreviousWeek(page);
@@ -733,6 +759,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
       expect(await actualDocuments(request, userId), 'the correction does not save').toEqual([]);
       expectNothingWrittenYet(firestore);
     } finally {
+      await fault.dispose();
       await page.unroute(listenPattern, blockReadback);
     }
 
