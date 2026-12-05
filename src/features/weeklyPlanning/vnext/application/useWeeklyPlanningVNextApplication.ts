@@ -223,10 +223,15 @@ export function useWeeklyPlanningVNextApplication(
     },
     save: (_owner, chatId, snapshot) => {
       try {
-        const destination = localFor(chatId, snapshot.weekStartDate);
-        const core = snapshot.local.checkpoint.read();
-        if (core !== null) destination.checkpoint.write(core);
-        else destination.checkpoint.remove();
+        // An ordinary checkpoint is not a conversation replacement. Preserve the live
+        // slot identity (including readback authorization) and only copy core on migration.
+        const sameSlot = snapshot.local.matchesSlot(chatId, snapshot.weekStartDate);
+        const destination = sameSlot ? snapshot.local : localFor(chatId, snapshot.weekStartDate);
+        if (!sameSlot) {
+          const core = snapshot.local.checkpoint.read();
+          if (core !== null) destination.checkpoint.write(core);
+          else destination.checkpoint.remove();
+        }
         destination.save(snapshot.conversationId, snapshot.planningState,
           snapshot.local.readActualSaveAttempt(snapshot.conversationId));
         saveAiPlanningChatSearchText(ownerId, chatId, snapshot.planningState.messages);

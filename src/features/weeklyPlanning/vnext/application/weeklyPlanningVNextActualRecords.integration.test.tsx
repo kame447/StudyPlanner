@@ -570,6 +570,8 @@ describe('VNext application: study records waiting for confirmation (#973)', () 
       message.content.includes('サーバー上に保存されていません'))).toBe(true)); });
     expect(save).toHaveBeenCalledOnce();
     expect(storedStatuses(reloaded)).toEqual(Array(6).fill('pending'));
+    // The view checkpoints the active chat without changing its conversation or receipt.
+    await act(async () => { expect(reloaded.current!.chat.checkpoint().status).toBe('saved'); });
     await act(async () => { await Promise.all([reloaded.current!.approveActualRecords!(), reloaded.current!.approveActualRecords!()]); });
     expect(save).toHaveBeenCalledTimes(2);
     expect(save.mock.calls[1][1]).toEqual(save.mock.calls[0][1]);
