@@ -8,8 +8,8 @@ export const readVNextChatIndex = page => page.evaluate(() => {
 
 // Inspect the actual durable conversation store without leaking message bodies to test logs.
 // Default-on sync uses IndexedDB; local-only sessions still use localStorage.
-export const inspectVNextConversationStore = (page, { userText = null, includeCore = false, actualWeek = null, replicaMode = null } = {}) =>
-  page.evaluate(async ({ text, includeCore, actualWeek, replicaMode }) => {
+export const inspectVNextConversationStore = (page, { userText = null, includeCore = false, includeDraftBlocks = false, actualWeek = null, replicaMode = null } = {}) =>
+  page.evaluate(async ({ text, includeCore, includeDraftBlocks, actualWeek, replicaMode }) => {
     const keys = Object.keys(localStorage).filter(name => !name.includes('.anonymous'));
     const indexKey = keys.find(name => name.startsWith('studyplanner.aiPlanning.chats.v1.'));
     const ownerId = indexKey?.slice('studyplanner.aiPlanning.chats.v1.'.length) ?? null;
@@ -65,6 +65,7 @@ export const inspectVNextConversationStore = (page, { userText = null, includeCo
         previewDates: state?.previewCandidates?.map(candidate => candidate.date) ?? [],
         draftBlocks: state?.draftBlocks?.length ?? 0,
         ...(includeCore ? { rawCore: entry.core } : {}),
+        ...(includeDraftBlocks ? { draftBlockDetails: state?.draftBlocks ?? [] } : {}),
         ...(actualWeek !== null ? { actualRecords: entry.core ? JSON.parse(entry.core).vnext.actualRecords ?? [] : [],
           actualSaveAttempt: ui?.actualSaveAttempt ?? null } : {}) };
     });
@@ -79,7 +80,7 @@ export const inspectVNextConversationStore = (page, { userText = null, includeCo
       chats: Array.isArray(index?.chats) ? index.chats.length : null,
       stableV5Keys: keys.filter(key => key.includes('.weeklyPlanning.stableV5.')).length,
       entries: summaries };
-  }, { text: userText, includeCore, actualWeek, replicaMode });
+  }, { text: userText, includeCore, includeDraftBlocks, actualWeek, replicaMode });
 
 // Shared by the production smoke (weekly-planning-vnext-production.live.mjs) and the CI emulator spec
 // (emulator/vnext-conversation.emulator.mjs) so one contract runs before and after every deploy.
