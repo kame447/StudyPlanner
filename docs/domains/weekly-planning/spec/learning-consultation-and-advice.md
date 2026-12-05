@@ -698,7 +698,7 @@ unknown field、malformed revision、dangling reference、lineage cycle、duplic
 
 v1 sessionからはempty consultation stateへidempotent migration。assistant proseからfake proposalを作らない。
 
-clear/reset/export/importもconsultation stateを同じvalidatorで扱う。
+clear/reset/export/importもconsultation stateを同じvalidatorで扱う。現行codecが実際に受理する範囲（未対応のledgerを含む）は§31のProduction statusを参照。
 
 ### 20.3 Atomic formal turn commit — #270 completed baseline
 
@@ -741,7 +741,7 @@ final Plan saveは#51 server authorityを通る。
 
 ReviewDecision/PromotionReceiptはhistory。
 
-Plan保存前のstrategy変更はStable V5 normal correction/lifecycleでaffected planning stateをinvalidate/recompute。
+Plan保存前のstrategy変更は現行VNextの通常のcorrection/lifecycleでaffected planning stateをinvalidate/recompute。
 
 Plan保存後はnormal Plan edit/correction ownerが変更する。
 
@@ -1021,7 +1021,7 @@ ownerが未提供の能力を#246側で複製して埋めない。
 - answer purpose call
 - consultation persistence
 - presentation + machine-state atomic commit
-- promotion into Stable V5
+- promotion into the current VNext planning contribution
 - Real API / Browser regression
 
 **Production status (#246, 2026-12-06):** VNext answers consultations after its native interpretation only when there is no actionable planning input or open interaction. A strict purpose call and validated advice answer use the same provider client (durable job journals both). The answer is displayed; a bounded typed proposal and its explicit UI review are persisted in the VNext checkpoint (PR #1189 and preceding slices), including withdrawal of proposals derived from forgotten memory. A consultation does not mutate planning facts or create previews or saved plans. A failed or refused consultation keeps the existing planning/failure path.
