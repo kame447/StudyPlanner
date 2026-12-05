@@ -1,7 +1,10 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type {
+  AdviceOption,
+  ContextFingerprint,
   ContextSourceEnvelope,
+  ProposalAnswer,
   DeterministicSignal,
   RequestTemporalContext,
 } from './contracts';
@@ -11,7 +14,10 @@ import {
   sameContextFingerprint,
   validateContextSourceEnvelope,
 } from './context';
-import { evaluatePromotionCoverage } from './promotion';
+import { evaluatePromotionCoverage, prepareApprovedPromotionScope } from './promotion';
+import { CONSULTATION_NO_FRESHNESS_FINGERPRINT } from './persistence';
+import { applyReviewDecision, commitAdviceProposal, createConsultationSession } from './state';
+import { withdrawProposalsDerivedFrom } from './storage';
 import { resolveTemporalCandidate } from './temporal';
 
 const temporalContext: RequestTemporalContext = {
@@ -218,10 +224,100 @@ describe('learning consultation promotion coverage', () => {
     });
   });
 
+  it('retains structural error precedence even when a planning-relevant item is blocked', () => {
+    const blocked = { recommendationKey: 'option-0:recommendation-0', disposition: 'blocked', reason: 'unresolved' } as const;
+    expect(evaluatePromotionCoverage(recommendations, [blocked])).toMatchObject({ promotable: false, reason: 'incomplete_promotion_coverage' });
+    expect(evaluatePromotionCoverage(recommendations, [blocked, blocked])).toMatchObject({ promotable: false, reason: 'duplicate_recommendation_disposition' });
+    expect(evaluatePromotionCoverage(recommendations, [blocked, { ...blocked, recommendationKey: 'unknown' }]))
+      .toMatchObject({ promotable: false, reason: 'unknown_recommendation_disposition' });
+    expect(evaluatePromotionCoverage([recommendations[0], recommendations[0]], [blocked]))
+      .toMatchObject({ promotable: false, reason: 'duplicate_recommendation_key' });
+  });
+
   it('allows promotion only after complete non-blocking accounting', () => {
     expect(evaluatePromotionCoverage(recommendations, [
       { recommendationKey: 'option-0:recommendation-0', disposition: 'mapped', reason: null },
       { recommendationKey: 'option-0:recommendation-1', disposition: 'advisory_only', reason: null },
     ])).toMatchObject({ promotable: true });
+  });
+});
+
+describe('approved promotion scope', () => {
+  const owner = { ownerId: 'student-1', conversationId: 'weekly-1' };
+  const fingerprint = buildContextFingerprint({
+    requestTemporalContext: temporalContext, sources: [source()], deterministicSignals: [signal],
+    evidenceDigests: [], materialBindingBasis: [],
+  });
+  const option = (title: string): AdviceOption => ({
+    title, strategySummary: title, tradeoffs: [],
+    recommendations: [{ recommendationKind: 'study_method', rationale: title, assumptionRefs: [], evidenceRefs: [], uncertainty: 'low' }],
+  });
+  const answer: ProposalAnswer = {
+    schemaVersion: 'learning-consultation-answer.v1', kind: 'proposal', userFacingAnswer: '学習方針の案',
+    options: [option('語彙を先に進める'), option('文法を先に進める')], assumptions: [], overallUncertainty: 'low',
+  };
+  function approved(targetScope: Parameters<typeof applyReviewDecision>[1]['decision']['targetScope'],
+    storedFingerprint: ContextFingerprint = fingerprint, proposalAnswer = answer) {
+    const initial = createConsultationSession({ ...owner, consultationId: 'consultation-1' });
+    const proposed = commitAdviceProposal(initial, {
+      adviceId: 'advice-1', expectedConsultationRevision: 0, sourceQuestionTurnId: 'turn-1',
+      answer: proposalAnswer, contextFingerprint: storedFingerprint, createdAt: temporalContext.currentDateTime,
+    });
+    if (!proposed.accepted) throw new Error(proposed.reason);
+    const reviewed = applyReviewDecision(proposed.state, { ...owner, decision: {
+      decisionId: 'review-1', consultationId: initial.consultationId, targetAdviceId: 'advice-1',
+      expectedAdviceRevision: 1, expectedConsultationRevision: 1, targetScope, action: 'approve',
+      feedback: null, sourceTurnId: 'ui-review', decidedAt: temporalContext.currentDateTime,
+    } });
+    if (!reviewed.accepted) throw new Error(reviewed.reason);
+    return reviewed.state;
+  }
+  const request = { ...owner, expectedConsultationRevision: 2, currentFingerprint: fingerprint };
+
+  it('selects just the adopted option, or the sole option for a whole-proposal approval, without changing state', () => {
+    const state = approved({ kind: 'option', optionIndex: 1 });
+    const before = structuredClone(state);
+    expect(prepareApprovedPromotionScope(state, request)).toMatchObject({
+      ready: true, optionIndex: 1, option: answer.options[1], decision: { decisionId: 'review-1' },
+    });
+    expect(state).toEqual(before);
+    const single = approved({ kind: 'proposal' }, fingerprint, { ...answer, options: [answer.options[0]] });
+    expect(prepareApprovedPromotionScope(single, request)).toMatchObject({ ready: true, optionIndex: 0, option: answer.options[0] });
+    expect(prepareApprovedPromotionScope(approved({ kind: 'proposal' }), request))
+      .toEqual({ ready: false, reason: 'ambiguous_approved_option' });
+  });
+
+  it('requires current owner evidence; matching the old no-freshness placeholder or a short digest is not enough', () => {
+    const state = approved({ kind: 'option', optionIndex: 0 });
+    expect(prepareApprovedPromotionScope(state, { ...request, currentFingerprint: null }))
+      .toEqual({ ready: false, reason: 'non_revalidatable_advice' });
+    const old = approved({ kind: 'option', optionIndex: 0 }, CONSULTATION_NO_FRESHNESS_FINGERPRINT);
+    expect(prepareApprovedPromotionScope(old, { ...request, currentFingerprint: CONSULTATION_NO_FRESHNESS_FINGERPRINT }))
+      .toEqual({ ready: false, reason: 'non_revalidatable_advice' });
+    expect(prepareApprovedPromotionScope(state, { ...request, currentFingerprint: { ...fingerprint, canonicalBasis: 'changed-owner-basis' } }))
+      .toEqual({ ready: false, reason: 'stale_advice' });
+  });
+
+  it('does not convert a different owner, stale revision, unapproved or withdrawn advice, or a previously claimed decision', () => {
+    const state = approved({ kind: 'option', optionIndex: 0 });
+    expect(prepareApprovedPromotionScope(state, { ...request, ownerId: 'another-student' }))
+      .toEqual({ ready: false, reason: 'owner_or_conversation_mismatch' });
+    expect(prepareApprovedPromotionScope(state, { ...request, expectedConsultationRevision: 1 }))
+      .toEqual({ ready: false, reason: 'stale_consultation_revision' });
+    const next = commitAdviceProposal(state, {
+      adviceId: 'advice-2', expectedConsultationRevision: state.revision, sourceQuestionTurnId: 'turn-2',
+      answer, contextFingerprint: fingerprint, createdAt: temporalContext.currentDateTime,
+    });
+    if (!next.accepted) throw new Error(next.reason);
+    expect(prepareApprovedPromotionScope(next.state, { ...request, expectedConsultationRevision: next.state.revision }))
+      .toEqual({ ready: false, reason: 'no_active_approved_advice' });
+    const derived = { ...state, proposals: state.proposals.map(proposal => ({ ...proposal, derivedFromRecordIds: ['memory-1'] })) };
+    const withdrawn = withdrawProposalsDerivedFrom(derived, new Set(['memory-1']), temporalContext.currentDateTime).state;
+    expect(prepareApprovedPromotionScope(withdrawn, { ...request, expectedConsultationRevision: withdrawn.revision }))
+      .toEqual({ ready: false, reason: 'no_active_approved_advice' });
+    const claimed = { ...state, promotionOperations: [{ operationId: 'operation-1', sourceDecisionId: 'review-1',
+      targetAdviceId: 'advice-1', expectedAdviceRevision: 1, expectedConsultationRevision: state.revision, expectedFingerprint: fingerprint }] };
+    expect(prepareApprovedPromotionScope(claimed, request))
+      .toEqual({ ready: false, reason: 'promotion_already_claimed' });
   });
 });

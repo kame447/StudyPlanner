@@ -2,7 +2,7 @@
 // Two small provider calls, only for a turn VNext's own reading found nothing to plan in: a strict turn-purpose
 // classification, then a strict advice answer. The model reads meaning; this module never reads Japanese, and the
 // answer is checked by the consultation contracts (validators, exact keys, no evidence it was not given).
-// The advice is shown text only: it is never a user fact, an approved strategy, a preview or a saved plan.
+// The provider returns presentation text and a validated proposal for the session to store/review; neither is a user fact, preview or saved plan.
 // Tests: weeklyPlanningVNextConsultation.test.ts (requests, validation, failures), the session test (routing).
 import type { OpenAiCompatibleClient, JsonSchemaResponseFormat } from '../../../../services/ai/openAiCompatibleClientTypes';
 import type { ProposalAnswer } from '../../consultation/contracts';

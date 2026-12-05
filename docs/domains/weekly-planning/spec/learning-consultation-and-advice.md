@@ -654,7 +654,7 @@ reload後に根拠を再構成不能ならnon_revalidatable。
 
 Advice approvalから直接scheduler blockを生成しない。
 
-approved scopeをnormal Stable V5 planning contributionへ変換する。
+approved scopeを現行VNextの通常planning contributionへ変換する。歴史的なStable V5の設計を別のruntimeとして復活させない。
 
 ### 19.1 Coverage
 
@@ -698,7 +698,7 @@ unknown field、malformed revision、dangling reference、lineage cycle、duplic
 
 v1 sessionからはempty consultation stateへidempotent migration。assistant proseからfake proposalを作らない。
 
-clear/reset/export/importもconsultation stateを同じvalidatorで扱う。
+clear/reset/export/importもconsultation stateを同じvalidatorで扱う。現行codecが実際に受理する範囲（未対応のledgerを含む）は§31のProduction statusを参照。
 
 ### 20.3 Atomic formal turn commit — #270 completed baseline
 
@@ -741,7 +741,7 @@ final Plan saveは#51 server authorityを通る。
 
 ReviewDecision/PromotionReceiptはhistory。
 
-Plan保存前のstrategy変更はStable V5 normal correction/lifecycleでaffected planning stateをinvalidate/recompute。
+Plan保存前のstrategy変更は現行VNextの通常のcorrection/lifecycleでaffected planning stateをinvalidate/recompute。
 
 Plan保存後はnormal Plan edit/correction ownerが変更する。
 
@@ -1021,12 +1021,13 @@ ownerが未提供の能力を#246側で複製して埋めない。
 - answer purpose call
 - consultation persistence
 - presentation + machine-state atomic commit
-- promotion into Stable V5
+- promotion into the current VNext planning contribution
 - Real API / Browser regression
 
-**Production status (first slice, #246):** the VNext session answers a consultation with advice, without persistence or review. Only a turn whose VNext reading found nothing to plan, or only named tasks and their study context (no quantity, time, effort, date or relation), reaches the check (intent discuss/unknown, no act, answer, study record, open question or shown preview); a consultation drops that turn's task names, any other purpose keeps them, so ActiveInteraction is respected by exclusion. A strict turn-purpose call, then a strict advice answer validated by the Phase 1A validators (proposal or clarification only, no evidence reference, exact keys), run through the same provider client as the turn (the durable job journals both). The reply is shown text and conversation context only: it is not a graph fact, an `AdviceProposal`, a review target, a preview or a save, and a proposal carries an application notice saying so. A refused answer (outside the contract) or a failed call in the browser leaves the turn on the planning path unchanged; in the durable job a provider failure stops all dispatch (existing rule), so the turn ends with the renderer's technical-stop reply, nothing planned. Not done: the classification runs after the native reading (one extra call on those turns), no `AdviceProposal` persistence/review/adoption/promotion, no owner-domain context beyond the stated task titles and confirmed memory, no freshness fingerprint, and no Real API Japanese evaluation yet. Code: `vnext/application/weeklyPlanningVNextConsultation.ts`, the branch in `weeklyPlanningVNextExperimentalSession.ts`.
+**Production status (#246, 2026-12-06):** VNext answers consultations after its native interpretation only when there is no actionable planning input or open interaction. A strict purpose call and validated advice answer use the same provider client (durable job journals both). The answer is displayed; a bounded typed proposal and its explicit UI review are persisted in the VNext checkpoint (PR #1189 and preceding slices), including withdrawal of proposals derived from forgotten memory. A consultation does not mutate planning facts or create previews or saved plans. A failed or refused consultation keeps the existing planning/failure path.
 
-#270のatomic boundaryは利用可能である。Phase 1Cではこれを迂回してpost-commit callbackへAdviceProposal保存を足さない。production consultation wiring自体は引き続き#246の未完了scopeである。
+The stored proposal currently has a no-freshness sentinel; owner-domain source bindings, authoritative fingerprint reconstruction, promotion operations/receipts and pending consultation clarification are not supported by the persisted codec. An adopted option is therefore not yet eligible for formal promotion. The pure promotion preflight resolves the active approved option and rejects absent/stale freshness evidence; the coverage gate accounts for each recommendation without repeated scans. This is not runtime promotion or a save. Remaining: owner-domain resolution/freshness, mapping into the existing VNext contribution/atomic commit and independent final preview/save approval, durable operation/receipt lifecycle and real Japanese API evaluation. The existing #270 atomic boundary must not be bypassed by a separate best-effort write.
+
 
 ### Phase 2+
 
