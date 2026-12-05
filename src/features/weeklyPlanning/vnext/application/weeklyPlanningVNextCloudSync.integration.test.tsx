@@ -142,6 +142,28 @@ describe('VNext actual application with shared conversation storage', () => {
     expect(second.current!.chat.index.activeChatId).not.toBe(previousId);
     expect(second.current!.chat.index.chats.some(chat => chat.id === previousId)).toBe(true);
   });
+  it('binds a fresh owned conversation when a blank chat moves to the next calendar week', async () => {
+    const a = device(); const ref = await mount(a); await waitSynced(ref);
+    await act(async () => { await ref.current!.submitTurn('数学60分の計画'); }); await waitSynced(ref);
+    const original = ref.current!.getModuleRecoveryBinding()!;
+    await act(async () => { ref.current!.startConversation(); });
+    const blank = ref.current!.getModuleRecoveryBinding()!;
+    expect(blank.chatId).not.toBe(original.chatId);
+    expect(ref.current!.chat.index.chats.find(chat => chat.id === blank.chatId)?.weekStartDate).toBeNull();
+    await act(async () => { mounted!.update(<Harness ref={ref} input={{ ...a.input, selectedDate: '2026-11-09' }} services={a.services} />); });
+    const moved = ref.current!.getModuleRecoveryBinding()!;
+    expect(moved.chatId).toBe(blank.chatId);
+    expect(moved.weekStartDate).toBe('2026-11-09');
+    expect(moved.conversationId).toMatch(/^vnext-conversation-/);
+    expect(moved.conversationId).not.toBe(original.conversationId);
+    expect(ref.current!.state.messages).toEqual([]);
+    await act(async () => { expect((await ref.current!.submitTurn('次の週も数学60分')).accepted).toBe(true); });
+    await waitSynced(ref);
+    const stored = (await a.local.listOwner(OWNER)).find(row => row.scope.chatId === moved.chatId);
+    expect(stored?.scope.conversationId).toBe(moved.conversationId);
+    expect(stored?.scope.weekStartDate).toBe(moved.weekStartDate);
+    expect(a.savedPlan).not.toHaveBeenCalled(); expect(a.savedActuals).not.toHaveBeenCalled();
+  });
   it('persists post-migration UI changes to IndexedDB without writing the old localStorage snapshot', async () => {
     const a = device(); const ref = await mount(a);
     await act(async () => { await ref.current!.submitTurn('数学60分の計画'); });

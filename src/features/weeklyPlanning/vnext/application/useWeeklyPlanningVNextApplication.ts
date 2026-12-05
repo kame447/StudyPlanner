@@ -14,7 +14,7 @@ import { useWeeklyPlanningPersonalization } from '../../personalization/WeeklyPl
 import { isPlannerDataReadyForOwner } from '../../../../domain/plannerDataReadAuthority';
 import type { WeeklyPlanningAction, PlanningState } from '../../types';
 import { createAiPlanningChatSessionWithStore } from '../../chat/aiPlanningChatSession';
-import { hasStoredAiPlanningChatIndex, readAiPlanningChatSnapshotRaw, saveAiPlanningChatSearchText } from '../../chat/aiPlanningChatStore';
+import { hasStoredAiPlanningChatIndex, readAiPlanningChatSnapshotRaw, saveAiPlanningChatSearchText, type AiPlanningChatRecord } from '../../chat/aiPlanningChatStore';
 import { createWeeklyPlanningVNextLocalSession, type WeeklyPlanningVNextLocalSession, type WeeklyPlanningActualSaveAttempt } from './weeklyPlanningVNextLocalSession';
 import { createWeeklyPlanningVNextRuntimeGateway, readWeeklyPlanningVNextDurableReceipt, removeForgottenRecordFromVNextDurableReceipt } from './weeklyPlanningVNextRuntimeGateway';
 import { subscribeUserPlanningContextForgottenV1 } from '../../../userPlanningContext/userPlanningContextSyncEvents';
@@ -185,6 +185,19 @@ export function useWeeklyPlanningVNextApplication(
     captureReadback();
     redraw(value => value + 1);
   }
+  function prepareBlank(record: AiPlanningChatRecord) {
+    if (!runtime.ready || runtime.state.pendingTurn || runtime.state.pendingApproval) return null;
+    // Blank chats follow the selected calendar and must acquire a real owned session
+    // before the generic chat index can authorize a checkpoint or a turn.
+    const weekStartDate = week;
+    try {
+      const local = createWeeklyPlanningVNextLocalSession({ ownerId, weekStartDate, storage: services.storage,
+        chatId: record.id, legacyV5Raw: null });
+      const loaded = local.load();
+      return () => install({ ownerId, weekStartDate, conversationId: loaded.conversationId,
+        planningState: loaded.state, savedAt: services.now(), local });
+    } catch { return null; }
+  }
   const chat = useMemo(() => createAiPlanningChatSessionWithStore<Snapshot>(ownerId, {
     isCurrent: () => active.current === runtime,
     isBusy: () => Boolean(runtime.state.pendingTurn || runtime.state.pendingApproval),
@@ -198,16 +211,8 @@ export function useWeeklyPlanningVNextApplication(
         planningState: state, savedAt: services.now(), local: runtime.local };
     },
     prepareImport: snapshot => () => install(snapshot),
-    prepareNew: record => {
-      if (!runtime.ready || runtime.state.pendingTurn || runtime.state.pendingApproval) return null;
-      // A new chat follows the calendar, not the historical week of a restored conversation.
-      const weekStartDate = week;
-      const local = createWeeklyPlanningVNextLocalSession({ ownerId, weekStartDate, storage: services.storage,
-        chatId: record.id, legacyV5Raw: null });
-      const loaded = local.load();
-      return () => install({ ownerId, weekStartDate, conversationId: loaded.conversationId,
-        planningState: loaded.state, savedAt: services.now(), local });
-    },
+    prepareNew: prepareBlank,
+    prepareStoredBlank: prepareBlank,
     changed: () => redraw(value => value + 1),
   }, {
     load: (_owner, record) => {
