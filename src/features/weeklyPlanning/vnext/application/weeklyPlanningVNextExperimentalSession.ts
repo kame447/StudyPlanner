@@ -483,8 +483,7 @@ export async function submitWeeklyPlanningVNextExperimentalTurn(params: {
     const recordOnly = (readings.length > 0 || question !== null || restDays.length > 0) && isEmpty(interpretation.delta)
       && !interpretation.conversationActs?.length && interpretation.answer === null;
     if (recordOnly) {
-      const { changed, alreadySaved } = applied;
-      const removedCount = priorRecords.filter(record => !nextRecords.some(next => next.id === record.id)).length;
+      const { changed, alreadySaved, removedCount } = applied;
       const reply = vnextStudyRecordReply({ alreadySaved, changed, removedCount, all: nextRecords, question, restDays: applied.restDays });
       const raw = serializeWeeklyPlanningVNextSessionCheckpoint({
         ownerId: scope.ownerId, weekStartDate: scope.weekStartDate, conversationId: scope.conversationId,
