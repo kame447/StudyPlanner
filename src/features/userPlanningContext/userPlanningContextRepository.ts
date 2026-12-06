@@ -1,5 +1,6 @@
 import {
   doc,
+  getDocFromServer,
   onSnapshot,
   runTransaction,
   type Firestore,
@@ -29,7 +30,13 @@ export interface UserPlanningContextRepositoryStateV1 {
   shared: boolean;
 }
 
+/** A server-confirmed owner snapshot, not a prompt projection or a local cache. */
+export type CurrentUserPlanningContextReadV1 =
+  | { status: 'available'; state: UserPlanningContextRepositoryStateV1 }
+  | { status: 'unavailable'; reason: 'not_shared' | 'missing' | 'not_current' | 'invalid' | 'read_failed' };
+
 export interface UserPlanningContextRepositoryV1 {
+  readCurrent(ownerId: string): Promise<CurrentUserPlanningContextReadV1>;
   initialize(
     ownerId: string,
     localSnapshot: UserPlanningContextSnapshotV1,
@@ -231,6 +238,23 @@ class FirestoreUserPlanningContextRepositoryV1 implements UserPlanningContextRep
     return doc(this.db, COLLECTION_NAME, ownerId);
   }
 
+  async readCurrent(ownerId: string): Promise<CurrentUserPlanningContextReadV1> {
+    try {
+      const remote = await getDocFromServer(this.ref(ownerId));
+      if (remote.metadata.fromCache || remote.metadata.hasPendingWrites) {
+        return { status: 'unavailable', reason: 'not_current' };
+      }
+      // Absence is not an initialized empty memory: initialization may still need to migrate local records.
+      if (!remote.exists()) return { status: 'unavailable', reason: 'missing' };
+      const parsed = parseCloudDocument(remote.data(), ownerId);
+      return parsed
+        ? { status: 'available', state: stateFromDocument(parsed) }
+        : { status: 'unavailable', reason: 'invalid' };
+    } catch {
+      return { status: 'unavailable', reason: 'read_failed' };
+    }
+  }
+
   async initialize(
     ownerId: string,
     localSnapshot: UserPlanningContextSnapshotV1,
@@ -362,6 +386,10 @@ class FirestoreUserPlanningContextRepositoryV1 implements UserPlanningContextRep
 }
 
 class LocalOnlyUserPlanningContextRepositoryV1 implements UserPlanningContextRepositoryV1 {
+  async readCurrent(): Promise<CurrentUserPlanningContextReadV1> {
+    return { status: 'unavailable', reason: 'not_shared' };
+  }
+
   async initialize(
     _ownerId: string,
     localSnapshot: UserPlanningContextSnapshotV1,
