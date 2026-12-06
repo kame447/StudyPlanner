@@ -258,8 +258,9 @@ describe('explicit local VNext runtime and shared V5 approval', () => {
     const discuss: WeeklyPlanningVNextInterpretation = { status: 'interpreted', planningIntent: 'discuss', answer: null,
       delta: { add: [], patch: [], remove: [], relate: [], defer: [] }, metrics: { calls: 1, repairs: 0, latencyMs: 1 } };
     afterEach(() => resetUserPlanningContextRuntimeForTestV1());
-    async function withAdvice() {
+    async function withAdvice(readCurrentMemory?: WeeklyPlanningVNextLocalApplicationServices['readCurrentMemory']) {
       const f = fixture(() => async () => discuss);
+      f.services.readCurrentMemory = readCurrentMemory;
       f.services.consultation = () => ({ classify: async () => 'learning_consultation' as const,
         answer: async () => ({ kind: 'proposal' as const, text: `${advice.userFacingAnswer}\n\n※これは助言です。`, proposal: advice }) });
       const ref = createRef<WeeklyPlanningApplication>();
@@ -284,6 +285,30 @@ describe('explicit local VNext runtime and shared V5 approval', () => {
       expect(local().readCheckpoint()!.vnext.consultation!.reviewDecisions).toHaveLength(1);
       expect(save).not.toHaveBeenCalled();
       expect(local().readCheckpoint()!.vnext.preview).toBeNull();
+    });
+
+    it('reads the owner memory once on concurrent adoption clicks and keeps changed advice unadopted', async () => {
+      const snapshot = { version: USER_PLANNING_CONTEXT_STORAGE_VERSION, ownerId: OWNER, updatedAt: NOW, records: [{
+        id: 'goal-1', ownerId: OWNER, kind: 'study_goal' as const, label: '志望校', value: '合格', dateExpression: null,
+        observedDate: '2026-11-01', resolvedDate: null, sourceText: '合格したい', sourceConversationId: 'c', sourceTurnId: 't',
+        recordedAt: '2026-11-01T09:00:00.000Z', status: 'active' as const, origin: 'user_confirmed' as const }] };
+      hydrateUserPlanningContextSnapshotV1(snapshot);
+      const read = vi.fn<NonNullable<WeeklyPlanningVNextLocalApplicationServices['readCurrentMemory']>>().mockResolvedValue({
+        status: 'available', state: { shared: true, revision: 2,
+          snapshot: { ...snapshot, records: [{ ...snapshot.records[0], status: 'historical' }] } } });
+      const { ref, local, save } = await withAdvice(read);
+      expect(local().readCheckpoint()!.vnext.consultation!.proposals[0].derivedFromRecordIds).toEqual(['goal-1']);
+      expect(read).not.toHaveBeenCalled();
+      await act(async () => { await Promise.all([ref.current!.reviewAdvice!('approve'), ref.current!.reviewAdvice!('approve')]); });
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledWith(OWNER, expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/));
+      expect(ref.current!.pendingAdvice).toMatchObject({ status: 'reviewable' });
+      expect(local().readCheckpoint()!.vnext.consultation!.reviewDecisions).toEqual([]);
+      expect(ref.current!.state.messages.some(message => message.content.includes('この助言は採用していません'))).toBe(true);
+      expect(save).not.toHaveBeenCalled();
+      await act(async () => { await ref.current!.reviewAdvice!('dismiss'); });
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(ref.current!.pendingAdvice).toBeNull();
     });
 
     it('declining hides the advice and records the decision', async () => {
