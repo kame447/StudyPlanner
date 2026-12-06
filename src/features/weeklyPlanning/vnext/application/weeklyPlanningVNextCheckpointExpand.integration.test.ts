@@ -12,6 +12,7 @@ import {
 import {
   parseWeeklyPlanningVNextSessionCheckpoint as parseExpand,
   serializeWeeklyPlanningVNextSessionCheckpoint,
+  trySerializeWeeklyPlanningVNextSessionCheckpoint,
 } from './weeklyPlanningVNextSessionCheckpoint';
 import { CONSULTATION_NO_FRESHNESS_FINGERPRINT, applyReviewDecision, commitAdviceProposal, createConsultationSession } from '../../consultation';
 
@@ -162,6 +163,13 @@ describe('consultation field in the expanded checkpoint (#246 slice 3, reader on
     expect(serialize(oversized)).toBeNull();
     expect(serialize({ ...consultation, ownerId: 'someone-else' })).toBeNull();
     expect(serialize({ ...consultation, conversationId: 'other' })).toBeNull();
+    const checkpoint = { ...scope, conversationId: 'expand-conversation', savedAt: '2026-11-02T09:00:00.000Z',
+      vnext: { ...emptyBase().vnext, consultation } };
+    expect(trySerializeWeeklyPlanningVNextSessionCheckpoint(checkpoint)).toEqual({ status: 'serialized', raw: serialize(consultation) });
+    expect(trySerializeWeeklyPlanningVNextSessionCheckpoint({ ...checkpoint, vnext: { ...checkpoint.vnext, consultation: oversized } }))
+      .toEqual({ status: 'invalid_consultation' });
+    expect(trySerializeWeeklyPlanningVNextSessionCheckpoint({ ...checkpoint, vnext: { ...checkpoint.vnext,
+      messages: [{ role: 'user', content: 'あ'.repeat(1024 * 1024) }] } })).toEqual({ status: 'too_large' });
   });
 
   it('keeps an approved consultation (a review decision) readable', () => {

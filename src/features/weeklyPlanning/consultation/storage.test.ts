@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ConsultationSessionState, ProposalAnswer } from './contracts';
-import { CONSULTATION_MAX_PROPOSALS, CONSULTATION_MAX_PROPOSAL_BYTES, CONSULTATION_WITHDRAWN_ANSWER, validateConsultationSessionState } from './persistence';
+import { CONSULTATION_MAX_PROPOSALS, CONSULTATION_WITHDRAWN_ANSWER, validateConsultationSessionState } from './persistence';
 import { applyReviewDecision } from './state';
-import { closeConsultation, commitStoredAdvice, trimConsultationHistory, withdrawProposalsDerivedFrom } from './storage';
+import { closeConsultation, prepareStoredAdvice, trimConsultationHistory, withdrawProposalsDerivedFrom } from './storage';
 
 const scope = { ownerId: 'owner-1', conversationId: 'conversation-1' };
 const answer = (text: string): ProposalAnswer => ({ schemaVersion: 'learning-consultation-answer.v1', kind: 'proposal', userFacingAnswer: text, assumptions: [],
@@ -10,7 +10,7 @@ const answer = (text: string): ProposalAnswer => ({ schemaVersion: 'learning-con
     assumptionRefs: [], evidenceRefs: [], uncertainty: 'low' }] }] });
 const at = (second: number) => new Date(Date.UTC(2026, 10, 8, 9, 0, second)).toISOString();
 const commit = (prior: ConsultationSessionState | undefined, second: number, derived: string[] = []) =>
-  commitStoredAdvice(prior, { ...scope, answer: answer(`助言${second}`), derivedFromRecordIds: derived, now: at(second) })!;
+  prepareStoredAdvice(prior, { ...scope, answer: answer(`助言${second}`), derivedFromRecordIds: derived, now: at(second) })!;
 const valid = (state: ConsultationSessionState) => validateConsultationSessionState(state, scope).ok;
 
 describe('stored advice transitions (#246 slice 3)', () => {
@@ -34,8 +34,7 @@ describe('stored advice transitions (#246 slice 3)', () => {
     expect(trimConsultationHistory(state)).toBe(state);
   });
 
-  it('refuses to store a proposal over the size bound, and a closed consultation starts a fresh one', () => {
-    expect(commitStoredAdvice(undefined, { ...scope, answer: answer('あ'.repeat(CONSULTATION_MAX_PROPOSAL_BYTES)), derivedFromRecordIds: [], now: at(1) })).toBeNull();
+  it('starts a fresh consultation after the previous one closes', () => {
     const first = commit(undefined, 1);
     const closed = closeConsultation(first);
     expect(closed).toMatchObject({ lifecycle: 'closed', activeAdviceId: null });

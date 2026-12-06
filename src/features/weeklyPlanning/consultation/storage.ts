@@ -3,7 +3,6 @@
 import type { ConsultationSessionState, ProposalAnswer } from './contracts';
 import {
   CONSULTATION_MAX_PROPOSALS, CONSULTATION_NO_FRESHNESS_FINGERPRINT, CONSULTATION_WITHDRAWN_ANSWER,
-  validateConsultationSessionState,
 } from './persistence';
 import { commitAdviceProposal, createConsultationSession } from './state';
 
@@ -28,10 +27,10 @@ export function closeConsultation(state: ConsultationSessionState): Consultation
 }
 
 /**
- * The consultation after a proposal was shown: a new proposal on the active consultation, or on a fresh one when the
- * last was closed. Null when the proposal cannot be stored (over the size bound) or the result would not read back.
+ * Prepare a candidate after a proposal was shown: a new proposal on the active consultation, or on a fresh one when
+ * the last was closed. Null on a rejected transition. The checkpoint writer validates the candidate before storage.
  */
-export function commitStoredAdvice(prior: ConsultationSessionState | undefined, params: {
+export function prepareStoredAdvice(prior: ConsultationSessionState | undefined, params: {
   ownerId: string; conversationId: string; answer: ProposalAnswer; derivedFromRecordIds: readonly string[]; now: string;
 }): ConsultationSessionState | null {
   const base = prior && prior.lifecycle === 'active' ? prior : createConsultationSession({
@@ -42,10 +41,8 @@ export function commitStoredAdvice(prior: ConsultationSessionState | undefined, 
   if (!result.accepted) return null;
   const derived = [...new Set(params.derivedFromRecordIds)].slice(0, 30);
   const leafId = result.state.activeAdviceId;
-  const state = trimConsultationHistory({ ...result.state, proposals: result.state.proposals.map(proposal =>
+  return trimConsultationHistory({ ...result.state, proposals: result.state.proposals.map(proposal =>
     proposal.adviceId === leafId && derived.length ? { ...proposal, derivedFromRecordIds: derived } : proposal) });
-  // The checkpoint validator owns the active-leaf and serialized proposal size checks.
-  return validateConsultationSessionState(state, { ownerId: params.ownerId, conversationId: params.conversationId }).ok ? state : null;
 }
 
 /** Proposals written from a forgotten record keep none of their words; reviews already decided stay as history. */
