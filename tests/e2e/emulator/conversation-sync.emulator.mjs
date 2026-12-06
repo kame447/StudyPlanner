@@ -181,15 +181,14 @@ test('pending edits reach the other device exactly once after reconnect without 
   const edit = '地理も30分あります。';
   await signIn(page);
   await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
-  // Synced sessions live in IndexedDB, so a fresh device has no legacy .ui
-  // localStorage key for the week helper. Use the hydrated chat index instead.
-  const { index } = await inspect(page);
-  const plannerWeek = index.chats.find(chat => chat.id === index.activeChatId)?.weekStartDate;
-  await goToTargetPlannerWeek(page, { plannerWeek });
   // A separate chat keeps this case independent of the preceding conflict case.
   await page.getByLabel('チャット一覧を開く').click();
   await page.getByRole('button', { name: '新しいチャット', exact: true }).click();
   await expect(page.locator('.ai-planning-message-row')).toHaveCount(0);
+  // A blank chat follows the selected calendar, not the previous chat's week.
+  // Read its rendered week and select a future day after creating it.
+  await goToTargetPlannerWeek(page);
+  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
   await message(page, firstMessage); await completePlan(request);
   await expect(page.locator('.ai-planning-plan-card')).toBeVisible();
   await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });

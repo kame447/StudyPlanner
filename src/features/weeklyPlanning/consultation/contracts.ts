@@ -55,9 +55,12 @@ export interface DeterministicSignal {
   calculationVersion: string;
 }
 
+/** The source-owned basis used for freshness, without prompt items or read timestamps. */
+export type ContextSourceBinding = Readonly<Omit<ContextSourceEnvelope, 'items' | 'observedAt'>>;
+
 export interface ContextFingerprintInput {
   requestTemporalContext: RequestTemporalContext;
-  sources: readonly ContextSourceEnvelope[];
+  sources: readonly ContextSourceBinding[];
   deterministicSignals: readonly DeterministicSignal[];
   evidenceDigests: readonly string[];
   materialBindingBasis: readonly string[];

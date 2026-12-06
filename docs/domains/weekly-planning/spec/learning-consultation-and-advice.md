@@ -536,6 +536,11 @@ fingerprintは実際にconsumedしたdependencyだけから作る。
 
 prompt text自体をfingerprintのSSOTにしない。
 
+source依存の再読取時は、回答前にapplicationが実際に消費したsource identity集合を固定する。
+同じ集合をownerの再読取結果から選び、本文/itemsと観測時刻を除いたsource bindingを比較用fingerprintへ渡す。
+消費済みsourceの欠落・重複・不正なread・現在性なしは再検証不能とし、未消費sourceは比較へ混ぜない。
+これはsource照合のpure contractであり、owner readの実行・権限確認、時間/evidence/signal/materialの再検証、正式保存を代替しない。
+
 ### 13.1 Commit-time freshness
 
 ```text
