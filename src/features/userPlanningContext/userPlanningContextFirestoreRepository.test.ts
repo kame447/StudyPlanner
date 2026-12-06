@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { selectUserPlanningContextCandidatesV2 } from './userPlanningContextPromptSelectionV2Core';
 import {
   createEmptyUserPlanningContextSnapshotV1,
   USER_PLANNING_CONTEXT_CLOUD_SCHEMA_VERSION,
@@ -139,10 +140,10 @@ describe('read-only current owner memory', () => {
   it('reads one owner document per snapshot, returns its revision and preserves revocation without writes', async () => {
     const repo = await repository();
     fake.data = cloudDocument();
-    const initial = await repo.readCurrent(OWNER);
+    const initial = await repo.readCurrent(OWNER, '2026-08-28');
     expect(initial).toMatchObject({ status: 'available', state: { revision: 3, shared: true, snapshot: { ownerId: OWNER, records: [record()] } } });
     fake.data = cloudDocument({ revision: 4 }, [record({ status: 'revoked', value: null, sourceText: 'user-settings' })]);
-    expect(await repo.readCurrent(OWNER)).toMatchObject({ status: 'available', state: { revision: 4, snapshot: { records: [{ status: 'revoked', value: null }] } } });
+    expect(await repo.readCurrent(OWNER, '2026-08-28')).toMatchObject({ status: 'available', state: { revision: 4, snapshot: { records: [{ status: 'revoked', value: null }] } } });
     expect(fake.serverRead.mock.calls).toEqual([
       [{ collection: 'user_planning_contexts', id: OWNER }],
       [{ collection: 'user_planning_contexts', id: OWNER }],
@@ -150,11 +151,38 @@ describe('read-only current owner memory', () => {
     expect(fake.sets).toEqual([]);
   });
 
+  it('projects dated memory at each read even when the server revision did not change', async () => {
+    const repo = await repository();
+    const dated = { origin: 'user_confirmed' as const, dateExpression: '2026-08-28', resolvedDate: '2026-08-28' };
+    fake.data = cloudDocument({}, [
+      record({ ...dated, id: 'exam', kind: 'goal_event', label: '模試' }),
+      record({ ...dated, id: 'goal', label: '期限付き目標' }),
+      record({ ...dated, id: 'forgotten', label: '削除済み', status: 'revoked', value: null, sourceText: 'user-settings' }),
+    ]);
+    const stored = structuredClone(fake.data);
+    const before = await repo.readCurrent(OWNER, '2026-08-28');
+    const after = await repo.readCurrent(OWNER, '2026-08-29');
+    expect(before).toMatchObject({ status: 'available', state: { revision: 3, snapshot: { records: [
+      { status: 'active' }, { status: 'active' }, { status: 'revoked' },
+    ] } } });
+    expect(after).toMatchObject({ status: 'available', state: { revision: 3, snapshot: { records: [
+      { status: 'needs_review' }, { status: 'historical' }, { status: 'revoked' },
+    ] } } });
+    if (before.status !== 'available' || after.status !== 'available') throw new Error('Expected available snapshots');
+    const candidates = (records: UserPlanningContextRecordV1[]) => selectUserPlanningContextCandidatesV2({ records, scopePolicy: 'exact_only' });
+    expect(candidates(before.state.snapshot.records).map(({ record }) => record.id)).toEqual(['exam', 'goal']);
+    expect(candidates(after.state.snapshot.records)).toEqual([]);
+    expect(await repo.readCurrent(OWNER, '2026-02-30')).toEqual({ status: 'unavailable', reason: 'invalid' });
+    expect(fake.serverRead).toHaveBeenCalledTimes(3);
+    expect(fake.sets).toEqual([]);
+    expect(fake.data).toEqual(stored);
+  });
+
   it('distinguishes a successfully read empty document from an uninitialized owner', async () => {
     const repo = await repository();
-    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'missing' });
+    expect(await repo.readCurrent(OWNER, '2026-08-28')).toEqual({ status: 'unavailable', reason: 'missing' });
     fake.data = cloudDocument({}, []);
-    expect(await repo.readCurrent(OWNER)).toMatchObject({ status: 'available', state: { revision: 3, snapshot: { records: [] } } });
+    expect(await repo.readCurrent(OWNER, '2026-08-28')).toMatchObject({ status: 'available', state: { revision: 3, snapshot: { records: [] } } });
     expect(fake.serverRead).toHaveBeenCalledTimes(2);
     expect(fake.sets).toEqual([]);
   });
@@ -163,12 +191,12 @@ describe('read-only current owner memory', () => {
     const repo = await repository();
     fake.data = cloudDocument();
     fake.serverRead.mockResolvedValueOnce(serverSnapshot(true)).mockResolvedValueOnce(serverSnapshot(false, true));
-    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'not_current' });
-    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'not_current' });
+    expect(await repo.readCurrent(OWNER, '2026-08-28')).toEqual({ status: 'unavailable', reason: 'not_current' });
+    expect(await repo.readCurrent(OWNER, '2026-08-28')).toEqual({ status: 'unavailable', reason: 'not_current' });
     fake.data = cloudDocument({ ownerId: 'someone-else' });
-    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'invalid' });
+    expect(await repo.readCurrent(OWNER, '2026-08-28')).toEqual({ status: 'unavailable', reason: 'invalid' });
     fake.serverRead.mockRejectedValueOnce(new Error('offline'));
-    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'read_failed' });
+    expect(await repo.readCurrent(OWNER, '2026-08-28')).toEqual({ status: 'unavailable', reason: 'read_failed' });
     expect(fake.serverRead).toHaveBeenCalledTimes(4);
     expect(fake.sets).toEqual([]);
   });
@@ -176,7 +204,7 @@ describe('read-only current owner memory', () => {
   it('does not treat local-only memory as server-current or contact Firestore', async () => {
     fake.shared = false;
     const repo = await repository();
-    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'not_shared' });
+    expect(await repo.readCurrent(OWNER, '2026-08-28')).toEqual({ status: 'unavailable', reason: 'not_shared' });
     expect(fake.serverRead).not.toHaveBeenCalled();
     expect(fake.sets).toEqual([]);
   });
