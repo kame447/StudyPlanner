@@ -60,6 +60,8 @@ export type VNextStudyRecordResult =
       alreadySaved: VNextActualRecord[];
       /** Stated this turn and not saved as stated (new, or other minutes than the saved ones): awaiting confirmation. */
       changed: VNextActualRecord[];
+      /** Previously kept records absent from the final list (not a net count after additions). */
+      removedCount: number;
       /** Days the user said were rest days (valid, unique, ascending). */
       restDays: string[] }
   | { status: 'rejected'; errors: VNextTurnError[] };
@@ -103,6 +105,7 @@ export function applyVNextStudyRecords(params: {
     errors.push({ code: 'invalid_value', path: `studyRecords[${index}].${field}`, localId: null, factId: null });
   const next = new Map(params.records.map(record => [record.id, record]));
   const stated = new Set<string>();
+  let hadRemoval = false;
   params.readings.forEach((reading, index) => {
     const subject = reading.subject.trim();
     if (!validDate(reading.dateExpression) || reading.dateExpression > params.acceptedDate) invalid(index, 'dateExpression');
@@ -110,7 +113,7 @@ export function applyVNextStudyRecords(params: {
     if (!Number.isInteger(reading.minutes) || reading.minutes < 0 || reading.minutes > MAX_RECORD_MINUTES) invalid(index, 'minutes');
     if (errors.length) return;
     const id = vnextActualRecordId(params.ownerId, reading.dateExpression, subject);
-    if (reading.minutes === 0) { next.delete(id); stated.delete(id); return; }
+    if (reading.minutes === 0) { if (next.delete(id)) hadRemoval = true; stated.delete(id); return; }
     stated.add(id);
     // The saved document, when the application knows it, decides: same minutes is saved already, other minutes a replacement
     // still to confirm. Without it (outside the loaded range) the record keeps the status this conversation gave it.
@@ -127,13 +130,18 @@ export function applyVNextStudyRecords(params: {
   });
   if (errors.length) return { status: 'rejected', errors };
   // The user's own statement for the day wins: an unsaved record on a rest day is dropped, a saved one is never touched here.
-  for (const [id, record] of next) if (rest.includes(record.occurrenceDate) && record.status !== 'saved') { next.delete(id); stated.delete(id); }
+  for (const [id, record] of next) if (rest.includes(record.occurrenceDate) && record.status !== 'saved') { next.delete(id); stated.delete(id); hadRemoval = true; }
   const records = sortRecords([...next.values()]);
-  const before = new Map(params.records.map(record => [record.id, record]));
+  const before = new Map<string, VNextActualRecord>();
+  let removedCount = 0;
+  for (const record of params.records) {
+    before.set(record.id, record);
+    if (hadRemoval && !next.has(record.id)) removedCount++;
+  }
   const statedRecords = records.filter(record => stated.has(record.id));
   return { status: JSON.stringify(records) === JSON.stringify(sortRecords([...params.records])) ? 'noop' : 'applied', records,
     alreadySaved: statedRecords.filter(record => record.status === 'saved'),
-    changed: statedRecords.filter(record => record.status === 'pending' && before.get(record.id)?.minutes !== record.minutes), restDays: rest };
+    changed: statedRecords.filter(record => record.status === 'pending' && before.get(record.id)?.minutes !== record.minutes), removedCount, restDays: rest };
 }
 
 /** Marks exactly the named records saved; values, dates and subjects never change. */

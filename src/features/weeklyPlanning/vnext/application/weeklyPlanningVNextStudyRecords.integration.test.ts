@@ -10,7 +10,7 @@ import { createWeeklyPlanningVNextLocalSession } from './weeklyPlanningVNextLoca
 import { markWeeklyPlanningVNextActualRecordsSaved, submitWeeklyPlanningVNextExperimentalTurn,
   type WeeklyPlanningVNextExperimentalPorts, type WeeklyPlanningVNextExperimentalScope } from './weeklyPlanningVNextExperimentalSession';
 import { formatRestDaysReply, formatActualRecordMinutes, formatActualRecordRow, formatActualRecordsTotal, formatAlreadySavedActualRecordsReply, selectPendingActualRecords, sumActualRecordMinutes } from '../../application/weeklyPlanningActualRecords';
-import { savedStudyRecordMinutes, vnextActualRecordId, VNEXT_STUDY_RECORD_PENDING_PREFIX, VNEXT_STUDY_RECORD_REMOVED, VNEXT_STUDY_RECORD_CONFIRMATION_QUESTION, VNEXT_STUDY_RECORD_SAVE_GUIDE, VNEXT_STUDY_RECORD_UNCHANGED } from '../weeklyPlanningVNextStudyRecords';
+import { applyVNextStudyRecords, savedStudyRecordMinutes, vnextActualRecordId, VNEXT_STUDY_RECORD_PENDING_PREFIX, VNEXT_STUDY_RECORD_REMOVED, VNEXT_STUDY_RECORD_CONFIRMATION_QUESTION, VNEXT_STUDY_RECORD_SAVE_GUIDE, VNEXT_STUDY_RECORD_UNCHANGED } from '../weeklyPlanningVNextStudyRecords';
 import type { VNextAddFact } from '../weeklyPlanningVNextTypes';
 
 const OWNER = 'synthetic-actual-owner'; const WEEK = '2026-11-02'; const TODAY = '2026-11-03';
@@ -116,6 +116,18 @@ describe('VNext study records (#973 I2)', () => {
     expect(removed.actualRecords).toEqual([]);
     expect(removed.reply).toBe(VNEXT_STUDY_RECORD_REMOVED);
     expect(h.stored().actualRecords).toBeUndefined();
+  });
+
+  it('counts removed records independently of additions and retains saved rest-day records', () => {
+    const initial = applyVNextStudyRecords({ records: [], readings: [MON, TUE, WED], acceptedDate: TODAY, ownerId: OWNER });
+    if (initial.status === 'rejected') throw new Error('fixture rejected');
+    const records = initial.records.map(record => record.subject === '英語' ? { ...record, status: 'saved' as const } : record);
+    const result = applyVNextStudyRecords({ records, readings: [rec(MON.dateExpression, MON.subject, 0), FRI],
+      restDays: [TUE.dateExpression], acceptedDate: TODAY, ownerId: OWNER });
+    expect(result).toMatchObject({ status: 'applied', removedCount: 1 });
+    if (result.status === 'rejected') throw new Error('correction rejected');
+    expect(key(result.records)).toEqual(['2026-10-27 英語 45', '2026-10-28 現代文 30', '2026-10-30 英語 50']);
+    expect(result.records[0].status).toBe('saved');
   });
 
   it('N2: a plan sentence leaves the records untouched and creates no record', async () => {
