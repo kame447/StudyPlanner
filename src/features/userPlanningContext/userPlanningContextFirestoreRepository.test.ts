@@ -10,17 +10,20 @@ import {
 const fake = vi.hoisted(() => ({
   data: undefined as unknown,
   sets: [] as unknown[],
+  serverRead: vi.fn(),
+  shared: true,
   listener: null as null | { next: (snapshot: { exists(): boolean; data(): unknown }) => void; error: (error: unknown) => void },
 }));
 vi.mock('firebase/firestore', () => ({
   doc: (_db: unknown, collection: string, id: string) => ({ collection, id }),
+  getDocFromServer: fake.serverRead,
   runTransaction: async (_db: unknown, update: (transaction: unknown) => Promise<unknown>) => update({
     get: async () => ({ exists: () => fake.data !== undefined, data: () => fake.data }),
     set: (_ref: unknown, value: unknown) => { fake.sets.push(value); fake.data = value; },
   }),
   onSnapshot: (_ref: unknown, next: never, error: never) => { fake.listener = { next, error }; return () => undefined; },
 }));
-vi.mock('../../lib/firebaseClient', () => ({ getFirestoreDb: () => ({}) }));
+vi.mock('../../lib/firebaseClient', () => ({ getFirestoreDb: () => fake.shared ? {} : null }));
 
 const OWNER = 'owner-a';
 const MALFORMED = '共有されている長期記憶の形式が不正です。';
@@ -46,7 +49,14 @@ async function repository() {
   return module.getUserPlanningContextRepositoryV1();
 }
 
-beforeEach(() => { fake.data = undefined; fake.sets = []; fake.listener = null; });
+function serverSnapshot(fromCache = false, hasPendingWrites = false) {
+  return { exists: () => fake.data !== undefined, data: () => fake.data, metadata: { fromCache, hasPendingWrites } };
+}
+
+beforeEach(() => {
+  fake.data = undefined; fake.sets = []; fake.listener = null; fake.shared = true;
+  fake.serverRead.mockReset().mockImplementation(async () => serverSnapshot());
+});
 
 describe('FirestoreUserPlanningContextRepositoryV1 against the SDK fake', () => {
   const writes = (repo: Awaited<ReturnType<typeof repository>>) => ({
@@ -122,5 +132,52 @@ describe('FirestoreUserPlanningContextRepositoryV1 against the SDK fake', () => 
     expect(onChange).not.toHaveBeenCalled(); expect(onError).toHaveBeenCalledWith(new Error(MALFORMED));
     fake.listener!.next({ exists: () => true, data: () => cloudDocument() });
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ revision: 3, shared: true }));
+  });
+});
+
+describe('read-only current owner memory', () => {
+  it('reads one owner document per snapshot, returns its revision and preserves revocation without writes', async () => {
+    const repo = await repository();
+    fake.data = cloudDocument();
+    const initial = await repo.readCurrent(OWNER);
+    expect(initial).toMatchObject({ status: 'available', state: { revision: 3, shared: true, snapshot: { ownerId: OWNER, records: [record()] } } });
+    fake.data = cloudDocument({ revision: 4 }, [record({ status: 'revoked', value: null, sourceText: 'user-settings' })]);
+    expect(await repo.readCurrent(OWNER)).toMatchObject({ status: 'available', state: { revision: 4, snapshot: { records: [{ status: 'revoked', value: null }] } } });
+    expect(fake.serverRead.mock.calls).toEqual([
+      [{ collection: 'user_planning_contexts', id: OWNER }],
+      [{ collection: 'user_planning_contexts', id: OWNER }],
+    ]);
+    expect(fake.sets).toEqual([]);
+  });
+
+  it('distinguishes a successfully read empty document from an uninitialized owner', async () => {
+    const repo = await repository();
+    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'missing' });
+    fake.data = cloudDocument({}, []);
+    expect(await repo.readCurrent(OWNER)).toMatchObject({ status: 'available', state: { revision: 3, snapshot: { records: [] } } });
+    expect(fake.serverRead).toHaveBeenCalledTimes(2);
+    expect(fake.sets).toEqual([]);
+  });
+
+  it('refuses non-current, invalid, and failed reads without falling back to cached memory', async () => {
+    const repo = await repository();
+    fake.data = cloudDocument();
+    fake.serverRead.mockResolvedValueOnce(serverSnapshot(true)).mockResolvedValueOnce(serverSnapshot(false, true));
+    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'not_current' });
+    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'not_current' });
+    fake.data = cloudDocument({ ownerId: 'someone-else' });
+    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'invalid' });
+    fake.serverRead.mockRejectedValueOnce(new Error('offline'));
+    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'read_failed' });
+    expect(fake.serverRead).toHaveBeenCalledTimes(4);
+    expect(fake.sets).toEqual([]);
+  });
+
+  it('does not treat local-only memory as server-current or contact Firestore', async () => {
+    fake.shared = false;
+    const repo = await repository();
+    expect(await repo.readCurrent(OWNER)).toEqual({ status: 'unavailable', reason: 'not_shared' });
+    expect(fake.serverRead).not.toHaveBeenCalled();
+    expect(fake.sets).toEqual([]);
   });
 });
