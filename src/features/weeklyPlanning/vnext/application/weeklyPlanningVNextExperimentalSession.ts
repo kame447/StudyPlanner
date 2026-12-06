@@ -21,14 +21,13 @@ import {
 import type { WeeklyPlanDraftBlock } from '../../types';
 import type { WeeklyDraftCandidate } from '../../scheduling/weeklyDraftCandidateGenerator';
 import type { WeeklyPlanningStableV5PreviewProvenance } from '../../weeklyPlanningPreviewProvenance';
-import { projectWeeklyPlanningVNext, vnextQuestionKeyAllowsProvisionalTimebox,
-  type WeeklyPlanningVNextObservedMemoryPace } from '../projection/weeklyPlanningVNextProjection';
+import { projectWeeklyPlanningVNext, vnextQuestionKeyAllowsProvisionalTimebox } from '../projection/weeklyPlanningVNextProjection';
 import { projectWeeklyPlanningFixedEventRegistration, weeklyPlanningFixedEventRegistrationFacts,
   fixedEventOnlyInteractionStatus, fixedEventCommunicationFacts, decideWeeklyPlanningStableDialogueV5,
   type SemanticConversationActV5, type WeeklyPlanningFixedEventCommunicationFacts } from '../weeklyPlanningVNextV5Boundary';
-import { createVNextLineageResolver, withCurrentVNextReferences, vnextUnitIdentity } from '../weeklyPlanningVNextWorkIdentity';
+import { createVNextLineageResolver, withCurrentVNextReferences } from '../weeklyPlanningVNextWorkIdentity';
 import type { Actual, MonthEvent, Plan, ScheduleTemplate } from '../../../../types/domain';
-import { deriveWeeklyPlanningMemoryPaceEstimateV5 } from '../../personalization/weeklyPlanningMemoryPaceObservationsV5';
+import { createVNextObservedMemoryPaceReader } from './weeklyPlanningVNextObservedMemoryPace';
 import type { GenericSchedulerInputContext } from '../../semantic/weeklyPlanningGenericSchedulerInput';
 import {
   compileWeeklyPlanningVNextSchedulerInput,
@@ -107,23 +106,6 @@ export interface WeeklyPlanningVNextCalendar {
   monthEvents: readonly MonthEvent[];
   scheduleTemplates: readonly ScheduleTemplate[];
   timetableTermId?: string;
-}
-
-/**
- * Observed minutes per unit for the units of the stated work, by Stable V5's own derivation. V5 matches
- * only the unit code; VNext's unit identity also tells custom units apart by label, so each identity
- * reads only the calibration plans measured in that same unit (V5 validates each result against its plan).
- */
-function observedMemoryPace(state: WeeklyPlanningVNextState, calendar: WeeklyPlanningVNextCalendar): WeeklyPlanningVNextObservedMemoryPace {
-  const pace: Record<string, number> = {};
-  const units = new Map(state.graph.workloads.map((workload) => [vnextUnitIdentity(workload), workload.unitCode]));
-  for (const [identity, unitCode] of units) {
-    const plans = calendar.plans.filter((plan) => plan.weeklyPlanningObservationSource !== undefined
-      && vnextUnitIdentity(plan.weeklyPlanningObservationSource) === identity);
-    const observed = deriveWeeklyPlanningMemoryPaceEstimateV5({ plans, actuals: calendar.actuals, unitCode });
-    if (observed.observationCount > 0 && observed.medianMinutesPerUnit !== null) pace[identity] = observed.medianMinutesPerUnit;
-  }
-  return pace;
 }
 
 export interface WeeklyPlanningVNextExperimentalPorts {
@@ -426,7 +408,8 @@ export async function submitWeeklyPlanningVNextExperimentalTurn(params: {
   let { state } = read.checkpoint;
   // One calendar snapshot per turn: the observed pace before and after the turn, and the preview, agree.
   const calendar = ports.calendar();
-  const pace = observedMemoryPace(state, calendar);
+  const readObservedMemoryPace = createVNextObservedMemoryPaceReader(calendar);
+  const pace = readObservedMemoryPace(state.graph.workloads);
   let before: WeeklyPlanningVNextProjection = projectWeeklyPlanningVNext(state, pace);
   const presented = read.checkpoint.presentedQuestion;
   // Reconstruct only the saved invitation's identity, not an unshown question. V5's final
@@ -632,7 +615,7 @@ export async function submitWeeklyPlanningVNextExperimentalTurn(params: {
   }
 
   const accepted = outcome === 'applied' || outcome === 'noop';
-  let projection: WeeklyPlanningVNextProjection = projectWeeklyPlanningVNext(state, observedMemoryPace(state, calendar));
+  let projection: WeeklyPlanningVNextProjection = projectWeeklyPlanningVNext(state, readObservedMemoryPace(state.graph.workloads));
   // Once accepted work is ready, a deferred question or an answered question with a validated
   // independent request no longer blocks that request. Bare answers and unresolved questions
   // retain the shared gate's turn-start guard (StageBEarlyPreview / PlanningAuthorization).

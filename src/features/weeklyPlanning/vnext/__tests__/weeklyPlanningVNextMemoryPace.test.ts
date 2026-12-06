@@ -7,6 +7,8 @@ import {
   type WeeklyPlanningFactGraphV5,
 } from '../../semantic/weeklyPlanningFactGraphV5';
 import { deriveWeeklyPlanningMemoryPaceEstimateV5 } from '../../personalization/weeklyPlanningMemoryPaceObservationsV5';
+import { createVNextObservedMemoryPaceReader } from '../application/weeklyPlanningVNextObservedMemoryPace';
+import { vnextUnitIdentity } from '../weeklyPlanningVNextWorkIdentity';
 import {
   prepareWeeklyPlanningStableV5Checkpoint,
   serializeWeeklyPlanningStableV5CheckpointWithMessageCount,
@@ -244,6 +246,59 @@ function legacyV5CheckpointWithMemoryContext(conversationId: string): string {
   return serializeWeeklyPlanningStableV5CheckpointWithMessageCount({ ownerId: OWNER, weekStartDate: WEEK_START,
     conversationId, graph, planningState: prepared.planningState, savedAt: '2026-08-17T00:00:00.000Z', messageCount: 0 })!;
 }
+
+describe('turn-local observed memory pace reader', () => {
+  it.each([3, 100])('matches the previous per-unit calculation and reads the %i-entry calendar only once', (size) => {
+    const unitLabels = ['首', '項目', '枚'];
+    const units = unitLabels.map(unitLabel => ({ unitCode: 'custom', unitLabel }));
+    const plans = Array.from({ length: size }, (_, i) => customCalibrationPlan(
+      `calibration-${i}`, unitLabels[i % units.length], 10, 20 + i % 30));
+    const actuals = plans.map((plan, i) => customCalibrationActual(
+      `actual-${i}`, plan.id, unitLabels[i % units.length], 10, 20 + i % 30));
+    // Repeated observations, an invalid result, and an unrelated actual must retain the same meaning.
+    actuals.push(customCalibrationActual('repeat', plans[0].id, unitLabels[0], 5, 25),
+      { ...customCalibrationActual('invalid', plans[1].id, unitLabels[1], 10, 20), isAlignedToPlan: false },
+      customCalibrationActual('unrelated', 'not-a-calibration', unitLabels[0], 10, 20));
+    const stages = [[], units.slice(0, 2), [units[0], units[2]]];
+    function counted<T>(rows: T[], counts: { reads: number }) {
+      return new Proxy(rows, { get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) counts.reads++;
+        return Reflect.get(target, key, receiver);
+      } });
+    }
+    const oldPlans = { reads: 0 }, oldActuals = { reads: 0 };
+    const baselinePlans = counted(plans, oldPlans), baselineActuals = counted(actuals, oldActuals);
+    const baseline = stages.map(workloads => Object.fromEntries(workloads.flatMap(unit => {
+      const key = vnextUnitIdentity(unit);
+      const observed = deriveWeeklyPlanningMemoryPaceEstimateV5({
+        plans: baselinePlans.filter(plan => plan.weeklyPlanningObservationSource
+          && vnextUnitIdentity(plan.weeklyPlanningObservationSource) === key),
+        actuals: baselineActuals, unitCode: unit.unitCode,
+      });
+      return observed.medianMinutesPerUnit === null ? [] : [[key, observed.medianMinutesPerUnit]];
+    })));
+
+    const newPlans = { reads: 0 }, newActuals = { reads: 0 };
+    const read = createVNextObservedMemoryPaceReader({ plans: counted(plans, newPlans), actuals: counted(actuals, newActuals) });
+    expect(read(stages[0])).toEqual({});
+    expect([newPlans.reads, newActuals.reads]).toEqual([0, 0]);
+    expect(stages.slice(1).map(read)).toEqual(baseline.slice(1));
+    expect([oldPlans.reads, oldActuals.reads]).toEqual([4 * plans.length, 4 * actuals.length]);
+    expect([newPlans.reads, newActuals.reads]).toEqual([plans.length, actuals.length]);
+  });
+
+  it('does not carry a missing or observed unit estimate across separate calendar snapshots', () => {
+    const unit = { unitCode: 'custom', unitLabel: '首' };
+    const plan = customCalibrationPlan('one', unit.unitLabel, 10, 20);
+    const actual = customCalibrationActual('one-actual', plan.id, unit.unitLabel, 10, 20);
+    const key = vnextUnitIdentity(unit);
+    const old = createVNextObservedMemoryPaceReader({ plans: [plan], actuals: [] });
+    const current = createVNextObservedMemoryPaceReader({ plans: [plan], actuals: [actual] });
+    expect(old([unit])).toEqual({});
+    expect(current([unit])).toEqual({ [key]: 2 });
+    expect(old([unit])).toEqual({});
+  });
+});
 
 describe('VNext observed memory pace through the session and scheduler', () => {
   it('uses aligned validated calibration evidence for memorization work, previews at the V5 pace, then saves/reloads once', async () => {
