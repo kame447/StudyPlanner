@@ -223,20 +223,33 @@ function validUnansweredQuestionStreak(value: unknown): boolean {
     && Number.isSafeInteger(value.count) && (value.count as number) >= 1);
 }
 
-export function serializeWeeklyPlanningVNextSessionCheckpoint(
+export type WeeklyPlanningVNextCheckpointSerialization =
+  | { status: 'serialized'; raw: string }
+  | { status: 'invalid_consultation' }
+  | { status: 'too_large' };
+
+export function trySerializeWeeklyPlanningVNextSessionCheckpoint(
   checkpoint: Omit<WeeklyPlanningVNextSessionCheckpoint, 'version' | 'requiredCapabilities'>,
-): string | null {
+): WeeklyPlanningVNextCheckpointSerialization {
   const envelope: WeeklyPlanningVNextSessionCheckpoint = {
     version: WEEKLY_PLANNING_STABLE_V5_SESSION_STORAGE_VERSION,
     requiredCapabilities: [WEEKLY_PLANNING_VNEXT_SESSION_CAPABILITY],
     ...checkpoint,
   };
   // A writer never produces bytes its own reader refuses: an invalid consultation (e.g. a proposal over the size bound)
-  // is not written, and the caller treats null as it treats a checkpoint over the storage limit.
+  // is not written. Advice callers distinguish this from a checkpoint over the total size limit.
   if (envelope.vnext.consultation !== undefined && !validateConsultationSessionState(envelope.vnext.consultation,
-    { ownerId: envelope.ownerId, conversationId: envelope.conversationId }).ok) return null;
+    { ownerId: envelope.ownerId, conversationId: envelope.conversationId }).ok) return { status: 'invalid_consultation' };
   const raw = JSON.stringify(envelope);
-  return new TextEncoder().encode(raw).byteLength <= MAX_CHECKPOINT_BYTES ? raw : null;
+  return new TextEncoder().encode(raw).byteLength <= MAX_CHECKPOINT_BYTES
+    ? { status: 'serialized', raw } : { status: 'too_large' };
+}
+
+export function serializeWeeklyPlanningVNextSessionCheckpoint(
+  checkpoint: Omit<WeeklyPlanningVNextSessionCheckpoint, 'version' | 'requiredCapabilities'>,
+): string | null {
+  const result = trySerializeWeeklyPlanningVNextSessionCheckpoint(checkpoint);
+  return result.status === 'serialized' ? result.raw : null;
 }
 
 export function parseWeeklyPlanningVNextSessionCheckpoint(params: {
