@@ -12,6 +12,7 @@ import {
   assessRequiredContextReadiness,
   buildContextFingerprint,
   sameContextFingerprint,
+  selectConsumedSourceBindings,
   validateContextSourceEnvelope,
 } from './context';
 import { evaluatePromotionCoverage, prepareApprovedPromotionScope } from './promotion';
@@ -133,6 +134,43 @@ describe('learning consultation context and freshness foundation', () => {
       materialBindingBasis: [],
     });
     expect(sameContextFingerprint(original, changedOwnerDigest)).toBe(false);
+  });
+
+  it('reselects only consumed owner sources without retaining prompt items or read time', () => {
+    const goals = source({ sourceDomain: 'goals', sourceIdentity: 'goals:user-1',
+      requirement: 'optional', status: 'empty', items: [], semanticDigest: 'empty-goals' });
+    const identities = ['bookshelf:user-1', 'goals:user-1'];
+    const original = selectConsumedSourceBindings(identities, [source(), goals]);
+    const current = selectConsumedSourceBindings(identities, [
+      goals, source({ observedAt: '2026-09-02T02:00:00Z', items: [{ anotherProjection: true }] }),
+      source({ sourceIdentity: 'unconsumed:user-1', status: 'unavailable', items: [], semanticDigest: null }),
+    ]);
+    expect(original.ready && current.ready).toBe(true);
+    if (!original.ready || !current.ready) throw new Error('expected current bindings');
+    expect(current.bindings).toEqual(original.bindings);
+    expect(current.bindings[0]).not.toHaveProperty('items');
+    expect(current.bindings[0]).not.toHaveProperty('observedAt');
+    const rest = { requestTemporalContext: temporalContext, deterministicSignals: [signal],
+      evidenceDigests: [], materialBindingBasis: [] };
+    const baseline = buildContextFingerprint({ ...rest, sources: original.bindings });
+    expect(baseline).toEqual(buildContextFingerprint({ ...rest, sources: [source(), goals] }));
+    expect(sameContextFingerprint(baseline, buildContextFingerprint({ ...rest, sources: current.bindings }))).toBe(true);
+    const changed = selectConsumedSourceBindings(identities, [source({ semanticDigest: 'edited-bookshelf' }), goals]);
+    if (!changed.ready) throw new Error('expected current but changed source');
+    expect(sameContextFingerprint(baseline, buildContextFingerprint({ ...rest, sources: changed.bindings }))).toBe(false);
+  });
+
+  it('refuses missing, ambiguous or non-current consumed reads instead of treating them as empty', () => {
+    const identity = 'bookshelf:user-1';
+    expect(selectConsumedSourceBindings([identity], [])).toEqual({ ready: false, sourceIdentity: identity, reason: 'missing_read' });
+    expect(selectConsumedSourceBindings([identity], [source(), source()])).toMatchObject({ ready: false, reason: 'duplicate_read' });
+    expect(selectConsumedSourceBindings([identity, identity], [source()])).toMatchObject({ ready: false, reason: 'duplicate_dependency' });
+    expect(selectConsumedSourceBindings([identity], [source({ status: 'available', items: [] })])).toMatchObject({ ready: false, reason: 'invalid_read' });
+    for (const status of ['unavailable', 'omitted', 'stale'] as const) {
+      expect(selectConsumedSourceBindings([identity], [source({ status, requirement: 'optional', items: [] })]))
+        .toMatchObject({ ready: false, reason: 'non_current_read' });
+    }
+    expect(selectConsumedSourceBindings([identity], [source({ status: 'empty', items: [] })])).toMatchObject({ ready: true });
   });
 
   it('keeps fingerprint stable under arbitrary dependency ordering', () => {
