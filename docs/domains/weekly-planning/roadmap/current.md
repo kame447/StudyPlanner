@@ -84,7 +84,7 @@ Phase 1A pure foundation was completed and squash-merged by PR #280 as `214925dc
 
 Implemented dormant foundation includes typed turn-purpose / active-interaction contracts, consultation state and immutable review/revision boundaries, strict answer validation, context availability/freshness fingerprinting, structured temporal normalization and promotion-coverage guards. Architecture tests keep this foundation detached from production runtime/provider/Firebase/scheduler/save/UI paths.
 
-Production consultation is still not wired. When resumed, Issue #246 must consume existing owner contracts instead of recreating them:
+For current production status and remaining integration, see the canonical [consultation contract](../spec/learning-consultation-and-advice.md#31-implementation-phases). Issue #246 must consume existing owner contracts instead of recreating them:
 
 - #269 planner-data availability — merged baseline
 - #270 atomic formal-turn boundary — merged baseline

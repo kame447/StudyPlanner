@@ -219,14 +219,14 @@ export function validateUserPlanningContextSnapshotV1(
 
 function refreshedStatusForRecord(
   record: Pick<UserPlanningContextRecordV1, 'kind' | 'status' | 'resolvedDate'>,
-  currentDate: string,
+  currentDate: string | null,
 ): UserPlanningContextStatusV1 {
   if (record.status === 'revoked'
     || record.status === 'superseded'
     || record.status === 'archived') {
     return record.status;
   }
-  if (record.resolvedDate && isDate(currentDate) && record.resolvedDate < currentDate) {
+  if (record.resolvedDate && currentDate !== null && record.resolvedDate < currentDate) {
     return record.kind === 'goal_event' ? 'needs_review' : 'historical';
   }
   return 'active';
@@ -247,7 +247,7 @@ function parseSnapshot(raw: string | null, ownerId: string): UserPlanningContext
 
 function projectSnapshotDate(
   snapshot: UserPlanningContextSnapshotV1,
-  currentDate: string,
+  currentDate: string | null,
 ): UserPlanningContextSnapshotV1 {
   return {
     ...snapshot,
@@ -263,6 +263,14 @@ function projectSnapshotDate(
       };
     }),
   };
+}
+
+/** Apply the same lifecycle rules to a validated owner snapshot at a specified calendar date. No writes. */
+export function projectUserPlanningContextSnapshotDateV1(
+  snapshot: UserPlanningContextSnapshotV1,
+  currentDate: string,
+): UserPlanningContextSnapshotV1 | null {
+  return isDate(currentDate) ? projectSnapshotDate(snapshot, currentDate) : null;
 }
 
 export type UserPlanningContextSnapshotReadV1 =
@@ -282,7 +290,7 @@ export function readUserPlanningContextSnapshotV1(params: {
   }
   const snapshot = parseSnapshot(raw, params.ownerId);
   return snapshot
-    ? { kind: 'available', snapshot: projectSnapshotDate(snapshot, params.currentDate) }
+    ? { kind: 'available', snapshot: projectUserPlanningContextSnapshotDateV1(snapshot, params.currentDate) ?? projectSnapshotDate(snapshot, null) }
     : { kind: 'unavailable', reason: 'invalid_data' };
 }
 

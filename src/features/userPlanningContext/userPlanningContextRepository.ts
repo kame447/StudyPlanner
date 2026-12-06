@@ -9,6 +9,7 @@ import {
 import { getFirestoreDb } from '../../lib/firebaseClient';
 import {
   normalizeUserPlanningContextSnapshotV1,
+  projectUserPlanningContextSnapshotDateV1,
   retainUserPlanningContextRecordsV1,
   USER_PLANNING_CONTEXT_SETTINGS_SOURCE_TEXT_V1,
   userPlanningContextDurableKeyV1,
@@ -30,13 +31,13 @@ export interface UserPlanningContextRepositoryStateV1 {
   shared: boolean;
 }
 
-/** A server-confirmed owner snapshot, not a prompt projection or a local cache. */
+/** A server-confirmed owner snapshot with lifecycle status evaluated at the requested date, not a prompt projection or a local cache. */
 export type CurrentUserPlanningContextReadV1 =
   | { status: 'available'; state: UserPlanningContextRepositoryStateV1 }
   | { status: 'unavailable'; reason: 'not_shared' | 'missing' | 'not_current' | 'invalid' | 'read_failed' };
 
 export interface UserPlanningContextRepositoryV1 {
-  readCurrent(ownerId: string): Promise<CurrentUserPlanningContextReadV1>;
+  readCurrent(ownerId: string, currentDate: string): Promise<CurrentUserPlanningContextReadV1>;
   initialize(
     ownerId: string,
     localSnapshot: UserPlanningContextSnapshotV1,
@@ -238,7 +239,7 @@ class FirestoreUserPlanningContextRepositoryV1 implements UserPlanningContextRep
     return doc(this.db, COLLECTION_NAME, ownerId);
   }
 
-  async readCurrent(ownerId: string): Promise<CurrentUserPlanningContextReadV1> {
+  async readCurrent(ownerId: string, currentDate: string): Promise<CurrentUserPlanningContextReadV1> {
     try {
       const remote = await getDocFromServer(this.ref(ownerId));
       if (remote.metadata.fromCache || remote.metadata.hasPendingWrites) {
@@ -247,8 +248,10 @@ class FirestoreUserPlanningContextRepositoryV1 implements UserPlanningContextRep
       // Absence is not an initialized empty memory: initialization may still need to migrate local records.
       if (!remote.exists()) return { status: 'unavailable', reason: 'missing' };
       const parsed = parseCloudDocument(remote.data(), ownerId);
-      return parsed
-        ? { status: 'available', state: stateFromDocument(parsed) }
+      if (!parsed) return { status: 'unavailable', reason: 'invalid' };
+      const snapshot = projectUserPlanningContextSnapshotDateV1(parsed.snapshot, currentDate);
+      return snapshot
+        ? { status: 'available', state: { ...stateFromDocument(parsed), snapshot } }
         : { status: 'unavailable', reason: 'invalid' };
     } catch {
       return { status: 'unavailable', reason: 'read_failed' };
