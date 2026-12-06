@@ -9,10 +9,13 @@ import type { ProposalAnswer } from '../../consultation/contracts';
 import { LEARNING_CONSULTATION_ANSWER_VERSION, LEARNING_CONSULTATION_TURN_PURPOSE_VERSION,
   validateAdviceAnswerDocument, validateTurnPurposeDocument, type AdviceAnswerDocument, type TurnPurposeKind } from '../weeklyPlanningVNextV5Boundary';
 
-export interface WeeklyPlanningVNextConsultationInput {
+export interface WeeklyPlanningVNextConsultationPurposeInput {
   userText: string;
   /** Language context only (the latest few messages); never a source of facts. */
   recentConversation: readonly { role: 'user' | 'assistant'; content: string }[];
+}
+
+export interface WeeklyPlanningVNextConsultationInput extends WeeklyPlanningVNextConsultationPurposeInput {
   /** Titles of the tasks the user already stated in this conversation. */
   activeTaskTitles: readonly string[];
   /** Confirmed memory the user stored earlier (read-only background, not this turn's facts). */
@@ -22,7 +25,7 @@ export interface WeeklyPlanningVNextConsultationInput {
 
 export interface WeeklyPlanningVNextConsultationPort {
   /** The turn purpose, or null when the provider failed or answered outside the contract. */
-  classify(input: WeeklyPlanningVNextConsultationInput): Promise<TurnPurposeKind | null>;
+  classify(input: WeeklyPlanningVNextConsultationPurposeInput): Promise<TurnPurposeKind | null>;
   /** The text to show for a consultation, or null when the provider failed or answered outside the contract. */
   answer(input: WeeklyPlanningVNextConsultationInput): Promise<{ kind: 'proposal' | 'clarification'; text: string; proposal?: ProposalAnswer } | null>;
 }
@@ -94,12 +97,9 @@ function parseObject(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
-function userPayload(input: WeeklyPlanningVNextConsultationInput, answer: boolean) {
-  const recentConversation = input.recentConversation.slice(-CONTEXT_MESSAGES).map(({ role, content }) => ({ role, content }));
-  return JSON.stringify(answer
-    ? { currentDate: input.currentDate, currentUserMessage: input.userText, recentConversation, knownTasks: input.activeTaskTitles,
-      rememberedBackground: input.rememberedBackground }
-    : { currentUserMessage: input.userText, recentConversation });
+function conversationPayload(input: WeeklyPlanningVNextConsultationPurposeInput) {
+  return { currentUserMessage: input.userText,
+    recentConversation: input.recentConversation.slice(-CONTEXT_MESSAGES).map(({ role, content }) => ({ role, content })) };
 }
 
 export function createWeeklyPlanningVNextConsultation(client: OpenAiCompatibleClient): WeeklyPlanningVNextConsultationPort {
@@ -107,7 +107,7 @@ export function createWeeklyPlanningVNextConsultation(client: OpenAiCompatibleCl
     async classify(input) {
       let raw: string;
       try {
-        raw = await client.createChatCompletion({ messages: [{ role: 'system', content: CLASSIFY_SYSTEM }, { role: 'user', content: userPayload(input, false) }],
+        raw = await client.createChatCompletion({ messages: [{ role: 'system', content: CLASSIFY_SYSTEM }, { role: 'user', content: JSON.stringify(conversationPayload(input)) }],
           responseFormat: CLASSIFY_FORMAT, maxCompletionTokens: CLASSIFY_MAX_COMPLETION_TOKENS, temperature: 0, purpose: 'weekly_planning_interpreter' });
       } catch { return null; }
       const checked = validateTurnPurposeDocument(parseObject(raw));
@@ -116,7 +116,8 @@ export function createWeeklyPlanningVNextConsultation(client: OpenAiCompatibleCl
     async answer(input) {
       let raw: string;
       try {
-        raw = await client.createChatCompletion({ messages: [{ role: 'system', content: ANSWER_SYSTEM }, { role: 'user', content: userPayload(input, true) }],
+        raw = await client.createChatCompletion({ messages: [{ role: 'system', content: ANSWER_SYSTEM }, { role: 'user', content: JSON.stringify({ currentDate: input.currentDate, ...conversationPayload(input),
+            knownTasks: input.activeTaskTitles, rememberedBackground: input.rememberedBackground }) }],
           responseFormat: ANSWER_FORMAT, maxCompletionTokens: ANSWER_MAX_COMPLETION_TOKENS, temperature: 0.3, purpose: 'weekly_planning_renderer' });
       } catch { return null; }
       const parsed = parseObject(raw);

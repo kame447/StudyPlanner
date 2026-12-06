@@ -512,42 +512,49 @@ export async function submitWeeklyPlanningVNextExperimentalTurn(params: {
     && !interpretation.studyRecords?.length && !interpretation.studyRecordQuestion && !interpretation.studyRestDays?.length
     && before.questions.every(question => question.optionalInvitation) && read.checkpoint.preview === null
     && !read.checkpoint.pendingStudyRecordQuestion) {
-    const active = new Set(state.graph.factLifecycles.filter(entry => entry.status === 'active').map(entry => entry.factId));
-    const consultation = { userText: params.userText, recentConversation: read.checkpoint.messages,
-      activeTaskTitles: state.graph.tasks.filter(task => active.has(task.id)).slice(0, 10).map(task => task.title.slice(0, 80)),
-      rememberedBackground: params.confirmedUserContext?.records.map(({ kind, label, value }) => ({ kind, label, value })) ?? [],
-      currentDate: scope.clock.currentDate };
-    const advice = await ports.consultation.classify(consultation) === 'learning_consultation'
-      ? await ports.consultation.answer(consultation) : null;
-    if (advice) {
-      if (ports.checkpoint.read() !== rawBefore) return staleTurn();
-      // A proposal is kept for the user to adopt or decline (#246 slice 3); it stays advice, never a fact, a preview or a plan.
-      // One that cannot be stored is shown as before, and the earlier one is closed so only what is shown can be adopted.
-      const prior = read.checkpoint.consultation;
-      const candidate = advice.proposal
-        ? prepareStoredAdvice(prior, { ownerId: scope.ownerId, conversationId: scope.conversationId, answer: advice.proposal,
-          derivedFromRecordIds: params.confirmedUserContext?.records.map(record => record.id) ?? [], now: ports.now() })
-        : prior;
-      const closedPrior = () => prior ? closeConsultation(prior) : undefined;
-      const messages = [...read.checkpoint.messages, { role: 'user' as const, content: params.userText },
-        { role: 'assistant' as const, content: advice.text }].slice(-VNEXT_RECENT_MESSAGE_LIMIT);
-      const studyFields = studyRecordFields(priorRecords, undefined);
-      const savedAt = ports.now();
-      const serializeAdvice = (consultation: WeeklyPlanningVNextSessionCheckpoint['vnext']['consultation']) =>
-        trySerializeWeeklyPlanningVNextSessionCheckpoint({
-          ownerId: scope.ownerId, weekStartDate: scope.weekStartDate, conversationId: scope.conversationId,
-          vnext: { state, presentedQuestion: null, preview: null, ...studyFields, ...consultationField(consultation), messages }, savedAt,
-        });
-      let serialized = serializeAdvice(candidate === null ? closedPrior() : candidate);
-      // Only an invalid proposal falls back to text-only advice. A checkpoint-wide size failure still writes nothing.
-      if (advice.proposal && candidate !== null && serialized.status === 'invalid_consultation') {
-        serialized = serializeAdvice(closedPrior());
+    const purposeInput = { userText: params.userText, recentConversation: read.checkpoint.messages };
+    if (await ports.consultation.classify(purposeInput) === 'learning_consultation') {
+      const active = new Set(state.graph.factLifecycles.filter(entry => entry.status === 'active').map(entry => entry.factId));
+      // Capture the exact dependency IDs alongside the background sent to the answer, before the asynchronous provider call.
+      const rememberedBackground: Array<{ kind: string; label: string; value: string | null }> = [];
+      const derivedFromRecordIds: string[] = [];
+      for (const { id, kind, label, value } of params.confirmedUserContext?.records ?? []) {
+        rememberedBackground.push({ kind, label, value });
+        derivedFromRecordIds.push(id);
       }
-      if (serialized.status !== 'serialized') throw new Error('VNext checkpoint exceeds the storage limit');
-      ports.checkpoint.write(serialized.raw);
-      return { outcome: 'noop', graphRevision: state.graph.revision, readiness: before.readiness, question: null, preview: null,
-        draftCandidates: [], unplacedOwnerKeys: [], previewBlockedBy: [], reply: advice.text, replySource: 'advice',
-        interpretation, appliedDelta: null, errors: [], actualRecords: priorRecords };
+      const advice = await ports.consultation.answer({ ...purposeInput,
+        activeTaskTitles: state.graph.tasks.filter(task => active.has(task.id)).slice(0, 10).map(task => task.title.slice(0, 80)),
+        rememberedBackground, currentDate: scope.clock.currentDate });
+      if (advice) {
+        if (ports.checkpoint.read() !== rawBefore) return staleTurn();
+        // A proposal is kept for the user to adopt or decline (#246 slice 3); it stays advice, never a fact, a preview or a plan.
+        // One that cannot be stored is shown as before, and the earlier one is closed so only what is shown can be adopted.
+        const prior = read.checkpoint.consultation;
+        const candidate = advice.proposal
+          ? prepareStoredAdvice(prior, { ownerId: scope.ownerId, conversationId: scope.conversationId, answer: advice.proposal,
+            derivedFromRecordIds, now: ports.now() })
+          : prior;
+        const closedPrior = () => prior ? closeConsultation(prior) : undefined;
+        const messages = [...read.checkpoint.messages, { role: 'user' as const, content: params.userText },
+          { role: 'assistant' as const, content: advice.text }].slice(-VNEXT_RECENT_MESSAGE_LIMIT);
+        const studyFields = studyRecordFields(priorRecords, undefined);
+        const savedAt = ports.now();
+        const serializeAdvice = (consultation: WeeklyPlanningVNextSessionCheckpoint['vnext']['consultation']) =>
+          trySerializeWeeklyPlanningVNextSessionCheckpoint({
+            ownerId: scope.ownerId, weekStartDate: scope.weekStartDate, conversationId: scope.conversationId,
+            vnext: { state, presentedQuestion: null, preview: null, ...studyFields, ...consultationField(consultation), messages }, savedAt,
+          });
+        let serialized = serializeAdvice(candidate === null ? closedPrior() : candidate);
+        // Only an invalid proposal falls back to text-only advice. A checkpoint-wide size failure still writes nothing.
+        if (advice.proposal && candidate !== null && serialized.status === 'invalid_consultation') {
+          serialized = serializeAdvice(closedPrior());
+        }
+        if (serialized.status !== 'serialized') throw new Error('VNext checkpoint exceeds the storage limit');
+        ports.checkpoint.write(serialized.raw);
+        return { outcome: 'noop', graphRevision: state.graph.revision, readiness: before.readiness, question: null, preview: null,
+          draftCandidates: [], unplacedOwnerKeys: [], previewBlockedBy: [], reply: advice.text, replySource: 'advice',
+          interpretation, appliedDelta: null, errors: [], actualRecords: priorRecords };
+      }
     }
   }
 

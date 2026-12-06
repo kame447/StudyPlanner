@@ -5,7 +5,7 @@ import type { OpenAiCompatibleClient } from '../../../../services/ai/openAiCompa
 import type { WeeklyPlanningStableV5DialogueRenderInput } from '../../dialogue/weeklyPlanningStableV5DialogueContracts';
 import type { WeeklyPlanningVNextInterpretation, WeeklyPlanningVNextInterpretationInput } from '../weeklyPlanningVNextInterpretationContract';
 import type { VNextAddFact, VNextTurnDelta } from '../weeklyPlanningVNextTypes';
-import type { WeeklyPlanningVNextConsultationInput, WeeklyPlanningVNextConsultationPort } from './weeklyPlanningVNextConsultation';
+import type { WeeklyPlanningVNextConsultationInput, WeeklyPlanningVNextConsultationPurposeInput, WeeklyPlanningVNextConsultationPort } from './weeklyPlanningVNextConsultation';
 import { parseWeeklyPlanningVNextSessionCheckpoint } from './weeklyPlanningVNextSessionCheckpoint';
 import { submitWeeklyPlanningVNextExperimentalTurn, type WeeklyPlanningVNextExperimentalPorts, type WeeklyPlanningVNextExperimentalScope } from './weeklyPlanningVNextExperimentalSession';
 
@@ -142,26 +142,29 @@ describe('learning consultation routing in the VNext session (#246)', () => {
   });
 
   it('gives the advice the stated tasks and the confirmed memory as typed context, never as this turn\'s facts', async () => {
-    const seen: WeeklyPlanningVNextConsultationInput[] = [];
+    const classified: WeeklyPlanningVNextConsultationPurposeInput[] = [];
+    const answered: WeeklyPlanningVNextConsultationInput[] = [];
     const workload: VNextAddFact = { kind: 'workload', localId: 'w', taskRef: { localId: 'eng' }, componentRef: null, quantityRole: 'declared', amount: 60,
       unitCode: 'minute', unitLabel: '分', rangeStart: null, rangeEnd: null, perOccurrence: false, periodExpression: null };
     const h = harness([reading('discuss', { add: [task, workload] }), reading('discuss')], {
-      classify: async input => { seen.push(input); return 'learning_consultation'; }, answer: async input => { seen.push(input); return { kind: 'proposal', text: ADVICE }; } });
+      classify: async input => { classified.push(input); return 'learning_consultation'; }, answer: async input => { answered.push(input); return { kind: 'proposal', text: ADVICE }; } });
     const first = await h.turn('t1', '英語に合計60分');
     expect(first.question).toBeNull();
-    expect(seen).toEqual([]);
+    expect(classified).toEqual([]);
+    expect(answered).toEqual([]);
     const memory = { records: [{ id: 'm1', ownerId: 'owner-1', kind: 'concern' as const, label: '英語', value: '長文が遅い', dateExpression: null,
       scope: { type: 'global', key: null } as never, origin: 'user_confirmed' as const, observedDate: '2026-11-01', recordedAt: '2026-11-01T09:00:00.000Z',
       sourceConversationId: 'c', sourceTurnId: 't' }] };
     const second = await h.turn('t2', 'どう勉強すればいい？', { confirmedUserContext: memory });
     expect(second.replySource).toBe('advice');
-    expect(seen).toHaveLength(2);
-    for (const input of seen) {
-      expect(input).toMatchObject({ userText: 'どう勉強すればいい？', activeTaskTitles: ['英語'], currentDate: '2026-11-02',
-        rememberedBackground: [{ kind: 'concern', label: '英語', value: '長文が遅い' }] });
-      expect(input.rememberedBackground[0]).not.toHaveProperty('ownerId');
-      expect(input.rememberedBackground[0]).not.toHaveProperty('sourceTurnId');
-    }
+    expect(classified).toHaveLength(1);
+    expect(answered).toHaveLength(1);
+    expect(classified[0]).toEqual({ userText: 'どう勉強すればいい？', recentConversation: expect.any(Array) });
+    const input = answered[0];
+    expect(input).toMatchObject({ userText: 'どう勉強すればいい？', activeTaskTitles: ['英語'], currentDate: '2026-11-02',
+      rememberedBackground: [{ kind: 'concern', label: '英語', value: '長文が遅い' }] });
+    expect(input.rememberedBackground[0]).not.toHaveProperty('ownerId');
+    expect(input.rememberedBackground[0]).not.toHaveProperty('sourceTurnId');
     // The stated work is untouched by the advice.
     expect(h.checkpoint().vnext.state.graph.workloads.map(item => item.amount)).toEqual([60]);
   });
