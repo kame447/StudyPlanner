@@ -3,6 +3,8 @@
 // not a plan input and not a save; promotion into planning is a later slice.
 import type { ConsultationSessionState, ReviewDecision } from '../../consultation/contracts';
 import { applyReviewDecision } from '../../consultation/state';
+import { findActiveAdvice } from '../../consultation/adviceReviewRead';
+import type { CurrentUserPlanningContextReadV1 } from '../../../userPlanningContext/userPlanningContextRepository';
 import { withdrawProposalsDerivedFrom } from '../../consultation/storage';
 import { serializeWeeklyPlanningVNextSessionCheckpoint } from './weeklyPlanningVNextSessionCheckpoint';
 import { readWeeklyPlanningVNextExperimentalSession } from './weeklyPlanningVNextSessionRead';
@@ -37,9 +39,17 @@ function write(scope: Scope, ports: Ports, read: Extract<ReturnType<typeof readW
   return true;
 }
 
-/** One checkpoint write from a fresh read; nothing is written when the review is stale, already decided or not adoptable. */
-export function reviewWeeklyPlanningVNextAdvice(scope: Scope, ports: Ports, request: WeeklyPlanningVNextAdviceReviewRequest): WeeklyPlanningVNextAdviceReviewResult {
-  const read = readWeeklyPlanningVNextExperimentalSession(scope, ports);
+interface ReviewMemoryPort {
+  readCurrentMemory?: (ownerId: string) => Promise<CurrentUserPlanningContextReadV1>;
+  isCurrent?: () => boolean;
+}
+
+/** One checkpoint write; check only the memory dependencies of a valid explicit adoption.
+ * This is a rejection gate for known drift, not a generation-time fingerprint or promotion authority. */
+export async function reviewWeeklyPlanningVNextAdvice(scope: Scope, ports: Ports, request: WeeklyPlanningVNextAdviceReviewRequest,
+  memory: ReviewMemoryPort = {}): Promise<WeeklyPlanningVNextAdviceReviewResult> {
+  const rawBefore = ports.checkpoint.read();
+  const read = readWeeklyPlanningVNextExperimentalSession(scope, { ...ports, checkpoint: { ...ports.checkpoint, read: () => rawBefore } });
   if (read.status !== 'ready') return { status: 'unreadable' };
   const consultation = read.checkpoint.consultation;
   if (!consultation) return { status: 'rejected', reason: 'no_consultation' };
@@ -50,6 +60,33 @@ export function reviewWeeklyPlanningVNextAdvice(scope: Scope, ports: Ports, requ
     action: request.action, feedback: null, sourceTurnId: 'ui-review', decidedAt: ports.now() };
   const result = applyReviewDecision(consultation, { ownerId: scope.ownerId, conversationId: scope.conversationId, decision });
   if (!result.accepted) return { status: 'rejected', reason: result.reason };
+  const proposal = findActiveAdvice(consultation);
+  if (request.action === 'approve' && proposal?.derivedFromRecordIds?.length) {
+    let current: CurrentUserPlanningContextReadV1 | undefined;
+    try { current = await memory.readCurrentMemory?.(scope.ownerId); } catch { /* no current authority */ }
+    // Do not apply an observation to a different chat, owner or revision after the asynchronous read.
+    if (memory.isCurrent?.() === false || ports.checkpoint.read() !== rawBefore) {
+      return { status: 'rejected', reason: 'review_context_changed' };
+    }
+    if (current?.status !== 'available' || !current.state.shared || current.state.snapshot.ownerId !== scope.ownerId) {
+      return { status: 'rejected', reason: 'advice_memory_unavailable' };
+    }
+    const required = new Set(proposal.derivedFromRecordIds);
+    const matched = new Set<string>();
+    const created = Date.parse(proposal.createdAt);
+    for (const record of current.state.snapshot.records) {
+      if (!required.has(record.id)) continue;
+      const recorded = Date.parse(record.recordedAt);
+      // Record IDs survive a user edit. A later recordedAt, a missing record, or a non-active
+      // record is sufficient to reject. An earlier/equal timestamp does NOT prove what the model read.
+      if (matched.has(record.id) || record.ownerId !== scope.ownerId || record.origin !== 'user_confirmed' || record.status !== 'active'
+        || !Number.isFinite(recorded) || recorded > created) {
+        return { status: 'rejected', reason: 'advice_memory_changed' };
+      }
+      matched.add(record.id);
+    }
+    if (matched.size !== required.size) return { status: 'rejected', reason: 'advice_memory_changed' };
+  } else if (memory.isCurrent?.() === false) return { status: 'rejected', reason: 'review_context_changed' };
   return write(scope, ports, read, result.state) ? { status: 'reviewed', consultation: result.state } : { status: 'unreadable' };
 }
 

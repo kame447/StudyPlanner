@@ -19,6 +19,8 @@ import { createWeeklyPlanningVNextLocalSession, type WeeklyPlanningVNextLocalSes
 import { createWeeklyPlanningVNextRuntimeGateway, readWeeklyPlanningVNextDurableReceipt, removeForgottenRecordFromVNextDurableReceipt } from './weeklyPlanningVNextRuntimeGateway';
 import { subscribeUserPlanningContextForgottenV1 } from '../../../userPlanningContext/userPlanningContextSyncEvents';
 import { readUserPlanningContextSnapshotV1 } from '../../../userPlanningContext/userPlanningContextSpace';
+import type { CurrentUserPlanningContextReadV1 } from '../../../userPlanningContext/userPlanningContextRepository';
+import { createWeeklyPlanningTurnRequestContext } from '../../application/weeklyPlanningTemporalContext';
 import { projectAdviceView } from '../../consultation/adviceView';
 import { durableWeeklyPlanningEnabled, cancelDurableWeeklyTurn } from '../../application/weeklyPlanningDurableTurnClient';
 import { durableReceiptTurnParams, recoverDurableWeeklyTurn } from '../../application/weeklyPlanningDurableRecovery';
@@ -47,6 +49,7 @@ export interface WeeklyPlanningVNextLocalApplicationServices {
   createRenderer: (client: WeeklyPlanningVNextExperimentalPorts['client'], options: { canDispatchRecovery: () => boolean }) => ReturnType<WeeklyPlanningVNextExperimentalPorts['createRenderer']>;
   /** Answers a learning consultation with advice (#246). Absent keeps every turn on the planning path. */
   consultation?: (client: WeeklyPlanningVNextExperimentalPorts['client']) => NonNullable<WeeklyPlanningVNextExperimentalPorts['consultation']>;
+  readCurrentMemory?: (ownerId: string, currentDate: string) => Promise<CurrentUserPlanningContextReadV1>;
   readActualSave?: (ownerId: string, attempted: readonly ActualSaveIntentRecord[]) => Promise<ActualSaveReadbackClassification>;
   now: () => string;
 }
@@ -72,6 +75,10 @@ function localServices(): WeeklyPlanningVNextLocalApplicationServices {
     interpret: scope => loaded().interpret(scope),
     createRenderer: (client, options) => loaded().createRenderer(client, options),
     consultation: client => loaded().consultation(client),
+    readCurrentMemory: async (ownerId, currentDate) => {
+      const { getUserPlanningContextRepositoryV1 } = await import('../../../userPlanningContext/userPlanningContextRepository');
+      return getUserPlanningContextRepositoryV1().readCurrent(ownerId, currentDate);
+    },
     readActualSave: async (ownerId, attempted) => {
       const [{ getFirebaseAuth, getFirestoreDb }, { readAndClassifyActualSaveFromServer }] = await Promise.all([
         import('../../../../lib/firebaseClient'), import('../weeklyPlanningVNextActualSaveServerReadback')]);
@@ -105,6 +112,7 @@ export function useWeeklyPlanningVNextApplication(
   // A confirmation click is the only save authority for study records; the in-flight flag prevents a
   // second click while the first batch is still running (#973).
   const actualRecordsInFlight = useRef(false);
+  const adviceReviewsInFlight = useRef(new Set<WeeklyPlanningVNextLocalSession>());
   const actualSyncPreflight = useRef(false);
   const actualReadbackInFlight = useRef(false);
   const savingActualRecordIds = useRef<ReadonlySet<string>>(new Set());
@@ -471,16 +479,37 @@ export function useWeeklyPlanningVNextApplication(
       || runtime.state.pendingTurn || runtime.state.pendingApproval) return;
     const local = runtime.local;
     const scope = { ownerId, weekStartDate: runtime.state.weekStartDate, conversationId: runtime.session.conversationId };
-    const { reviewWeeklyPlanningVNextAdvice } = await loadWeeklyPlanningVNextRuntimeModule();
-    if (!current() || runtime.local !== local) return;
-    const result = reviewWeeklyPlanningVNextAdvice(scope, { checkpoint: local.checkpoint, legacyV5Checkpoint: local.legacyV5Checkpoint, now: services.now },
-      { adviceId: advice.adviceId, adviceRevision: advice.adviceRevision, consultationRevision: advice.consultationRevision, action,
-        ...(optionIndex === undefined ? {} : { optionIndex }) });
-    if (result.status === 'reviewed') {
-      chat.checkpoint();
-      try { await cloud.persist(); } catch { /* The decision is saved locally; sync retries with the next save. */ }
-    }
-    redraw(value => value + 1);
+    const stillCurrent = () => current() && runtime.local === local && runtime.session.conversationId === scope.conversationId
+      && committedInput.current?.userId?.trim() === ownerId && !runtime.state.pendingTurn && !runtime.state.pendingApproval;
+    if (adviceReviewsInFlight.current.has(local)) return;
+    adviceReviewsInFlight.current.add(local);
+    const readCurrentMemory = services.readCurrentMemory;
+    try {
+      const { reviewWeeklyPlanningVNextAdvice } = await loadWeeklyPlanningVNextRuntimeModule();
+      if (!stillCurrent()) return;
+      const result = await reviewWeeklyPlanningVNextAdvice(scope, { checkpoint: local.checkpoint, legacyV5Checkpoint: local.legacyV5Checkpoint, now: services.now },
+        { adviceId: advice.adviceId, adviceRevision: advice.adviceRevision, consultationRevision: advice.consultationRevision, action,
+          ...(optionIndex === undefined ? {} : { optionIndex }) }, {
+          isCurrent: stillCurrent,
+          readCurrentMemory: readCurrentMemory ? owner => readCurrentMemory(owner,
+            createWeeklyPlanningTurnRequestContext({ startedAtIso: services.now(), weekStartsOn,
+              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Tokyo' }).currentDate) : undefined,
+        });
+      if (!stillCurrent()) return;
+      if (result.status === 'reviewed') {
+        chat.checkpoint();
+        try { await cloud.persist(); } catch { /* The decision is saved locally; sync retries with the next save. */ }
+      } else if (result.status === 'rejected' && (result.reason === 'advice_memory_changed' || result.reason === 'advice_memory_unavailable')) {
+        const id = `${scope.conversationId}:advice-memory-review:${advice.adviceId}:${result.reason}`;
+        if (!runtime.state.messages.some(message => message.id === id)) {
+          dispatch({ type: 'append_message', message: { id, role: 'assistant', createdAt: services.now(),
+            content: result.reason === 'advice_memory_changed'
+              ? '助言に使った記憶が変更されたため、この助言は採用していません。今の条件でもう一度相談してください。'
+              : '助言に使った記憶の最新状態を確認できなかったため、採用していません。接続を確認してもう一度お試しいただくか、今の条件でもう一度相談してください。' } });
+        }
+      }
+      redraw(value => value + 1);
+    } finally { adviceReviewsInFlight.current.delete(local); }
   };
   const approveActualRecords = async () => {
     const records = pendingActualRecords;

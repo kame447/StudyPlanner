@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { OpenAiCompatibleClient } from '../../../../services/ai/openAiCompatibleClientTypes';
 import type { ProposalAnswer } from '../../consultation/contracts';
 import { CONSULTATION_MAX_PROPOSALS, CONSULTATION_MAX_PROPOSAL_BYTES } from '../../consultation/persistence';
-import type { UserPlanningContextRecordV1 } from '../../../userPlanningContext/userPlanningContextTypes';
+import { USER_PLANNING_CONTEXT_STORAGE_VERSION, type UserPlanningContextRecordV1 } from '../../../userPlanningContext/userPlanningContextTypes';
 import { selectVNextConfirmedUserContext } from '../weeklyPlanningVNextConfirmedUserContext';
 import type { WeeklyPlanningVNextInterpretation } from '../weeklyPlanningVNextInterpretationContract';
 import type { VNextAddFact, VNextTurnDelta } from '../weeklyPlanningVNextTypes';
@@ -63,12 +63,15 @@ function harness(script: WeeklyPlanningVNextInterpretation[], answers: Array<{ k
     shownRevision: null, ...(records ? { confirmedUserContext: selectVNextConfirmedUserContext({ ownerId: scope.ownerId, records, relevantScopeKeys: [] })! } : {}) });
   const checkpoint = () => parseWeeklyPlanningVNextSessionCheckpoint({ raw: slots.get('vnext')!, ownerId: scope.ownerId, weekStartDate: scope.weekStartDate })!;
   const consult = () => checkpoint().vnext.consultation;
+  const currentMemory = vi.fn(async () => ({ status: 'available' as const, state: { shared: true, revision: 1,
+    snapshot: { version: USER_PLANNING_CONTEXT_STORAGE_VERSION, ownerId: scope.ownerId, updatedAt: '2026-11-02T00:00:00.000Z',
+      records: [memory('goal-1', '志望校')] } } }));
   const review = (request: Partial<Parameters<typeof reviewWeeklyPlanningVNextAdvice>[2]> = {}) => {
     const view = projectWeeklyPlanningVNextAdvice(consult())!;
     return reviewWeeklyPlanningVNextAdvice(scope, ports, { adviceId: view.adviceId, adviceRevision: view.adviceRevision,
-      consultationRevision: view.consultationRevision, action: 'approve', ...request });
+      consultationRevision: view.consultationRevision, action: 'approve', ...request }, { readCurrentMemory: currentMemory });
   };
-  return { ports, slots, saveBlock, turn, checkpoint, consult, review };
+  return { ports, slots, saveBlock, turn, checkpoint, consult, review, currentMemory };
 }
 
 describe('advice is kept for the user to adopt or decline (#246 slice 3)', () => {
@@ -127,16 +130,17 @@ describe('adopting or declining is one recorded decision on the active advice', 
     const h = harness([reading('discuss')]);
     await h.turn('何から始めればいい？');
     const before = h.checkpoint().vnext;
-    expect(h.review()).toMatchObject({ status: 'reviewed' });
+    expect(await h.review()).toMatchObject({ status: 'reviewed' });
     const after = h.checkpoint().vnext;
     expect(after.consultation!.reviewDecisions).toHaveLength(1);
     expect(after.consultation!.reviewDecisions[0]).toMatchObject({ action: 'approve', targetScope: { kind: 'proposal' }, feedback: null });
     expect([after.state, after.preview, after.messages]).toEqual([before.state, before.preview, before.messages]);
     expect(projectWeeklyPlanningVNextAdvice(after.consultation)).toMatchObject({ status: 'approved' });
     expect(h.saveBlock).not.toHaveBeenCalled();
+    expect(h.currentMemory).not.toHaveBeenCalled();
     // A second adoption of the same advice, even a double click, changes nothing.
     const raw = h.slots.get('vnext');
-    expect(h.review()).toEqual({ status: 'rejected', reason: 'review_already_consumed' });
+    expect(await h.review()).toEqual({ status: 'rejected', reason: 'review_already_consumed' });
     expect(h.slots.get('vnext')).toBe(raw);
   });
 
@@ -144,12 +148,48 @@ describe('adopting or declining is one recorded decision on the active advice', 
     const h = harness([reading('discuss')], [{ kind: 'proposal', proposal: proposal('二つの案があります。', ['毎日少しずつ', '週末にまとめて']) }]);
     await h.turn('何から始めればいい？');
     const raw = h.slots.get('vnext');
-    expect(h.review({ optionIndex: 5 })).toMatchObject({ status: 'rejected', reason: 'invalid_review_scope' });
-    expect(h.review({ consultationRevision: 99 })).toMatchObject({ status: 'rejected', reason: 'stale_consultation_revision' });
-    expect(h.review({ adviceRevision: 9 })).toMatchObject({ status: 'rejected', reason: 'not_active_advice_leaf' });
+    expect(await h.review({ optionIndex: 5 })).toMatchObject({ status: 'rejected', reason: 'invalid_review_scope' });
+    expect(await h.review({ consultationRevision: 99 })).toMatchObject({ status: 'rejected', reason: 'stale_consultation_revision' });
+    expect(await h.review({ adviceRevision: 9 })).toMatchObject({ status: 'rejected', reason: 'not_active_advice_leaf' });
     expect(h.slots.get('vnext')).toBe(raw);
-    expect(h.review({ optionIndex: 1 })).toMatchObject({ status: 'reviewed' });
+    expect(await h.review({ optionIndex: 1 })).toMatchObject({ status: 'reviewed' });
     expect(h.consult()!.reviewDecisions[0].targetScope).toEqual({ kind: 'option', optionIndex: 1 });
+  });
+
+  it('rejects adoption when the consumed memory was edited or expired, and allows dismissal without a second owner read', async () => {
+    const h = harness([reading('discuss')]);
+    const original = memory('goal-1', '志望校');
+    await h.turn('志望校に向けて何から？', [original]);
+    const before = h.slots.get('vnext');
+    const fresh = await h.currentMemory();
+    h.currentMemory.mockClear();
+    h.currentMemory.mockResolvedValueOnce({ ...fresh, state: { ...fresh.state,
+      snapshot: { ...fresh.state.snapshot, records: [{ ...original, recordedAt: '2026-11-03T00:00:00.000Z' }] } } });
+    expect(await h.review()).toEqual({ status: 'rejected', reason: 'advice_memory_changed' });
+    expect(h.slots.get('vnext')).toBe(before);
+    h.currentMemory.mockResolvedValueOnce({ ...fresh, state: { ...fresh.state,
+      snapshot: { ...fresh.state.snapshot, records: [{ ...original, status: 'historical' }] } } });
+    expect(await h.review()).toEqual({ status: 'rejected', reason: 'advice_memory_changed' });
+    expect(h.slots.get('vnext')).toBe(before);
+    h.currentMemory.mockRejectedValueOnce(new Error('offline'));
+    expect(await h.review()).toEqual({ status: 'rejected', reason: 'advice_memory_unavailable' });
+    expect(h.slots.get('vnext')).toBe(before);
+    expect(await h.review({ action: 'dismiss' })).toMatchObject({ status: 'reviewed' });
+    expect(h.currentMemory).toHaveBeenCalledTimes(3);
+    expect(h.saveBlock).not.toHaveBeenCalled();
+  });
+
+  it('does not commit a review if its conversation checkpoint changes during the owner read', async () => {
+    const h = harness([reading('discuss'), reading('discuss')]);
+    await h.turn('志望校に向けて何から？', [memory('goal-1', '志望校')]);
+    const current = await h.currentMemory();
+    h.currentMemory.mockImplementationOnce(async () => {
+      await h.turn('数学は何から？');
+      return current;
+    });
+    expect(await h.review()).toEqual({ status: 'rejected', reason: 'review_context_changed' });
+    expect(h.consult()!.reviewDecisions).toEqual([]);
+    expect(h.consult()!.proposals).toHaveLength(2);
   });
 
   it('a stale screen cannot adopt advice that a newer one replaced', async () => {
@@ -157,7 +197,7 @@ describe('adopting or declining is one recorded decision on the active advice', 
     await h.turn('英語は何から？');
     const shown = projectWeeklyPlanningVNextAdvice(h.consult())!;
     await h.turn('数学は何から？');
-    const result = reviewWeeklyPlanningVNextAdvice(scope, h.ports, { adviceId: shown.adviceId, adviceRevision: shown.adviceRevision,
+    const result = await reviewWeeklyPlanningVNextAdvice(scope, h.ports, { adviceId: shown.adviceId, adviceRevision: shown.adviceRevision,
       consultationRevision: shown.consultationRevision, action: 'approve' });
     expect(result.status).toBe('rejected');
     expect(h.consult()!.reviewDecisions).toEqual([]);
@@ -166,7 +206,7 @@ describe('adopting or declining is one recorded decision on the active advice', 
   it('declining closes the consultation, and the next advice starts a fresh one', async () => {
     const h = harness([reading('discuss'), reading('discuss')]);
     await h.turn('英語は何から？');
-    expect(h.review({ action: 'dismiss' })).toMatchObject({ status: 'reviewed' });
+    expect(await h.review({ action: 'dismiss' })).toMatchObject({ status: 'reviewed' });
     expect(h.consult()).toMatchObject({ lifecycle: 'closed' });
     expect(projectWeeklyPlanningVNextAdvice(h.consult())).toBeNull();
     const closedId = h.consult()!.consultationId;
@@ -182,11 +222,11 @@ describe('adopting or declining is one recorded decision on the active advice', 
     const view = projectWeeklyPlanningVNextAdvice(h.consult())!;
     const request = { adviceId: view.adviceId, adviceRevision: view.adviceRevision, consultationRevision: view.consultationRevision, action: 'approve' as const };
     const raw = h.slots.get('vnext');
-    expect(reviewWeeklyPlanningVNextAdvice({ ...scope, conversationId: 'other' }, h.ports, request)).toEqual({ status: 'unreadable' });
+    expect(await reviewWeeklyPlanningVNextAdvice({ ...scope, conversationId: 'other' }, h.ports, request)).toEqual({ status: 'unreadable' });
     h.slots.set('vnext', 'not json');
-    expect(reviewWeeklyPlanningVNextAdvice(scope, h.ports, request)).toEqual({ status: 'unreadable' });
+    expect(await reviewWeeklyPlanningVNextAdvice(scope, h.ports, request)).toEqual({ status: 'unreadable' });
     h.slots.set('vnext', raw!);
-    expect(reviewWeeklyPlanningVNextAdvice(scope, h.ports, request)).toMatchObject({ status: 'reviewed' });
+    expect(await reviewWeeklyPlanningVNextAdvice(scope, h.ports, request)).toMatchObject({ status: 'reviewed' });
   });
 });
 
@@ -202,7 +242,7 @@ describe('a planning turn after the advice keeps it (F3)', () => {
   it('carries the saved advice and its adoption through an ordinary planning turn', async () => {
     const h = harness([reading('discuss'), reading('discuss', { add: [task, workload] })], [], ['learning_consultation', 'planning_operation']);
     await h.turn('何から始めればいい？');
-    expect(h.review()).toMatchObject({ status: 'reviewed' });
+    expect(await h.review()).toMatchObject({ status: 'reviewed' });
     const before = h.consult();
     const planning = await h.turn('英語を30分やりたい');
     expect(planning).toMatchObject({ outcome: 'applied', replySource: 'renderer' });
@@ -221,7 +261,7 @@ describe('a planning turn after the advice keeps it (F3)', () => {
     expect(h.consult()).toEqual(before);
     expect(h.consult()!.proposals).toHaveLength(1);
     expect(projectWeeklyPlanningVNextAdvice(h.consult())?.status).toBe('reviewable');
-    expect(h.review()).toMatchObject({ status: 'reviewed' });
+    expect(await h.review()).toMatchObject({ status: 'reviewed' });
   });
 });
 
@@ -230,8 +270,9 @@ describe('a forgotten memory withdraws the advice written from it', () => {
     const h = harness([reading('discuss'), reading('discuss')], [{ kind: 'proposal', proposal: proposal('志望校向けの助言です。', ['志望校案']) },
       { kind: 'proposal', proposal: proposal('英語の助言です。', ['英語案']) }]);
     await h.turn('志望校に向けて何から？', [memory('goal-1', '志望校')]);
-    const decided = h.review();
+    const decided = await h.review();
     expect(decided.status).toBe('reviewed');
+    expect(h.currentMemory).toHaveBeenCalledTimes(1);
     await h.turn('英語は何から？'); // written with no memory
     const before = h.consult()!;
     const first = before.proposals[0];
@@ -253,7 +294,7 @@ describe('a forgotten memory withdraws the advice written from it', () => {
   it('withdraws an adopted second option without losing its historical review or restoring its words', async () => {
     const h = harness([reading('discuss')], [{ kind: 'proposal', proposal: proposal('志望校向けの助言です。', ['基礎案', '志望校案']) }]);
     await h.turn('志望校に向けて何から？', [memory('goal-1', '志望校')]);
-    expect(h.review({ optionIndex: 1 })).toMatchObject({ status: 'reviewed' });
+    expect(await h.review({ optionIndex: 1 })).toMatchObject({ status: 'reviewed' });
     const before = h.checkpoint().vnext;
     expect(withdrawWeeklyPlanningVNextAdviceForRecords(scope, h.ports, new Set(['goal-1']))).toBe(true);
     const after = h.checkpoint().vnext;
@@ -262,7 +303,7 @@ describe('a forgotten memory withdraws the advice written from it', () => {
     expect(JSON.stringify(after.consultation)).not.toContain('志望校案');
     expect(JSON.stringify(after.consultation)).not.toContain('志望校向けの助言です。');
     expect(projectWeeklyPlanningVNextAdvice(after.consultation)).toMatchObject({ status: 'withdrawn', optionTitles: [] });
-    expect(h.review({ optionIndex: 1 })).toEqual({ status: 'rejected', reason: 'advice_withdrawn' });
+    expect(await h.review({ optionIndex: 1 })).toEqual({ status: 'rejected', reason: 'advice_withdrawn' });
     const raw = h.slots.get('vnext');
     expect(withdrawWeeklyPlanningVNextAdviceForRecords(scope, h.ports, new Set(['goal-1']))).toBe(false);
     expect(h.slots.get('vnext')).toBe(raw);
@@ -277,7 +318,7 @@ describe('a forgotten memory withdraws the advice written from it', () => {
     expect(withdrawWeeklyPlanningVNextAdviceForRecords(scope, h.ports, new Set(['goal-1']))).toBe(true);
     expect(projectWeeklyPlanningVNextAdvice(h.consult())).toMatchObject({ status: 'withdrawn', optionTitles: [] });
     const raw = h.slots.get('vnext');
-    const result = reviewWeeklyPlanningVNextAdvice(scope, h.ports, { adviceId: view.adviceId, adviceRevision: view.adviceRevision,
+    const result = await reviewWeeklyPlanningVNextAdvice(scope, h.ports, { adviceId: view.adviceId, adviceRevision: view.adviceRevision,
       consultationRevision: h.consult()!.revision, action: 'approve' });
     expect(result).toEqual({ status: 'rejected', reason: 'advice_withdrawn' });
     expect(h.slots.get('vnext')).toBe(raw);
