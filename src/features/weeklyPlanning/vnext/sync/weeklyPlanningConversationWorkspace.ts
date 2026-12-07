@@ -284,7 +284,16 @@ export function createConversationWorkspace(ports: {
     }
     return persist().then(synchronize);
   }
-  return { storage, open, persist, synchronize, resolve, deleteChat,
+  // records contains the locally committed result; memory may be newer. An
+  // intentionally skipped blank chat has no durable identity to reload yet.
+  function hasDurableCheckpoint(scope: ConversationScope): boolean {
+    if (!hydrated || !ports.active() || scope.ownerId !== ports.ownerId || dirty.size) return false;
+    const working = records.get(conversationScopeKey(scope))?.working;
+    const key = pair(scope);
+    return working != null && working.ui === memory.get(`${key}.ui`)
+      && working.core === (memory.get(`${key}.core`) ?? null);
+  }
+  return { storage, open, persist, synchronize, resolve, deleteChat, hasDurableCheckpoint,
     get view() { return view; },
     get hasUnpersisted() { return dirty.size > 0; },
     get hasWork() { return dirty.size > 0; },

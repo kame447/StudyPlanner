@@ -105,7 +105,7 @@ export interface WeeklyPlanningApplication {
   plannerDataReady: boolean;
   prepareTurn: () => Promise<WeeklyPlanningTurnPreparationResult>;
   getModuleRecoveryBinding: () => AiPlanningModuleRecoveryBinding | null;
-  checkpointForModuleReload: () => { binding: AiPlanningModuleRecoveryBinding; isCurrent(): boolean } | null;
+  checkpointForModuleReload: () => Promise<{ binding: AiPlanningModuleRecoveryBinding; isCurrent(): boolean } | null>;
   submitTurn: (
     userText: string,
     supplementalContext?: string,
@@ -287,7 +287,7 @@ export function useWeeklyPlanningApplication({
   };
   const prepareTurn = () => prepareWeeklyPlanningTurn(preparationPorts);
 
-  function checkpointForModuleReload(): { binding: AiPlanningModuleRecoveryBinding; isCurrent(): boolean } | null {
+  async function checkpointForModuleReload(): Promise<{ binding: AiPlanningModuleRecoveryBinding; isCurrent(): boolean } | null> {
     const binding = getModuleRecoveryBinding();
     const expected = exportConversationSnapshot({ includeEmpty: true });
     if (!binding || !expected || chat.checkpoint().status !== 'saved'

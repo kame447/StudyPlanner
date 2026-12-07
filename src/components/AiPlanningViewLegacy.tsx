@@ -435,7 +435,7 @@ export function AiPlanningView({
     const token = Symbol('module-recovery');
     recoveryOperation.current = token;
     setIsRecoveringModule(true);
-    let reloadCheckpoint: ReturnType<WeeklyPlanningApplication['checkpointForModuleReload']> = null;
+    let reloadCheckpoint: Awaited<ReturnType<WeeklyPlanningApplication['checkpointForModuleReload']>> = null;
     const current = () => recoveryMounted.current && recoveryOperation.current === token
       && sameAiPlanningModuleRecoveryBinding(binding, application.getModuleRecoveryBinding())
       && (!reloadCheckpoint || reloadCheckpoint.isCurrent());
@@ -457,7 +457,7 @@ export function AiPlanningView({
         }
         return;
       }
-      reloadCheckpoint = application.checkpointForModuleReload();
+      reloadCheckpoint = await application.checkpointForModuleReload();
       if (!reloadCheckpoint || !current()) {
         if (current()) setError('会話を安全に保存できませんでした。この画面は更新していません。入力を控えてから再試行してください。');
         return;

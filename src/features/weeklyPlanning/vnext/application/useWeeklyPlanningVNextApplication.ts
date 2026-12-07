@@ -14,6 +14,7 @@ import { useWeeklyPlanningPersonalization } from '../../personalization/WeeklyPl
 import { isPlannerDataReadyForOwner } from '../../../../domain/plannerDataReadAuthority';
 import type { WeeklyPlanningAction, PlanningState } from '../../types';
 import { createAiPlanningChatSessionWithStore } from '../../chat/aiPlanningChatSession';
+import { sameAiPlanningModuleRecoveryBinding } from '../../chat/aiPlanningModuleRecovery';
 import { hasStoredAiPlanningChatIndex, readAiPlanningChatSnapshotRaw, saveAiPlanningChatSearchText, type AiPlanningChatRecord } from '../../chat/aiPlanningChatStore';
 import { createWeeklyPlanningVNextLocalSession, type WeeklyPlanningVNextLocalSession, type WeeklyPlanningActualSaveAttempt } from './weeklyPlanningVNextLocalSession';
 import { createWeeklyPlanningVNextRuntimeGateway, readWeeklyPlanningVNextDurableReceipt, removeForgottenRecordFromVNextDurableReceipt } from './weeklyPlanningVNextRuntimeGateway';
@@ -654,9 +655,19 @@ export function useWeeklyPlanningVNextApplication(
     plannerDataReady: plannerReady(),
     prepareTurn,
     getModuleRecoveryBinding: binding,
-    checkpointForModuleReload: () => {
+    checkpointForModuleReload: async () => {
       const captured = binding(); const state = runtime.state;
-      return captured && chat.checkpoint().status === 'saved' ? { binding: captured, isCurrent: () => current() && runtime.state === state } : null;
+      if (!captured || chat.checkpoint().status !== 'saved') return null;
+      const storage = cloud.storage;
+      const isCurrent = () => runtime.state === state && cloud.storage === storage
+        && sameAiPlanningModuleRecoveryBinding(captured, binding())
+        && (!storage || cloud.hasDurableCheckpoint(captured));
+      // A chat checkpoint in a synchronized workspace writes only to its memory
+      // replica. Wait for the local transaction, not a remote upload, before reload.
+      if (storage) {
+        try { await cloud.persist(); } catch { return null; }
+      }
+      return isCurrent() ? { binding: captured, isCurrent } : null;
     },
     submitTurn: async (userText, supplementalContext, selectedStarterTarget, machineBoundAnswer) => {
       if (cloud.storage) { try { await cloud.persist(); } catch { return { accepted: false, draftCandidates: [] }; } }
