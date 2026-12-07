@@ -77,7 +77,8 @@ export function createConversationWorkspace(ports: {
       dirty.delete(key);
     }
   }
-  function readPair(key: string): { scope: ConversationScope; payload: ConversationPayload } | null {
+  // Capture untrusted bytes; callers either validate before skipping/migrating or pass them to stage.
+  function capturePair(key: string): { scope: ConversationScope; payload: ConversationPayload; emptyCandidate: boolean } | null {
     const raw = memory.get(`${key}.ui`);
     if (raw === undefined) return null;
     const suffix = key.slice(prefix.length);
@@ -88,8 +89,8 @@ export function createConversationWorkspace(ports: {
     const messages = value.payload?.state?.messages as Array<{ role: string; content: string }> | undefined;
     const title = messages?.find(message => message.role === 'user')?.content.trim().slice(0, 32) || '新しいチャット';
     const payload = { core: memory.get(`${key}.core`) ?? null, ui: raw, title };
-    if (!validateLocalConversationPayload(scope, payload)) throw new Error('invalid-conversation-payload');
-    return { scope, payload };
+    const state = value.payload?.state;
+    return { scope, payload, emptyCandidate: state?.messages?.length === 0 && state?.draftBlocks?.length === 0 };
   }
   const storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
     getItem: key => key.startsWith(prefix) ? memory.get(key) ?? null : ports.legacy.getItem(key),
@@ -115,16 +116,18 @@ export function createConversationWorkspace(ports: {
   async function persistInner() {
     guard();
     for (const key of [...dirty]) {
-      const captured = readPair(key);
+      const captured = capturePair(key);
       const known = captured ? records.get(conversationScopeKey(captured.scope))
         : [...records.values()].find(row => pair(row.scope) === key);
       if (!captured && !known) { dirty.delete(key); continue; }
       const scope = captured?.scope ?? known!.scope;
       const payload = captured?.payload ?? null;
-      if (!known && payload && payload.core === null) {
-        const state = JSON.parse(payload.ui).payload.state;
-        if (!state.messages.length && !state.draftBlocks.length) { dirty.delete(key); continue; }
+      if (!known && captured && captured.payload.core === null && captured.emptyCandidate) {
+        // Skipped blank records never reach stage, so validate them here before discarding.
+        if (!validateLocalConversationPayload(scope, captured.payload)) throw new Error('invalid-conversation-payload');
+        dirty.delete(key); continue;
       }
+      // stage validates incoming bytes before the local transaction; do not repeat that check here.
       const uiBefore = memory.get(`${key}.ui`), coreBefore = memory.get(`${key}.core`);
       const record = await sync.stage(scope, payload, known?.generation ?? 0);
       guard(); remember(record);
@@ -198,8 +201,12 @@ export function createConversationWorkspace(ports: {
       for (const record of stored) remember(record, true);
       for (const key of [...memory.keys()].filter(key => key.endsWith('.ui'))) {
         const base = key.slice(0, -3);
-        const value = readPair(base);
-        if (value && !records.has(conversationScopeKey(value.scope))) dirty.add(base);
+        const value = capturePair(base);
+        if (value) {
+          // Validate all restored/migration inputs before staging any of them.
+          if (!validateLocalConversationPayload(value.scope, value.payload)) throw new Error('invalid-conversation-payload');
+          if (!records.has(conversationScopeKey(value.scope))) dirty.add(base);
+        }
       }
       await persistInner(); guard(); hydrated = true; installIndex(); status();
     }).catch(error => { report(error); throw error; });

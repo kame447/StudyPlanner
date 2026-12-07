@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryStorageHarness, installWeeklyPlanningTestStorage } from '../../testUtils/weeklyPlanningApplicationTestHarness';
+import * as payloadCodec from './weeklyPlanningConversationPayload';
 import { createConversationWorkspace } from './weeklyPlanningConversationWorkspace';
 import { conversationSyncFakeServer, conversationSyncMemoryStore, syncTestPayload, SYNC_TEST_NOW } from './conversationSyncTestFixture';
 import { createAiPlanningChat, readAiPlanningChatIndex, saveAiPlanningChatIndex } from '../../chat/aiPlanningChatStore';
@@ -24,6 +25,37 @@ function fixture(server = conversationSyncFakeServer(), local = conversationSync
 }
 
 describe('conversation workspace migration and reconciliation', () => {
+  it('validates newly staged bytes only once before the local transaction', async () => {
+    const validate = vi.spyOn(payloadCodec, 'validateLocalConversationPayload');
+    try {
+      const a = fixture(); await a.workspace.open();
+      validate.mockClear(); a.write('学習相談'); await a.workspace.persist();
+      expect.soft(validate).toHaveBeenCalledTimes(1);
+      expect((await a.local.read(scope))?.working).toEqual(syncTestPayload(scope, '学習相談'));
+      validate.mockClear(); a.write('学習相談の続き'); await a.workspace.persist();
+      // One incoming payload and one previously persisted working payload.
+      expect(validate).toHaveBeenCalledTimes(2);
+      expect((await a.local.read(scope))?.working).toEqual(syncTestPayload(scope, '学習相談の続き'));
+      expect(a.server.writes).toBe(0);
+    } finally { validate.mockRestore(); }
+  });
+  it('does not discard an invalid empty-looking payload or stage invalid edited bytes', async () => {
+    const a = fixture(); await a.workspace.open();
+    const blank = JSON.parse(syncTestPayload(scope, '学習相談').ui);
+    blank.payload.state.messages = []; blank.ownerId = 'another-owner';
+    a.workspace.storage.setItem(`${prefix}.ui`, JSON.stringify(blank));
+    await expect(a.workspace.persist()).rejects.toThrow('invalid-conversation-payload');
+    expect(await a.local.read(scope)).toBeNull();
+    expect(a.workspace.hasUnpersisted).toBe(true);
+    a.write('学習相談'); await a.workspace.persist();
+    const before = await a.local.read(scope);
+    const invalid = JSON.parse(syncTestPayload(scope, '変更').ui); invalid.ownerId = 'another-owner';
+    a.workspace.storage.setItem(`${prefix}.ui`, JSON.stringify(invalid));
+    await expect(a.workspace.persist()).rejects.toThrow('invalid-conversation-payload');
+    expect(await a.local.read(scope)).toEqual(before);
+    expect(a.server.writes).toBe(0);
+  });
+
   it('does not invalidate an admitted conversation turn for a no-op persistence check', async () => {
     const a = fixture();
     await a.workspace.open();
