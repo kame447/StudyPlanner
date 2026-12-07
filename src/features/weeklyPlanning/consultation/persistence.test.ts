@@ -4,6 +4,8 @@ import {
   CONSULTATION_MAX_PROPOSALS, CONSULTATION_MAX_PROPOSAL_BYTES, CONSULTATION_NO_FRESHNESS_FINGERPRINT, CONSULTATION_WITHDRAWN_ANSWER,
   validateConsultationSessionState,
 } from './persistence';
+import { buildContextFingerprint } from './context';
+import { withdrawProposalsDerivedFrom } from './storage';
 import { applyReviewDecision, commitAdviceProposal, createConsultationSession } from './state';
 
 const scope = { ownerId: 'owner-1', conversationId: 'conversation-1' };
@@ -77,6 +79,48 @@ describe('consultation persistence reader (#246 slice 3)', () => {
       answer: answer('あ'.repeat(CONSULTATION_MAX_PROPOSAL_BYTES)) })) })],
   ])('fails closed for %s', (_name, damage) => {
     expect(check(damage(propose(fresh(), 'advice-1'))).ok).toBe(false);
+  });
+
+  it('reads only canonical, current source-only fingerprints and keeps legacy reads unchanged', () => {
+    const source = { sourceDomain: 'memory', sourceIdentity: 'memory:record-a', requirement: 'optional' as const,
+      status: 'available' as const, sourceBasis: 'rev-7', semanticDigest: 'digest-7', authority: 'owner_memory' };
+    const input = {
+      requestTemporalContext: { currentDate: '2026-11-08', currentDateTime: NOW, timezone: 'Asia/Tokyo',
+        weekStartsOn: 1 as const, authoritativeDates: {} },
+      sources: [source], deterministicSignals: [], evidenceDigests: [], materialBindingBasis: [],
+    };
+    const fingerprint = buildContextFingerprint(input);
+    const withFingerprint = (contextFingerprint: typeof fingerprint) => propose(fresh(), 'advice-1', { contextFingerprint });
+    expect(check(withFingerprint(fingerprint))).toMatchObject({ ok: true, value: withFingerprint(fingerprint) });
+    expect(check(withFingerprint({ ...fingerprint, digest: 'wrong' })).ok).toBe(false);
+    expect(check(withFingerprint({ ...fingerprint, canonicalBasis: 'not JSON' })).ok).toBe(false);
+    expect(check(withFingerprint(buildContextFingerprint({ ...input, sources: [source, source] }))).ok).toBe(false);
+    expect(check(withFingerprint(buildContextFingerprint({ ...input, sources: [{ ...source, status: 'stale' }] }))).ok).toBe(false);
+    expect(check(withFingerprint(buildContextFingerprint({ ...input, sources: [] }))).ok).toBe(false);
+    expect(check(withFingerprint(buildContextFingerprint({ ...input, evidenceDigests: ['unsupported-evidence'] }))).ok).toBe(false);
+    const rawBasis = JSON.parse(fingerprint.canonicalBasis);
+    rawBasis.sources[0].items = ['raw content'];
+    expect(check(withFingerprint({ ...fingerprint, canonicalBasis: JSON.stringify(rawBasis) })).ok).toBe(false);
+    expect(check(propose(fresh(), 'legacy')).ok).toBe(true);
+  });
+
+  it('removes a new fingerprint together with forgotten advice, preserving its review history', () => {
+    const fingerprint = buildContextFingerprint({
+      requestTemporalContext: { currentDate: '2026-11-08', currentDateTime: NOW, timezone: 'Asia/Tokyo',
+        weekStartsOn: 1, authoritativeDates: {} },
+      sources: [{ sourceDomain: 'memory', sourceIdentity: 'memory:record-a', requirement: 'optional',
+        status: 'available', sourceBasis: 'rev-7', semanticDigest: 'digest-7', authority: 'owner_memory' }],
+      deterministicSignals: [], evidenceDigests: [], materialBindingBasis: [],
+    });
+    const state = propose(fresh(), 'advice-1', { contextFingerprint: fingerprint, derivedFromRecordIds: ['record-a'] });
+    const approved = applyReviewDecision(state, { ...scope, decision: decision(state) });
+    if (!approved.accepted) throw new Error(approved.reason);
+    const forgotten = withdrawProposalsDerivedFrom(approved.state, new Set(['record-a']), NOW);
+    expect(forgotten.changed).toBe(true);
+    expect(forgotten.state.proposals[0].contextFingerprint).toEqual(CONSULTATION_NO_FRESHNESS_FINGERPRINT);
+    expect(forgotten.state.reviewDecisions).toEqual(approved.state.reviewDecisions);
+    expect(check(forgotten.state).ok).toBe(true);
+    expect(check({ ...forgotten.state, proposals: [{ ...forgotten.state.proposals[0], contextFingerprint: fingerprint }] }).ok).toBe(false);
   });
 
   it('fails closed for broken lineage, a second leaf, too many proposals and broken reviews', () => {
