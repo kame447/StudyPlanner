@@ -48,6 +48,7 @@ export function commitAdviceProposal(
     temporalResolutions?: readonly TemporalResolution[];
     materialBindings?: readonly MaterialBinding[];
     createdAt: string;
+    derivedFromRecordIds?: readonly string[];
   },
 ): ConsultationTransitionResult {
   if (state.lifecycle !== 'active') return { accepted: false, state, reason: 'consultation_closed' };
@@ -72,6 +73,7 @@ export function commitAdviceProposal(
     temporalResolutions: params.temporalResolutions ?? [],
     materialBindings: params.materialBindings ?? [],
     createdAt: params.createdAt,
+    ...(params.derivedFromRecordIds?.length ? { derivedFromRecordIds: [...params.derivedFromRecordIds] } : {}),
   };
 
   const proposals = previous
