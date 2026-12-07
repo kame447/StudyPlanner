@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createConversationSync, type ConversationLocalRecord, type ConversationLocalStore, type ConversationRemoteStore,
+import { createConversationSync, sameConversationPayload, type ConversationLocalRecord, type ConversationLocalStore, type ConversationRemoteStore,
   type ConversationOperation, type ConversationSnapshot, type ConversationScope } from './weeklyPlanningConversationSync';
 
 const scope: ConversationScope = { ownerId: 'owner', chatId: 'ai-chat-test', weekStartDate: '2026-11-02', conversationId: 'conversation-test' };
@@ -38,6 +38,16 @@ function replica(remote: ConversationRemoteStore, local = localStore(), active =
 }
 
 describe('VNext conversation shared revisions and durable outbox', () => {
+  it('compares exact stored fields while distinguishing a missing record from deletion', () => {
+    const value = { core: 'core', ui: 'ui', title: 'title' };
+    expect(sameConversationPayload(value, { title: 'title', ui: 'ui', core: 'core' })).toBe(true);
+    for (const field of ['core', 'ui', 'title'] as const) {
+      expect(sameConversationPayload(value, { ...value, [field]: 'changed' })).toBe(false);
+    }
+    expect(sameConversationPayload(undefined, null)).toBe(false);
+    expect(sameConversationPayload(null, null)).toBe(true);
+    expect(sameConversationPayload(undefined, undefined)).toBe(true);
+  });
   it('restores a committed conversation into a genuinely independent device', async () => {
     const remote = cloud(); const a = replica(remote.store); const b = replica(remote.store);
     await a.sync.stage(scope, payload('数学を60分'), 0);

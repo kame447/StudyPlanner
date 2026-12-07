@@ -64,8 +64,9 @@ export function sameConversationScope(left: ConversationScope, right: Conversati
   return conversationScopeKey(left) === conversationScopeKey(right);
 }
 
-function samePayload(left: ConversationPayload | null, right: ConversationPayload | null): boolean {
-  return left === right || (left !== null && right !== null && left.core === right.core && left.ui === right.ui && left.title === right.title);
+/** Compare only the three persisted payload fields; absent records and tombstones are distinct. */
+export function sameConversationPayload(left: ConversationPayload | null | undefined, right: ConversationPayload | null | undefined): boolean {
+  return left === right || (left != null && right != null && left.core === right.core && left.ui === right.ui && left.title === right.title);
 }
 
 function initial(scope: ConversationScope): ConversationLocalRecord {
@@ -113,11 +114,11 @@ export function createConversationSync(ports: {
   function accept(record: ConversationLocalRecord, snapshot: ConversationSnapshot): ConversationLocalRecord {
     const pending = record.pending;
     if (!pending || pending.operationId !== snapshot.operationId
-      || snapshot.revision !== pending.baseRevision + 1 || !samePayload(pending.payload, snapshot.payload)) {
+      || snapshot.revision !== pending.baseRevision + 1 || !sameConversationPayload(pending.payload, snapshot.payload)) {
       throw new Error('commit-receipt-mismatch');
     }
     return { ...record, generation: record.generation + 1, confirmed: snapshot,
-      pending: null, dirty: !samePayload(record.working, pending.payload), blocked: null, conflict: null };
+      pending: null, dirty: !sameConversationPayload(record.working, pending.payload), blocked: null, conflict: null };
   }
   const status = (record: ConversationLocalRecord): ConversationSyncResult => ({
     status: record.blocked ? 'conflict' : record.dirty || record.pending ? 'pending' : 'synced', record,
@@ -130,10 +131,10 @@ export function createConversationSync(ports: {
       const record = local(existing, scope);
       if (record.generation !== expectedGeneration) throw new Error('local-revision-conflict');
       if (record.confirmed?.deleted) throw new Error('conversation-deleted');
-      if (samePayload(record.working, payload) && (record.confirmed || record.dirty)) return record;
+      if (sameConversationPayload(record.working, payload) && (record.confirmed || record.dirty)) return record;
       // Pending bytes are immutable even when the user continues editing during an upload.
       return { ...record, generation: record.generation + 1, editedAt: (ports.now ?? (() => new Date().toISOString()))(), working: payload,
-        dirty: record.pending !== null || !samePayload(record.confirmed?.payload ?? null, payload) || !record.confirmed };
+        dirty: record.pending !== null || !sameConversationPayload(record.confirmed?.payload ?? null, payload) || !record.confirmed };
     });
   }
 
@@ -155,7 +156,7 @@ export function createConversationSync(ports: {
       const confirmed = record.confirmed;
       if (confirmed && snapshot.revision < confirmed.revision) throw new Error('remote-revision-regressed');
       if (confirmed && snapshot.revision === confirmed.revision) {
-        if (snapshot.operationId !== confirmed.operationId || !samePayload(snapshot.payload, confirmed.payload)) throw new Error('remote-revision-mismatch');
+        if (snapshot.operationId !== confirmed.operationId || !sameConversationPayload(snapshot.payload, confirmed.payload)) throw new Error('remote-revision-mismatch');
         return record;
       }
       if (record.dirty || record.pending || record.blocked) return {
@@ -214,7 +215,7 @@ export function createConversationSync(ports: {
       if (choice === 'local' && record.conflict.deleted) throw new Error('conversation-deleted');
       const working = choice === 'remote' ? record.conflict.payload : record.working;
       return { ...record, generation: record.generation + 1, confirmed: record.conflict, working,
-        dirty: choice === 'local' && !samePayload(working, record.conflict.payload),
+        dirty: choice === 'local' && !sameConversationPayload(working, record.conflict.payload),
         pending: null, blocked: null, conflict: null };
     });
   }

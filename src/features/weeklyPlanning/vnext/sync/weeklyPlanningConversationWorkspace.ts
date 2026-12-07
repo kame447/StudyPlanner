@@ -1,4 +1,4 @@
-import { createConversationSync, conversationScopeKey, type ConversationLocalRecord, type ConversationLocalStore,
+import { createConversationSync, conversationScopeKey, sameConversationPayload, type ConversationLocalRecord, type ConversationLocalStore,
   type ConversationPayload, type ConversationRemoteStore, type ConversationScope, type ConversationSnapshot } from './weeklyPlanningConversationSync';
 import { validateConversationPayload, validateLocalConversationPayload } from './weeklyPlanningConversationPayload';
 import { createAiPlanningChat, readAiPlanningChatIndex, saveAiPlanningChatIndex, type AiPlanningChatRecord } from '../../chat/aiPlanningChatStore';
@@ -235,7 +235,7 @@ export function createConversationWorkspace(ports: {
       installing = snapshots.some(snapshot => {
         const before = records.get(conversationScopeKey(snapshot.scope));
         return !before?.dirty && !before?.pending && !before?.blocked
-          && JSON.stringify(before?.working) !== JSON.stringify(snapshot.payload);
+          && !sameConversationPayload(before?.working, snapshot.payload);
       });
       let installed = false;
       for (const snapshot of snapshots) {
@@ -246,7 +246,7 @@ export function createConversationWorkspace(ports: {
         const canInstall = !next.dirty && !next.pending && !next.blocked && !dirty.has(pair(next.scope)) && !ports.busy();
         remember(next, canInstall);
         // Acknowledging this device's unchanged bytes must not remount an active input.
-        if (canInstall && JSON.stringify(before?.working) !== JSON.stringify(next.working)) installed = true;
+        if (canInstall && !sameConversationPayload(before?.working, next.working)) installed = true;
       }
       installing = false;
       // A recovered response is acknowledged before considering a later local edit.
