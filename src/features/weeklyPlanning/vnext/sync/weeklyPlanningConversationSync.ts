@@ -40,7 +40,7 @@ export interface ConversationLocalRecord {
   conflict: ConversationSnapshot | null;
 }
 
-/** update executes its synchronous callback inside one durable local transaction. */
+/** update executes its synchronous callback inside one durable local transaction and returns its committed result. */
 export interface ConversationLocalStore {
   read(scope: ConversationScope): Promise<ConversationLocalRecord | null>;
   update(scope: ConversationScope, change: (record: ConversationLocalRecord | null) => ConversationLocalRecord): Promise<ConversationLocalRecord>;
@@ -167,18 +167,21 @@ export function createConversationSync(ports: {
   }
 
   async function commitPending(scope: ConversationScope): Promise<ConversationSyncResult> {
+    let uploadAllowed = false;
     const record = await ports.local.update(scope, existing => {
       const value = local(existing, scope);
-      if (value.blocked || value.pending || !value.dirty
-        || (value.working !== null && !ports.validatePayload(scope, value.working))) return value;
+      // Keep an earlier uncertain outbox immutable, but do not send while local approval recovery owns the conversation.
+      // Decide eligibility on the exact working bytes in this transaction, before creating or reusing the outbox.
+      uploadAllowed = !value.blocked && (value.pending !== null || value.dirty)
+        && (value.working === null || ports.validatePayload(scope, value.working));
+      if (!uploadAllowed || value.pending) return value;
       const operationId = ports.operationId();
       if (!operationId || operationId.length > 128) throw new Error('invalid-operation-id');
       return { ...value, pending: { scope, operationId, baseRevision: value.confirmed?.revision ?? 0, payload: value.working } };
     });
     guard(scope);
-    // Keep an earlier uncertain outbox immutable, but do not send while local approval recovery owns the conversation.
-    if (record.blocked || !record.pending
-      || (record.working !== null && !ports.validatePayload(scope, record.working))) return status(record);
+    // The transaction returns its committed result; no second validation of the same working bytes is needed.
+    if (!uploadAllowed || !record.pending) return status(record);
     // Persist the immutable outbox before sending. A rejected/lost response leaves it recoverable.
     const outcome = await ports.remote.commit(record.pending);
     guard(scope); remote(outcome.snapshot, scope);
