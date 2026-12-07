@@ -130,6 +130,22 @@ describe('conversation workspace migration and reconciliation', () => {
     expect(a.server.writes).toBe(0); expect((await a.local.read(scope))?.working?.title).toBe('オフライン');
     a.setOnline(true); expect(await a.workspace.synchronize()).toBe(true); expect(a.server.writes).toBe(1);
   });
+  it('does not freeze or remount an unchanged conversation when the cloud payload field order differs', async () => {
+    const a = fixture(); await a.workspace.open(); a.write('元'); await a.workspace.persist(); await a.workspace.synchronize();
+    const stored = [...a.server.rows.values()][0];
+    const payload = stored.payload!;
+    // The same accepted revision may have a different JSON envelope order; the saved fields are identical.
+    stored.payload = { title: payload.title, ui: payload.ui, core: payload.core };
+    const originalUpdate = a.local.update;
+    const installing: boolean[] = [];
+    a.local.update = (key, change) => { installing.push(a.workspace.installing); return originalUpdate(key, change); };
+    a.installed.mockClear();
+    expect(await a.workspace.synchronize()).toBe(true);
+    expect(installing.length).toBeGreaterThan(0);
+    expect(installing).not.toContain(true);
+    expect(a.installed).not.toHaveBeenCalled();
+    expect(a.server.writes).toBe(1);
+  });
   it('does not install remote content while a turn or actual-save operation owns the runtime', async () => {
     const a = fixture(); await a.workspace.open(); a.write('元'); await a.workspace.persist(); await a.workspace.synchronize();
     const b = fixture(a.server); await b.workspace.open(); await b.workspace.synchronize(); b.installed.mockClear();
