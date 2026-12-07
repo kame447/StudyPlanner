@@ -41,7 +41,7 @@ function isUncertainty(value: unknown): value is AdviceUncertainty {
   return value === 'low' || value === 'medium' || value === 'high';
 }
 
-function isIsoDate(value: unknown): value is string {
+export function isIsoDate(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [yearText, monthText, dayText] = value.split('-');
   const year = Number(yearText);

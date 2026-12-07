@@ -52,5 +52,5 @@ export function withdrawProposalsDerivedFrom(state: ConsultationSessionState, re
     && (proposal.derivedFromRecordIds ?? []).some(id => recordIds.has(id));
   if (!state.proposals.some(affected)) return { state, changed: false };
   return { changed: true, state: { ...state, revision: state.revision + 1, proposals: state.proposals.map(proposal =>
-    affected(proposal) ? { ...proposal, answer: CONSULTATION_WITHDRAWN_ANSWER, withdrawnAt: at } : proposal) } };
+    affected(proposal) ? { ...proposal, answer: CONSULTATION_WITHDRAWN_ANSWER, contextFingerprint: CONSULTATION_NO_FRESHNESS_FINGERPRINT, withdrawnAt: at } : proposal) } };
 }

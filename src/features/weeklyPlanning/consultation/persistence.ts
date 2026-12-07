@@ -6,10 +6,14 @@ import {
   LEARNING_CONSULTATION_FINGERPRINT_VERSION,
   type AdviceProposal,
   type ConsultationSessionState,
+  type ContextFingerprintInput,
+  type ContextSourceBinding,
+  type RequestTemporalContext,
   type ProposalAnswer,
   type ReviewDecision,
 } from './contracts';
-import { validateAdviceAnswerDocument, type ValidationResult } from './validation';
+import { buildContextFingerprint } from './context';
+import { isIsoDate, validateAdviceAnswerDocument, type ValidationResult } from './validation';
 
 /** The active leaf plus at most three earlier proposals. */
 export const CONSULTATION_MAX_PROPOSALS = 4;
@@ -19,7 +23,7 @@ const MAX_ID_LENGTH = 128;
 const MAX_FEEDBACK_LENGTH = 500;
 const MAX_DERIVED_RECORD_IDS = 30;
 
-/** No freshness is evaluated in this slice, so every stored proposal carries this one fingerprint. */
+/** The current producer has no exact owner freshness proof and still writes this sentinel. */
 export const CONSULTATION_NO_FRESHNESS_FINGERPRINT = {
   version: LEARNING_CONSULTATION_FINGERPRINT_VERSION, digest: 'none', canonicalBasis: 'slice3-no-freshness-check',
 } as const;
@@ -43,14 +47,57 @@ const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSO
 
 function fail<T>(reason: string): ValidationResult<T> { return { ok: false, errors: [reason] }; }
 
+const nonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+
+/** Expand the reader before enabling any new writer. Only current, source-only metadata is supported here.
+ * The fingerprint is not an authority or a freshness check; the owner must still re-read the same sources.
+ * No raw source items, signals, evidence or material bindings are admitted by this phase.
+ */
+function validStoredFingerprint(value: unknown, withdrawn: boolean): boolean {
+  if (!isRecord(value) || !hasExactKeys(value, ['version', 'digest', 'canonicalBasis'])) return false;
+  if (value.digest === CONSULTATION_NO_FRESHNESS_FINGERPRINT.digest) return sameJson(value, CONSULTATION_NO_FRESHNESS_FINGERPRINT);
+  if (withdrawn || value.version !== LEARNING_CONSULTATION_FINGERPRINT_VERSION
+    || typeof value.canonicalBasis !== 'string' || typeof value.digest !== 'string' || !/^[0-9a-f]{8}$/.test(value.digest)) return false;
+  let basis: unknown;
+  try { basis = JSON.parse(value.canonicalBasis); } catch { return false; }
+  if (!isRecord(basis) || !hasExactKeys(basis, ['requestTemporalContext', 'sources', 'deterministicSignals', 'evidenceDigests', 'materialBindingBasis'])
+    || !Array.isArray(basis.sources) || basis.sources.length === 0) return false;
+  if (![basis.deterministicSignals, basis.evidenceDigests, basis.materialBindingBasis].every(items => Array.isArray(items) && items.length === 0)) return false;
+
+  const temporal = basis.requestTemporalContext;
+  if (!isRecord(temporal) || !hasExactKeys(temporal, ['currentDate', 'currentDateTime', 'timezone', 'weekStartsOn', 'authoritativeDates'])
+    || !isIsoDate(temporal.currentDate) || !isTimestamp(temporal.currentDateTime) || !nonEmptyString(temporal.timezone)
+    || !isCount(temporal.weekStartsOn) || temporal.weekStartsOn > 6 || !isRecord(temporal.authoritativeDates)
+    || !Object.entries(temporal.authoritativeDates).every(([key, date]) => nonEmptyString(key) && isIsoDate(date))) return false;
+
+  const identities = new Set<string>();
+  const sources: ContextSourceBinding[] = [];
+  for (const source of basis.sources) {
+    if (!isRecord(source) || !hasExactKeys(source, ['sourceDomain', 'sourceIdentity', 'requirement', 'status', 'sourceBasis', 'semanticDigest', 'authority'])
+      || !nonEmptyString(source.sourceDomain) || !nonEmptyString(source.sourceIdentity) || identities.has(source.sourceIdentity)
+      || (source.requirement !== 'required' && source.requirement !== 'optional')
+      || (source.status !== 'available' && source.status !== 'empty')
+      || !(source.sourceBasis === null || nonEmptyString(source.sourceBasis))
+      || !nonEmptyString(source.semanticDigest) || !nonEmptyString(source.authority)) return false;
+    identities.add(source.sourceIdentity);
+    sources.push(source as ContextSourceBinding);
+  }
+  const input: ContextFingerprintInput = {
+    requestTemporalContext: temporal as unknown as RequestTemporalContext,
+    sources, deterministicSignals: [], evidenceDigests: [], materialBindingBasis: [],
+  };
+  const rebuilt = buildContextFingerprint(input);
+  return rebuilt.canonicalBasis === value.canonicalBasis && rebuilt.digest === value.digest;
+}
+
 function validProposal(value: unknown, state: { consultationId: string }): AdviceProposal | string {
   if (!isRecord(value) || !hasExactKeys(value, ['adviceId', 'consultationId', 'revision', 'sourceQuestionTurnId', 'supersedes', 'supersededBy',
     'answer', 'contextFingerprint', 'temporalResolutions', 'materialBindings', 'createdAt'], ['derivedFromRecordIds', 'withdrawnAt'])) return 'proposal shape';
   if (!isId(value.adviceId) || value.consultationId !== state.consultationId || !isCount(value.revision) || value.revision < 1
     || !isId(value.sourceQuestionTurnId) || !(value.supersedes === null || isId(value.supersedes)) || !(value.supersededBy === null || isId(value.supersededBy))
     || !isTimestamp(value.createdAt)) return 'proposal fields';
-  if (!isRecord(value.contextFingerprint) || !hasExactKeys(value.contextFingerprint, ['version', 'digest', 'canonicalBasis'])
-    || !sameJson(value.contextFingerprint, CONSULTATION_NO_FRESHNESS_FINGERPRINT)) return 'proposal fingerprint';
+  if (byteLength(value) > CONSULTATION_MAX_PROPOSAL_BYTES) return 'proposal size';
+  if (!validStoredFingerprint(value.contextFingerprint, value.withdrawnAt !== undefined)) return 'proposal fingerprint';
   // Nothing in this slice resolves a date or a material, so a stored proposal carries none.
   if (!Array.isArray(value.temporalResolutions) || value.temporalResolutions.length !== 0
     || !Array.isArray(value.materialBindings) || value.materialBindings.length !== 0) return 'proposal bindings';
@@ -58,7 +105,6 @@ function validProposal(value: unknown, state: { consultationId: string }): Advic
   if (derived !== undefined && (!Array.isArray(derived) || derived.length > MAX_DERIVED_RECORD_IDS || !derived.every(isId)
     || new Set(derived).size !== derived.length)) return 'proposal derivedFromRecordIds';
   if (value.withdrawnAt !== undefined && !isTimestamp(value.withdrawnAt)) return 'proposal withdrawnAt';
-  if (byteLength(value) > CONSULTATION_MAX_PROPOSAL_BYTES) return 'proposal size';
   // The answer goes through the contract's own validator; no evidence reference can be genuine here.
   const answer = validateAdviceAnswerDocument(value.answer, { allowedEvidenceRefs: [] });
   if (!answer.ok || answer.value.kind !== 'proposal') return 'proposal answer';

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialPlanningState } from '../../weeklyPlanningReducer';
 import { createEmptyWeeklyPlanningVNextState } from '../semantic/weeklyPlanningVNextTransaction';
-import { serializeWeeklyPlanningVNextSessionCheckpoint } from '../application/weeklyPlanningVNextSessionCheckpoint';
+import { parseWeeklyPlanningVNextSessionCheckpoint, serializeWeeklyPlanningVNextSessionCheckpoint } from '../application/weeklyPlanningVNextSessionCheckpoint';
 import { MAX_CONVERSATION_SYNC_BYTES, validateConversationPayload, validateLocalConversationPayload } from './weeklyPlanningConversationPayload';
-import { CONSULTATION_MAX_PROPOSALS, CONSULTATION_MAX_PROPOSAL_BYTES, CONSULTATION_NO_FRESHNESS_FINGERPRINT, commitAdviceProposal, createConsultationSession } from '../../consultation';
+import { CONSULTATION_MAX_PROPOSALS, CONSULTATION_MAX_PROPOSAL_BYTES, CONSULTATION_NO_FRESHNESS_FINGERPRINT, buildContextFingerprint, commitAdviceProposal, createConsultationSession } from '../../consultation';
 import type { ConversationPayload, ConversationScope } from './weeklyPlanningConversationSync';
 
 const scope: ConversationScope = { ownerId: 'owner', chatId: 'ai-chat-payload', weekStartDate: '2026-11-02', conversationId: 'conversation' };
@@ -41,6 +41,30 @@ describe('cloud conversation payload uses the production readers', () => {
     const full = payload(fullConsultation());
     expect(validateConversationPayload(scope, full)).toBe(true);
     expect(new TextEncoder().encode(JSON.stringify(full)).byteLength).toBeLessThan(MAX_CONVERSATION_SYNC_BYTES / 10);
+  });
+  it('round-trips a staged source fingerprint through the actual checkpoint and both sync readers', () => {
+    const consultation = fullConsultation();
+    const fingerprint = buildContextFingerprint({
+      requestTemporalContext: { currentDate: '2026-11-07', currentDateTime: '2026-11-07T00:00:00.000Z',
+        timezone: 'Asia/Tokyo', weekStartsOn: 1, authoritativeDates: {} },
+      sources: [{ sourceDomain: 'memory', sourceIdentity: 'memory:record-a', requirement: 'optional',
+        status: 'available', sourceBasis: 'rev-7', semanticDigest: 'digest-7', authority: 'owner_memory' }],
+      deterministicSignals: [], evidenceDigests: [], materialBindingBasis: [],
+    });
+    // Use a normal-sized active advice; the existing maximum-size case remains unchanged.
+    const state = { ...consultation, proposals: consultation.proposals.map(proposal =>
+      proposal.adviceId === consultation.activeAdviceId
+        ? { ...proposal, contextFingerprint: fingerprint, answer: { ...proposal.answer, userFacingAnswer: '毎日少しずつ' } }
+        : proposal) };
+    const value = payload(state);
+    expect(value.core).not.toBeNull();
+    expect(validateConversationPayload(scope, value)).toBe(true);
+    expect(validateLocalConversationPayload(scope, value)).toBe(true);
+    const parsed = parseWeeklyPlanningVNextSessionCheckpoint({ raw: value.core!, ownerId: scope.ownerId, weekStartDate: scope.weekStartDate });
+    expect(parsed?.vnext.consultation).toEqual(state);
+    const damaged = JSON.parse(value.core!);
+    damaged.vnext.consultation.proposals.at(-1).contextFingerprint.digest = 'wrong';
+    expect(validateConversationPayload(scope, { ...value, core: JSON.stringify(damaged) })).toBe(false);
   });
   it('does not synchronize a damaged consultation or one of another conversation', () => {
     // The writer refuses to produce a damaged consultation, so the damaged bytes are made by hand.

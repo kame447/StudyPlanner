@@ -8,6 +8,7 @@ import type { WeeklyPlanningVNextDurableTurnInput, WeeklyPlanningVNextDurableTur
 import { createWeeklyPlanningTurnRequestContext } from '../../../../src/features/weeklyPlanning/application/weeklyPlanningTemporalContext';
 import { parseWeeklyPlanningVNextSessionCheckpoint } from '../../../../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextSessionCheckpoint';
 import { VNEXT_PROVIDER_RESPONSE_FORMAT } from '../../../../src/features/weeklyPlanning/vnext/semantic/weeklyPlanningVNextProviderSchema';
+import { buildContextFingerprint, CONSULTATION_NO_FRESHNESS_FINGERPRINT } from '../../../../src/features/weeklyPlanning/consultation';
 import { LEARNING_CONSULTATION_ANSWER_VERSION, LEARNING_CONSULTATION_TURN_PURPOSE_VERSION } from '../../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextV5Boundary';
 import { RENDERER_TECHNICAL_STOP } from '../../../../src/features/weeklyPlanning/vnext/weeklyPlanningVNextV5Boundary';
 import { VNEXT_ADVICE_NOTICE } from '../../../../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextConsultation';
@@ -31,8 +32,7 @@ const payload = (): WeeklyPlanningVNextDurableTurnInput => ({ core: 'vnext', wee
     userText: '英語が苦手なんだけど何から始めればいい？', selectedDate: '2026-11-07', plans: [], scheduleTemplates: [],
     requestContext: createWeeklyPlanningTurnRequestContext({ startedAtIso: new Date(startedAt).toISOString(), timeZone: 'Asia/Tokyo', weekStartsOn: 'monday' }) } });
 
-function harness() {
-  const turn = payload();
+function harness(turn = payload()) {
   let record: DurableTurnRecord | undefined; let failCompletion = false; let dispatchCount = 0;
   const storage = { read: async () => structuredClone(record), alarmAt: async () => {},
     write: async (next: DurableTurnRecord) => {
@@ -81,6 +81,7 @@ it('answers a consultation with advice in three dispatches and plans nothing', a
   const stored = parseWeeklyPlanningVNextSessionCheckpoint({ raw: out.checkpointAfter!, ownerId: 'alice', weekStartDate: week })!.vnext;
   expect(stored.state.graph.tasks).toEqual([]);
   expect(stored.preview).toBeNull();
+  expect(stored.consultation?.proposals[0].contextFingerprint).toEqual(CONSULTATION_NO_FRESHNESS_FINGERPRINT);
   expect(stored.messages.at(-1)).toEqual({ role: 'assistant', content: out.result.message });
 });
 
@@ -92,6 +93,37 @@ it('replays the journal after the result write was interrupted, with no new disp
   await h.create().run(h.execute);
   expect(calls).toHaveLength(sent);
   expect(h.output().result.message).toContain('文法の基礎問題集');
+});
+
+it('reads and preserves a staged source fingerprint through the durable journal without changing the producer', async () => {
+  const calls = provider(); const first = harness();
+  await first.create().accept(first.input); await first.create().run(first.execute);
+  const checkpoint = JSON.parse(first.output().checkpointAfter!);
+  const fingerprint = buildContextFingerprint({
+    requestTemporalContext: { currentDate: '2026-11-07', currentDateTime: new Date(startedAt).toISOString(),
+      timezone: 'Asia/Tokyo', weekStartsOn: 1, authoritativeDates: {} },
+    sources: [{ sourceDomain: 'memory', sourceIdentity: 'memory:record-a', requirement: 'optional',
+      status: 'available', sourceBasis: 'rev-7', semanticDigest: 'digest-7', authority: 'owner_memory' }],
+    deterministicSignals: [], evidenceDigests: [], materialBindingBasis: [],
+  });
+  // Synthetic future-writer bytes only; the first live-path producer still writes the sentinel.
+  checkpoint.vnext.consultation.proposals[0].contextFingerprint = fingerprint;
+  checkpoint.vnext.consultation.proposals[0].derivedFromRecordIds = ['record-a'];
+  const turn = payload();
+  const h = harness({ ...turn, checkpoint: JSON.stringify(checkpoint),
+    input: { ...turn.input, traceRequestId: 'chat:request:2', userText: 'ほかにどんな勉強法がある？' } });
+  await h.create().accept(h.input); h.failCompletionOnce();
+  await expect(h.create().run(h.execute)).rejects.toThrow('Durable turn storage operation failed');
+  const sent = calls.length;
+  expect(sent).toBe(6);
+  await h.create().run(h.execute);
+  expect(calls).toHaveLength(sent);
+  const stored = parseWeeklyPlanningVNextSessionCheckpoint({ raw: h.output().checkpointAfter!, ownerId: 'alice', weekStartDate: week })!.vnext;
+  expect(stored.consultation?.proposals.map(proposal => proposal.contextFingerprint))
+    .toEqual([fingerprint, CONSULTATION_NO_FRESHNESS_FINGERPRINT]);
+  expect(stored.consultation?.proposals[0].derivedFromRecordIds).toEqual(['record-a']);
+  expect(stored.state.graph.tasks).toEqual([]);
+  expect(stored.preview).toBeNull();
 });
 
 it('answers with the planning question when the purpose is not a consultation, with the same two requests as before plus one', async () => {
