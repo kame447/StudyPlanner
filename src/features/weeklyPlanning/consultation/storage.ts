@@ -35,14 +35,11 @@ export function prepareStoredAdvice(prior: ConsultationSessionState | undefined,
 }): ConsultationSessionState | null {
   const base = prior && prior.lifecycle === 'active' ? prior : createConsultationSession({
     consultationId: `consultation-${digits(params.now)}`, ownerId: params.ownerId, conversationId: params.conversationId });
+  const derivedFromRecordIds = [...new Set(params.derivedFromRecordIds)].slice(0, 30);
   const result = commitAdviceProposal(base, { adviceId: `advice-${digits(params.now)}-${base.revision}`, expectedConsultationRevision: base.revision,
     sourceQuestionTurnId: `turn-${digits(params.now)}`, answer: params.answer, contextFingerprint: CONSULTATION_NO_FRESHNESS_FINGERPRINT,
-    createdAt: params.now });
-  if (!result.accepted) return null;
-  const derived = [...new Set(params.derivedFromRecordIds)].slice(0, 30);
-  const leafId = result.state.activeAdviceId;
-  return trimConsultationHistory({ ...result.state, proposals: result.state.proposals.map(proposal =>
-    proposal.adviceId === leafId && derived.length ? { ...proposal, derivedFromRecordIds: derived } : proposal) });
+    createdAt: params.now, derivedFromRecordIds });
+  return result.accepted ? trimConsultationHistory(result.state) : null;
 }
 
 /** Proposals written from a forgotten record keep none of their words; reviews already decided stay as history. */

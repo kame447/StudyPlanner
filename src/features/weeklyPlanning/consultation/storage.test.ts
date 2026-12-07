@@ -29,6 +29,15 @@ describe('stored advice transitions (#246 slice 3)', () => {
     expect(valid(state)).toBe(true);
   });
 
+  it('constructs only the new advice with its ordered unique memory dependencies, keeping the legacy shape', () => {
+    const first = commit(undefined, 1, ['goal-2', 'goal-1', 'goal-2']);
+    expect(first.proposals[0].derivedFromRecordIds).toEqual(['goal-2', 'goal-1']);
+    const second = commit(first, 2);
+    expect(second.proposals[0]).toEqual({ ...first.proposals[0], supersededBy: second.activeAdviceId });
+    expect(second.proposals[1]).not.toHaveProperty('derivedFromRecordIds');
+    expect(valid(second)).toBe(true);
+  });
+
   it('trimming leaves a state within the bound unchanged', () => {
     const state = commit(commit(undefined, 1), 2);
     expect(trimConsultationHistory(state)).toBe(state);
