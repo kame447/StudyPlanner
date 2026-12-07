@@ -46,6 +46,52 @@ describe('VNext conversation shared revisions and durable outbox', () => {
     expect((await b.local.read(scope))?.confirmed?.revision).toBe(1);
     expect(remote.writes).toBe(1);
   });
+  it('validates the new outbox payload once before sending, retaining receipt and durable-record validation', async () => {
+    const remote = cloud();
+    const local = localStore();
+    let strictChecks = 0;
+    const sync = createConversationSync({ ownerId: 'owner', active: () => true, local, remote: remote.store,
+      operationId: () => 'measured-outbox', validateLocalPayload: () => true,
+      validatePayload: () => { strictChecks++; return true; } });
+    await sync.stage(scope, payload('数学を60分'), 0);
+    expect(strictChecks).toBe(0);
+    expect((await sync.flush(scope)).status).toBe('synced');
+    // One upload eligibility check, one returned receipt check, one persisted pending check during reconciliation.
+    expect(strictChecks).toBe(3);
+    expect(remote.writes).toBe(1);
+  });
+
+  it('keeps an existing pending operation unsent while the newer local edit needs approval recovery', async () => {
+    const remote = cloud();
+    const local = localStore();
+    let offline = true;
+    let sends = 0;
+    const sync = createConversationSync({ ownerId: 'owner', active: () => true, local,
+      remote: { ...remote.store, commit: async op => {
+        sends++;
+        if (offline) throw new Error('offline');
+        return remote.store.commit(op);
+      } },
+      operationId: () => 'original-outbox', validateLocalPayload: () => true,
+      validatePayload: (_scope, value) => value.ui !== 'approval recovery' });
+    await sync.stage(scope, payload('通常の会話'), 0);
+    await expect(sync.flush(scope)).rejects.toThrow('offline');
+    const before = (await local.read(scope))!;
+    await sync.stage(scope, payload('approval recovery'), before.generation);
+    offline = false;
+    expect((await sync.flush(scope)).status).toBe('pending');
+    const after = (await local.read(scope))!;
+    expect(after.pending).toEqual(before.pending);
+    expect(after.working).toEqual(payload('approval recovery'));
+    expect(sends).toBe(1);
+    expect(remote.writes).toBe(0);
+    await sync.stage(scope, payload('通常の会話'), after.generation);
+    expect((await sync.flush(scope)).status).toBe('synced');
+    expect(remote.current?.operationId).toBe(before.pending!.operationId);
+    expect(sends).toBe(2);
+    expect(remote.writes).toBe(1);
+  });
+
   it('keeps both versions when two devices modify the same shared revision', async () => {
     const remote = cloud(); const a = replica(remote.store); const b = replica(remote.store);
     await a.sync.stage(scope, payload('元'), 0); await a.sync.flush(scope); await b.sync.refresh(scope);
