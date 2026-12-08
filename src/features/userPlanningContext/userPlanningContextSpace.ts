@@ -196,16 +196,20 @@ export function normalizeUserPlanningContextSnapshotV1(
   if (value.version !== USER_PLANNING_CONTEXT_STORAGE_VERSION || value.ownerId !== ownerId) {
     return null;
   }
-  if (!Array.isArray(value.records) || value.records.length > MAX_CONTEXT_RECORDS) return null;
-  const records = value.records.map((record) => normalizeRecordValue(record, ownerId));
-  if (records.some((record) => record === null) || !isTimestamp(value.updatedAt)) return null;
-  const normalizedRecords = records as UserPlanningContextRecordV1[];
-  const ids = normalizedRecords.map((record) => record.id);
-  if (new Set(ids).size !== ids.length) return null;
+  if (!Array.isArray(value.records) || value.records.length > MAX_CONTEXT_RECORDS
+    || !isTimestamp(value.updatedAt)) return null;
+  const records: UserPlanningContextRecordV1[] = [];
+  const ids = new Set<string>();
+  for (const input of value.records) {
+    const record = normalizeRecordValue(input, ownerId);
+    if (!record || ids.has(record.id)) return null;
+    ids.add(record.id);
+    records.push(record);
+  }
   return {
     version: USER_PLANNING_CONTEXT_STORAGE_VERSION,
     ownerId,
-    records: normalizedRecords,
+    records,
     updatedAt: value.updatedAt,
   };
 }
