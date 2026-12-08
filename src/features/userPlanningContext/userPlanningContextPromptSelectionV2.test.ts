@@ -89,4 +89,18 @@ describe('user planning context prompt selection v2', () => {
       .toEqual([...strict.map(candidate => candidate.record.id), '11', '12', '13']);
   });
 
+  it('keeps the first ten exact matches ahead of recent unrelated memory under both policies', () => {
+    const records = [
+      record('1', 'concern', '英語'),
+      ...Array.from({ length: 18 }, (_, index) =>
+        record(String(index + 2), 'concern', '数学')),
+      record('20', 'concern', '国語'),
+    ];
+    const expected = records.slice(1, 11).map(item => item.id);
+    for (const scopePolicy of ['exact_only', 'allow_recent'] as const) {
+      expect(selectUserPlanningContextCandidatesV2({ records, relevantScopeKeys: ['数学'], scopePolicy })
+        .map(candidate => candidate.record.id)).toEqual(expected);
+    }
+  });
+
 });
