@@ -8,6 +8,7 @@ import {
 } from 'firebase/firestore';
 import { getFirestoreDb } from '../../lib/firebaseClient';
 import {
+  indexRetainedUserPlanningContextRecordsV1,
   normalizeUserPlanningContextSnapshotV1,
   projectUserPlanningContextSnapshotDateV1,
   retainUserPlanningContextRecordsV1,
@@ -127,14 +128,7 @@ export function mergeInferredUserPlanningContextRecordsV1(params: {
   records: readonly UserPlanningContextRecordV1[];
   now: string;
 }): UserPlanningContextSnapshotV1 {
-  const byIdentity = new Map<string, UserPlanningContextRecordV1>();
-  const protectedDurableKeys = new Set<string>();
-  for (const record of retainUserPlanningContextRecordsV1(params.snapshot.records)) {
-    byIdentity.set(userPlanningContextRecordIdentityV1(record), record);
-    if (record.status === 'revoked' || record.origin === 'user_confirmed') {
-      protectedDurableKeys.add(userPlanningContextDurableKeyV1(record));
-    }
-  }
+  const { byIdentity, protectedDurableKeys } = indexRetainedUserPlanningContextRecordsV1(params.snapshot.records);
   for (const record of params.records) {
     if (record.ownerId !== params.snapshot.ownerId || !isPersistableSemanticOrigin(record)) continue;
     if (protectedDurableKeys.has(userPlanningContextDurableKeyV1(record))) continue;
