@@ -132,7 +132,7 @@ export function latencyPercentileMs(
   return histogram.maxMs;
 }
 
-function createEmptyAiAggregate(): ObservabilityAiAggregate {
+export function createEmptyAiAggregate(): ObservabilityAiAggregate {
   return {
     requestCount: 0,
     successCount: 0,
@@ -151,6 +151,47 @@ function createEmptyAiAggregate(): ObservabilityAiAggregate {
     estimatedCostMicros: 0,
     estimatedCostUnknownCount: 0,
     latency: createEmptyLatencyHistogram(),
+  };
+}
+
+function mergeCountRecord<T extends string>(
+  left: Partial<Record<T, number>>,
+  right: Partial<Record<T, number>>,
+): Partial<Record<T, number>> {
+  const merged = { ...left };
+  for (const [key, value] of Object.entries(right) as Array<[T, number | undefined]>) {
+    if (value === undefined) continue;
+    merged[key] = (merged[key] ?? 0) + value;
+  }
+  return merged;
+}
+
+export function mergeAiAggregate(
+  left: ObservabilityAiAggregate,
+  right: ObservabilityAiAggregate,
+): ObservabilityAiAggregate {
+  const leftCacheWrite = aiCacheWriteUsage(left);
+  const rightCacheWrite = aiCacheWriteUsage(right);
+  return {
+    requestCount: left.requestCount + right.requestCount,
+    successCount: left.successCount + right.successCount,
+    failureCount: left.failureCount + right.failureCount,
+    statusCounts: mergeCountRecord(left.statusCounts, right.statusCounts),
+    promptTokens: left.promptTokens + right.promptTokens,
+    promptTokensUnknownCount: left.promptTokensUnknownCount + right.promptTokensUnknownCount,
+    completionTokens: left.completionTokens + right.completionTokens,
+    completionTokensUnknownCount:
+      left.completionTokensUnknownCount + right.completionTokensUnknownCount,
+    totalTokens: left.totalTokens + right.totalTokens,
+    totalTokensUnknownCount: left.totalTokensUnknownCount + right.totalTokensUnknownCount,
+    cachedTokens: left.cachedTokens + right.cachedTokens,
+    cachedTokensUnknownCount: left.cachedTokensUnknownCount + right.cachedTokensUnknownCount,
+    cacheWriteTokens: leftCacheWrite.tokens + rightCacheWrite.tokens,
+    cacheWriteTokensUnknownCount: leftCacheWrite.unknownCount + rightCacheWrite.unknownCount,
+    estimatedCostMicros: left.estimatedCostMicros + right.estimatedCostMicros,
+    estimatedCostUnknownCount:
+      left.estimatedCostUnknownCount + right.estimatedCostUnknownCount,
+    latency: mergeLatencyHistograms([left.latency, right.latency]),
   };
 }
 
