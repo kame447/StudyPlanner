@@ -1,6 +1,5 @@
 import type { ObservabilityEnvironment } from '../../../shared/productObservabilityContract';
 import {
-  aiCacheWriteUsage,
   PRODUCT_OBSERVABILITY_REPORTING_TIME_ZONE,
   type ObservabilityAiAggregate,
   type ObservabilityDailyRollup,
@@ -12,74 +11,11 @@ import type {
   ObservabilityAiDimensionSummary,
 } from '../../../shared/productObservabilityAdminReadModel';
 import {
-  createEmptyLatencyHistogram,
+  createEmptyAiAggregate,
   latencyPercentileMs,
-  mergeLatencyHistograms,
+  mergeAiAggregate,
 } from './productObservabilityReadModelProjection';
 import { aggregateOverviewPeriod } from './productObservabilityOverviewAggregation';
-
-function emptyAiAggregate(): ObservabilityAiAggregate {
-  return {
-    requestCount: 0,
-    successCount: 0,
-    failureCount: 0,
-    statusCounts: {},
-    promptTokens: 0,
-    promptTokensUnknownCount: 0,
-    completionTokens: 0,
-    completionTokensUnknownCount: 0,
-    totalTokens: 0,
-    totalTokensUnknownCount: 0,
-    cachedTokens: 0,
-    cachedTokensUnknownCount: 0,
-    cacheWriteTokens: 0,
-    cacheWriteTokensUnknownCount: 0,
-    estimatedCostMicros: 0,
-    estimatedCostUnknownCount: 0,
-    latency: createEmptyLatencyHistogram(),
-  };
-}
-
-function mergeCountRecord<T extends string>(
-  left: Partial<Record<T, number>>,
-  right: Partial<Record<T, number>>,
-): Partial<Record<T, number>> {
-  const merged = { ...left };
-  for (const [key, value] of Object.entries(right) as Array<[T, number | undefined]>) {
-    if (value === undefined) continue;
-    merged[key] = (merged[key] ?? 0) + value;
-  }
-  return merged;
-}
-
-function mergeAiAggregate(
-  left: ObservabilityAiAggregate,
-  right: ObservabilityAiAggregate,
-): ObservabilityAiAggregate {
-  const leftCacheWrite = aiCacheWriteUsage(left);
-  const rightCacheWrite = aiCacheWriteUsage(right);
-  return {
-    requestCount: left.requestCount + right.requestCount,
-    successCount: left.successCount + right.successCount,
-    failureCount: left.failureCount + right.failureCount,
-    statusCounts: mergeCountRecord(left.statusCounts, right.statusCounts),
-    promptTokens: left.promptTokens + right.promptTokens,
-    promptTokensUnknownCount: left.promptTokensUnknownCount + right.promptTokensUnknownCount,
-    completionTokens: left.completionTokens + right.completionTokens,
-    completionTokensUnknownCount:
-      left.completionTokensUnknownCount + right.completionTokensUnknownCount,
-    totalTokens: left.totalTokens + right.totalTokens,
-    totalTokensUnknownCount: left.totalTokensUnknownCount + right.totalTokensUnknownCount,
-    cachedTokens: left.cachedTokens + right.cachedTokens,
-    cachedTokensUnknownCount: left.cachedTokensUnknownCount + right.cachedTokensUnknownCount,
-    cacheWriteTokens: leftCacheWrite.tokens + rightCacheWrite.tokens,
-    cacheWriteTokensUnknownCount: leftCacheWrite.unknownCount + rightCacheWrite.unknownCount,
-    estimatedCostMicros: left.estimatedCostMicros + right.estimatedCostMicros,
-    estimatedCostUnknownCount:
-      left.estimatedCostUnknownCount + right.estimatedCostUnknownCount,
-    latency: mergeLatencyHistograms([left.latency, right.latency]),
-  };
-}
 
 function mergeDimensions(
   daily: readonly ObservabilityDailyRollup[],
@@ -91,7 +27,7 @@ function mergeDimensions(
     for (const entry of select(rollup)) {
       byKey.set(
         entry.key,
-        mergeAiAggregate(byKey.get(entry.key) ?? emptyAiAggregate(), entry.aggregate),
+        mergeAiAggregate(byKey.get(entry.key) ?? createEmptyAiAggregate(), entry.aggregate),
       );
     }
   }
@@ -128,7 +64,7 @@ export function projectObservabilityAiAnalysis(
     .filter((entry) => entry.key.startsWith('weekly_planning') || entry.key.startsWith('planning_'))
     .reduce(
       (aggregate, entry) => mergeAiAggregate(aggregate, entry.aggregate),
-      emptyAiAggregate(),
+      createEmptyAiAggregate(),
     );
   const initialRequestCount = byPhase.find((entry) => entry.key === 'initial')?.aggregate.requestCount ?? 0;
   const repairRequestCount = byPhase.find((entry) => entry.key === 'repair')?.aggregate.requestCount ?? 0;

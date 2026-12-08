@@ -25,9 +25,9 @@ function cohort(cohortDate: string, sessionCount: number): ObservabilityPlanning
 }
 
 describe('ProductObservabilityAdminPlanningAnalysisService', () => {
-  it('accepts exactly 93 inclusive days and requests both endpoints', async () => {
+  it.each([false, true])('accepts exactly 93 inclusive days (populated: %s)', async (populated) => {
     const batchGetDocuments = vi.fn(async (_collection: string, ids: readonly string[]) =>
-      ids.map(() => null));
+      ids.map((id, index) => populated ? { ...cohort(id.slice('production:'.length), index + 1), id } : null));
     const service = new ProductObservabilityAdminPlanningAnalysisService({
       FIREBASE_PROJECT_ID: 'test-project',
       FIREBASE_SERVICE_ACCOUNT_EMAIL: 'service@example.com',
@@ -43,6 +43,10 @@ describe('ProductObservabilityAdminPlanningAnalysisService', () => {
     expect(result.daily).toHaveLength(93);
     expect(result.daily[0].localDate).toBe('2026-01-01');
     expect(result.daily[92].localDate).toBe('2026-04-03');
+    expect(result.daily.map((day) => day.aggregate.sessionCount)).toEqual(
+      Array.from({ length: 93 }, (_, index) => populated ? index + 1 : 0),
+    );
+    expect(result.aggregate.sessionCount).toBe(populated ? 4371 : 0);
     const ids = batchGetDocuments.mock.calls[0][1];
     expect(ids).toHaveLength(93);
     expect(ids[0]).toBe('production:2026-01-01');

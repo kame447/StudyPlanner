@@ -85,6 +85,8 @@ describe('existing-format memory reads', () => {
     ['malformed JSON', '{unfinished'],
     ['empty stored string', ''],
     ['wrong owner', JSON.stringify(createEmptyUserPlanningContextSnapshotV1('other-owner'))],
+    ['duplicate record IDs', JSON.stringify({ ...createEmptyUserPlanningContextSnapshotV1(ownerId), records: [record(), record()] })],
+    ['wrong record owner', JSON.stringify({ ...createEmptyUserPlanningContextSnapshotV1(ownerId), records: [record(), record({ id: 'other', ownerId: 'other-owner' })] })],
     ['oversized snapshot', ' '.repeat(256 * 1024 + 1)],
   ])('preserves the original bytes on %s instead of deleting them', (_name, value) => {
     raw.set(key, value);

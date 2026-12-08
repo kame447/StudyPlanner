@@ -90,12 +90,23 @@ export function selectUserPlanningContextCandidatesV2(params: {
     .slice(0, MAX_CORE_CONTEXT_RECORDS);
   const coreIds = new Set(core.map(candidate => candidate.record.id));
   const scoped = active.filter(candidate => !coreIds.has(candidate.record.id));
-  const exact = scoped.filter(({ scope }) =>
-    scope.key !== null && relevantKeys.has(normalizeUserPlanningContextScopeKeyV2(scope.key)));
-  const exactIds = new Set(exact.map(candidate => candidate.record.id));
-  const recent = params.scopePolicy === 'allow_recent'
-    ? scoped.filter(candidate => !exactIds.has(candidate.record.id)).slice(0, MAX_RECENT_FALLBACK_RECORDS)
-    : [];
+  const exact: typeof scoped = [];
+  if (relevantKeys.size > 0) {
+    for (const candidate of scoped) {
+      const { scope } = candidate;
+      if (scope.key !== null && relevantKeys.has(normalizeUserPlanningContextScopeKeyV2(scope.key))) {
+        exact.push(candidate);
+        if (exact.length === MAX_RELEVANT_CONTEXT_RECORDS) break;
+      }
+    }
+  }
+  // Only an underfilled result can use recent records. In that case exact still
+  // contains every match, so the existing exclusion by ID remains unchanged.
+  let recent: typeof scoped = [];
+  if (params.scopePolicy === 'allow_recent' && exact.length < MAX_RELEVANT_CONTEXT_RECORDS) {
+    const exactIds = new Set(exact.map(candidate => candidate.record.id));
+    recent = scoped.filter(candidate => !exactIds.has(candidate.record.id)).slice(0, MAX_RECENT_FALLBACK_RECORDS);
+  }
 
   return [
     ...core.map(candidate => ({ ...candidate, relevanceTier: 'core' as const })),

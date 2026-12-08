@@ -196,16 +196,20 @@ export function normalizeUserPlanningContextSnapshotV1(
   if (value.version !== USER_PLANNING_CONTEXT_STORAGE_VERSION || value.ownerId !== ownerId) {
     return null;
   }
-  if (!Array.isArray(value.records) || value.records.length > MAX_CONTEXT_RECORDS) return null;
-  const records = value.records.map((record) => normalizeRecordValue(record, ownerId));
-  if (records.some((record) => record === null) || !isTimestamp(value.updatedAt)) return null;
-  const normalizedRecords = records as UserPlanningContextRecordV1[];
-  const ids = normalizedRecords.map((record) => record.id);
-  if (new Set(ids).size !== ids.length) return null;
+  if (!Array.isArray(value.records) || value.records.length > MAX_CONTEXT_RECORDS
+    || !isTimestamp(value.updatedAt)) return null;
+  const records: UserPlanningContextRecordV1[] = [];
+  const ids = new Set<string>();
+  for (const input of value.records) {
+    const record = normalizeRecordValue(input, ownerId);
+    if (!record || ids.has(record.id)) return null;
+    ids.add(record.id);
+    records.push(record);
+  }
   return {
     version: USER_PLANNING_CONTEXT_STORAGE_VERSION,
     ownerId,
-    records: normalizedRecords,
+    records,
     updatedAt: value.updatedAt,
   };
 }
@@ -377,8 +381,17 @@ export function retainUserPlanningContextRecordsV1(
     .map((record) => ({ ...record }));
 }
 
-function recordIdentity(fact: UserPlanningContextSemanticFactV1): string {
-  return userPlanningContextRecordIdentityV1(fact);
+/** Shared local/cloud admission index; confirmed records and tombstones protect their durable key. */
+export function indexRetainedUserPlanningContextRecordsV1(records: Iterable<UserPlanningContextRecordV1>) {
+  const byIdentity = new Map<string, UserPlanningContextRecordV1>();
+  const protectedDurableKeys = new Set<string>();
+  for (const record of retainUserPlanningContextRecordsV1(records)) {
+    byIdentity.set(userPlanningContextRecordIdentityV1(record), record);
+    if (record.status === 'revoked' || record.origin === 'user_confirmed') {
+      protectedDurableKeys.add(userPlanningContextDurableKeyV1(record));
+    }
+  }
+  return { byIdentity, protectedDurableKeys };
 }
 
 function fnv1a(value: string): string {
@@ -390,8 +403,8 @@ function fnv1a(value: string): string {
   return (hash >>> 0).toString(36);
 }
 
-function inferredRecordId(ownerId: string, fact: UserPlanningContextSemanticFactV1): string {
-  return `upc_${fnv1a(`${ownerId}|${recordIdentity(fact)}`)}`;
+function inferredRecordId(ownerId: string, identity: string): string {
+  return `upc_${fnv1a(`${ownerId}|${identity}`)}`;
 }
 
 function userConfirmedRecordId(ownerId: string, now: string): string {
@@ -410,19 +423,12 @@ function mergeFacts(params: {
   observedDate: string;
   now: string;
 }): UserPlanningContextSnapshotV1 {
-  const byIdentity = new Map<string, UserPlanningContextRecordV1>();
-  const protectedDurableKeys = new Set<string>();
-  for (const record of retainUserPlanningContextRecordsV1(params.snapshot.records)) {
-    byIdentity.set(userPlanningContextRecordIdentityV1(record), record);
-    if (record.status === 'revoked' || record.origin === 'user_confirmed') {
-      protectedDurableKeys.add(userPlanningContextDurableKeyV1(record));
-    }
-  }
+  const { byIdentity, protectedDurableKeys } = indexRetainedUserPlanningContextRecordsV1(params.snapshot.records);
 
   for (const fact of params.facts) {
     const durableKey = userPlanningContextDurableKeyV1(fact);
     if (protectedDurableKeys.has(durableKey)) continue;
-    const identity = recordIdentity(fact);
+    const identity = userPlanningContextRecordIdentityV1(fact);
     const previous = byIdentity.get(identity);
     if (previous && Date.parse(previous.recordedAt) > Date.parse(params.now)) continue;
     const resolvedDate = resolveUserPlanningContextLifecycleDateV1(
@@ -430,7 +436,7 @@ function mergeFacts(params: {
       params.observedDate,
     );
     byIdentity.set(identity, {
-      id: previous?.id ?? inferredRecordId(params.ownerId, fact),
+      id: previous?.id ?? inferredRecordId(params.ownerId, identity),
       ownerId: params.ownerId,
       kind: fact.kind,
       label: fact.label.trim(),

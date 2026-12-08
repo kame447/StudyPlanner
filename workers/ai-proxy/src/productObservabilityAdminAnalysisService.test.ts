@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { createHmac } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 import type { ObservabilityOverviewReadModel } from '../../../shared/productObservabilityReadModel';
 import {
   createEmptyDailyRollup,
@@ -525,6 +526,28 @@ describe('ProductObservabilityAdminAnalysisService', () => {
     expect(page.users[0].profileSubjectId).not.toContain(profile.id);
     expect(page.users[0]).not.toHaveProperty('firebaseUid');
     expect(page.users[0]).not.toHaveProperty('email');
+  });
+
+  it.each([0, 1, 25])('derives %i profile subjects with one page-local key and unchanged signatures', async (size) => {
+    const firestore = new FakeFirestore();
+    const profiles = Array.from({ length: size }, (_, index) => ({ ...profile, id: `synthetic-user-${index}` }));
+    firestore.queryDocumentsByNameAfter = async () => profiles;
+    const service = new ProductObservabilityAdminAnalysisService(
+      env, firestore as never, new FakeReadModel() as never, new FakeIdentityStore(),
+    );
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    const sign = vi.spyOn(crypto.subtle, 'sign');
+    try {
+      const page = await service.listUsers({ environment: 'production', includeTrend: false });
+      expect(page.users.map((user) => user.profileSubjectId)).toEqual(profiles.map(({ id }) =>
+        `profile-${createHmac('sha256', env.OBSERVABILITY_IDENTITY_SECRET).update(`admin-profile\n${id}`).digest('base64url')}`,
+      ));
+      expect(importKey).toHaveBeenCalledTimes(size === 0 ? 0 : 1);
+      expect(sign).toHaveBeenCalledTimes(size);
+    } finally {
+      importKey.mockRestore();
+      sign.mockRestore();
+    }
   });
 
   it('uses the capped legacy path before readiness and keeps the continuation cursor', async () => {
