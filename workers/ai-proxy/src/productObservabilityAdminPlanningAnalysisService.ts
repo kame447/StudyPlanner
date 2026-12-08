@@ -147,9 +147,10 @@ export class ProductObservabilityAdminPlanningAnalysisService {
       PRODUCT_OBSERVABILITY_PLANNING_DAILY_COLLECTION,
       dates.map((cohortDate) => planningDailyCohortDocumentId(params.environment, cohortDate)),
     );
-    const daily = values
-      .map((value, index) => readDailyCohort(value, params.environment, dates[index]))
-      .filter((value): value is ObservabilityPlanningDailyCohort => Boolean(value));
+    // The batch client preserves request order, including missing documents.
+    const cohortsByDate = values.map((value, index) =>
+      readDailyCohort(value, params.environment, dates[index]));
+    const daily = cohortsByDate.filter((value): value is ObservabilityPlanningDailyCohort => Boolean(value));
     const aggregate = daily.length > 0
       ? mergePlanningSessionAggregates(daily.map((entry) => entry.aggregate))
       : createEmptyPlanningSessionAggregate();
@@ -166,9 +167,8 @@ export class ProductObservabilityAdminPlanningAnalysisService {
       bySchedulerVersion: mergeDimensions(daily, (entry) => entry.bySchedulerVersion),
       byPromptVersion: mergeDimensions(daily, (entry) => entry.byPromptVersion),
       byModel: mergeDimensions(daily, (entry) => entry.byModel),
-      daily: dates.map((localDate) => {
-        const found = daily.find((entry) => entry.cohortDate === localDate);
-        const dayAggregate = found?.aggregate ?? createEmptyPlanningSessionAggregate();
+      daily: dates.map((localDate, index) => {
+        const dayAggregate = cohortsByDate[index]?.aggregate ?? createEmptyPlanningSessionAggregate();
         return { localDate, aggregate: dayAggregate, rates: planningRates(dayAggregate) };
       }),
       measurementStartedAt: measurementStart(daily),
