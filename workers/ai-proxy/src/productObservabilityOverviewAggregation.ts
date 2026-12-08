@@ -2,15 +2,14 @@ import type {
   ProductActivityAction,
 } from '../../../shared/productObservabilityContract';
 import {
-  aiCacheWriteUsage,
   type ObservabilityAiAggregate,
   type ObservabilityDailyRollup,
   type ObservabilityPeriodAggregate,
   type ObservabilityPlanningAggregate,
 } from '../../../shared/productObservabilityReadModel';
 import {
-  createEmptyLatencyHistogram,
-  mergeLatencyHistograms,
+  createEmptyAiAggregate,
+  mergeAiAggregate,
 } from './productObservabilityReadModelProjection';
 
 function addCountRecord<T extends string>(
@@ -25,54 +24,10 @@ function addCountRecord<T extends string>(
   return result;
 }
 
-function emptyAiAggregate(): ObservabilityAiAggregate {
-  return {
-    requestCount: 0,
-    successCount: 0,
-    failureCount: 0,
-    statusCounts: {},
-    promptTokens: 0,
-    promptTokensUnknownCount: 0,
-    completionTokens: 0,
-    completionTokensUnknownCount: 0,
-    totalTokens: 0,
-    totalTokensUnknownCount: 0,
-    cachedTokens: 0,
-    cachedTokensUnknownCount: 0,
-    cacheWriteTokens: 0,
-    cacheWriteTokensUnknownCount: 0,
-    estimatedCostMicros: 0,
-    estimatedCostUnknownCount: 0,
-    latency: createEmptyLatencyHistogram(),
-  };
-}
-
 function mergeAiAggregates(
   values: readonly ObservabilityAiAggregate[],
 ): ObservabilityAiAggregate {
-  return values.reduce<ObservabilityAiAggregate>((merged, value) => {
-    const mergedCacheWrite = aiCacheWriteUsage(merged);
-    const valueCacheWrite = aiCacheWriteUsage(value);
-    return {
-      requestCount: merged.requestCount + value.requestCount,
-      successCount: merged.successCount + value.successCount,
-      failureCount: merged.failureCount + value.failureCount,
-      statusCounts: addCountRecord(merged.statusCounts, value.statusCounts),
-      promptTokens: merged.promptTokens + value.promptTokens,
-      promptTokensUnknownCount: merged.promptTokensUnknownCount + value.promptTokensUnknownCount,
-      completionTokens: merged.completionTokens + value.completionTokens,
-      completionTokensUnknownCount: merged.completionTokensUnknownCount + value.completionTokensUnknownCount,
-      totalTokens: merged.totalTokens + value.totalTokens,
-      totalTokensUnknownCount: merged.totalTokensUnknownCount + value.totalTokensUnknownCount,
-      cachedTokens: merged.cachedTokens + value.cachedTokens,
-      cachedTokensUnknownCount: merged.cachedTokensUnknownCount + value.cachedTokensUnknownCount,
-      cacheWriteTokens: mergedCacheWrite.tokens + valueCacheWrite.tokens,
-      cacheWriteTokensUnknownCount: mergedCacheWrite.unknownCount + valueCacheWrite.unknownCount,
-      estimatedCostMicros: merged.estimatedCostMicros + value.estimatedCostMicros,
-      estimatedCostUnknownCount: merged.estimatedCostUnknownCount + value.estimatedCostUnknownCount,
-      latency: mergeLatencyHistograms([merged.latency, value.latency]),
-    };
-  }, emptyAiAggregate());
+  return values.reduce(mergeAiAggregate, createEmptyAiAggregate());
 }
 
 /** Counts by typed key; undefined when no rollup carries them (unmeasured), otherwise the sum over those that do. */
