@@ -26,11 +26,6 @@ type ExtendedAiRequestMetricPayload = AiRequestMetricPayload & {
   reasoningTokens: number | null;
 };
 
-interface MetricMessage {
-  role?: string;
-  content?: string;
-}
-
 export interface RecordAiRequestMetricParams {
   env: ProductObservabilityEnv;
   firestoreTokenProvider?: FirestoreTokenProvider;
@@ -99,17 +94,18 @@ export function parseOpenAiUsage(value: unknown): AiRequestUsage {
 
 export function resolveAiRequestPhase(
   purpose: string | undefined,
-  messages: readonly MetricMessage[] | undefined,
+  messages: unknown,
 ): AiRequestMetricPayload['phase'] {
   if (!purpose) return 'unknown';
   if (purpose !== 'weekly_planning_semantic_normalizer') return 'single';
-  const entries = messages ?? [];
-  const hasAssistantContext = entries.some((message) => message.role === 'assistant');
-  const hasRepairEnvelope = entries.some((message) =>
-    message.role === 'user'
-      && typeof message.content === 'string'
-      && (isStableV5RepairEnvelope(message.content) || isVNextRepairEnvelope(message.content)));
-  return hasAssistantContext && hasRepairEnvelope ? 'repair' : 'initial';
+  if (!Array.isArray(messages) || !messages.some((message) => record(message)?.role === 'assistant')) return 'initial';
+  const hasRepairEnvelope = messages.some((message) => {
+    const entry = record(message);
+    return entry?.role === 'user'
+      && typeof entry.content === 'string'
+      && (isStableV5RepairEnvelope(entry.content) || isVNextRepairEnvelope(entry.content));
+  });
+  return hasRepairEnvelope ? 'repair' : 'initial';
 }
 
 function isStableV5RepairEnvelope(content: string): boolean {

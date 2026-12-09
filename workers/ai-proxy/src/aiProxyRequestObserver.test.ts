@@ -21,6 +21,18 @@ describe('AI proxy request observer', () => {
     });
   });
 
+  it('keeps initial and repair phase classification on raw message arrays', () => {
+    const purpose = 'weekly_planning_semantic_normalizer';
+    const initial = { role: 'user', content: JSON.stringify({ activeFacts: {}, userText: '英語を勉強したい' }) };
+    const repair = { role: 'user', content: JSON.stringify({ instruction: 'Repair', errors: [] }) };
+    for (const messages of [undefined, null, {}, [null, initial], [initial, repair]]) {
+      expect(describeAiProxyOperation('/chat/completions', { purpose, messages }, {})).toMatchObject({ phase: 'initial' });
+    }
+    expect(describeAiProxyOperation('/chat/completions', {
+      purpose, messages: [initial, null, { role: 'assistant', content: '{}' }, repair],
+    }, {})).toMatchObject({ phase: 'repair' });
+  });
+
   it('describes attachment, transcription and timetable routes without user content', () => {
     expect(describeAiProxyOperation('/planning-attachment', null, {})).toEqual({
       operationKind: 'planning_attachment',
