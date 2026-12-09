@@ -350,10 +350,6 @@ function retentionPriority(record: UserPlanningContextRecordV1): number {
   return record.origin === 'user_confirmed' ? 1 : 0;
 }
 
-function compareRecordedAt(left: UserPlanningContextRecordV1, right: UserPlanningContextRecordV1): number {
-  return Date.parse(left.recordedAt) - Date.parse(right.recordedAt);
-}
-
 /**
  * Storage holds at most 200 records. Revocations and user-confirmed records
  * take the available slots before inferred records; within each authority
@@ -362,23 +358,23 @@ function compareRecordedAt(left: UserPlanningContextRecordV1, right: UserPlannin
 export function retainUserPlanningContextRecordsV1(
   records: Iterable<UserPlanningContextRecordV1>,
 ): UserPlanningContextRecordV1[] {
-  const byIdentity = new Map<string, UserPlanningContextRecordV1>();
+  type RankedRecord = { record: UserPlanningContextRecordV1; priority: number; time: number };
+  const compareRetention = (left: RankedRecord, right: RankedRecord) =>
+    right.priority - left.priority || right.time - left.time;
+  const byIdentity = new Map<string, RankedRecord>();
   for (const record of records) {
     const identity = userPlanningContextRecordIdentityV1(record);
+    const ranked = { record, priority: retentionPriority(record), time: Date.parse(record.recordedAt) };
     const previous = byIdentity.get(identity);
-    if (!previous
-      || retentionPriority(record) > retentionPriority(previous)
-      || (retentionPriority(record) === retentionPriority(previous)
-        && compareRecordedAt(record, previous) >= 0)) {
-      byIdentity.set(identity, record);
+    if (!previous || compareRetention(previous, ranked) >= 0) {
+      byIdentity.set(identity, ranked);
     }
   }
   return [...byIdentity.values()]
-    .sort((left, right) => retentionPriority(right) - retentionPriority(left)
-      || compareRecordedAt(right, left))
+    .sort(compareRetention)
     .slice(0, MAX_CONTEXT_RECORDS)
-    .sort((left, right) => compareRecordedAt(right, left))
-    .map((record) => ({ ...record }));
+    .sort((left, right) => right.time - left.time)
+    .map(({ record }) => ({ ...record }));
 }
 
 /** Shared local/cloud admission index; confirmed records and tombstones protect their durable key. */
