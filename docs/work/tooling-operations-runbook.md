@@ -86,7 +86,7 @@ The next failure was an immediate redirect-related TypeError from the Worker's o
 Prerequisites are an existing authenticated Wrangler session and `OPENROUTER_API_KEY` registered as a Secret on the selected Worker. The optional smoke uses a short-lived authenticated remote dev script and a fixed synthetic authorization input; it does not publish production code or change routing. Never export the Secret or print raw provider responses, exception messages or headers. The harness stops the development server and removes temporary files on completion. Verify an actual validated decision and usage, not just preview upload HTTP 200; record gate abstention separately from successful transport. The current pinned invocation is kept here rather than in the public-facing project README. It requires an authenticated Wrangler session and the existing Worker Secret, and does not prove that a live API test passed:
 
 ```bash
-npm exec --yes --package=wrangler@4.166.0 -- node scripts/jev-cloud-smoke.mjs --worker studyplanner-ai-proxy
+npm exec --yes --package=wrangler@4.171.0 -- node scripts/jev-cloud-smoke.mjs --worker studyplanner-ai-proxy
 ```
 
 The pin is owned by `package.json` and verified by `scripts/ci/worker-toolchain-security.test.mjs`. Do not silently use an older CLI version.
@@ -517,7 +517,9 @@ Keep storage/codec validation behind the audited module that owns that responsib
 
 ## Worker tooling transport: package overrides do not patch CLI bundles
 
-Last inspected: 2026-12-02 (Wrangler 4.166.0 update, #1153). Package overrides cannot patch a bundled dependency; each upgrade must inspect the published CLI packaging and resolve the actual dependency from its consumer.
+Last inspected: 2026-12-09 (Wrangler 4.171.0 update, #1213). Package overrides cannot patch a bundled dependency; each upgrade must inspect the published CLI packaging and resolve the actual dependency from its consumer.
+
+- **2026-12-09:** the installed Wrangler 4.171.0 CLI still requires external Undici 7.30.2 and has no pnpm-embedded Undici module paths; Miniflare 5.20261201.0-beta resolves Undici 7.30.2, ws 8.23.1, sharp 0.35.5 and librsvg 2.63.2. The existing security gate is unchanged. This is local toolchain inspection, not a live-provider evaluation.
 
 - **2026-12-02:** the published Wrangler 4.166.0 CLI contains a direct `require("undici")`, declares Undici 7.30.2, and has no prior pnpm-embedded Undici module paths. The security regression checks this reviewed external packaging and resolves Undici from the actual CLI path. Miniflare 5.20261119.0-beta declares Undici 7.30.2 and sharp 0.35.5; its ws 8.21.0 requires the existing #1157 fix (scoped override to 8.23.1). The regression checks actual installed Miniflare dependencies, including ws, rather than asserting obsolete override keys. If CLI packaging changes again, inspect the new artifact before adjusting the gate.
 
