@@ -98,8 +98,9 @@ export function UserPlanningContextProvider({
   children,
 }: PropsWithChildren<{ ownerId: string }>) {
   const repository = useMemo(() => getUserPlanningContextRepositoryV1(), []);
+  // Children remain hidden until initialization reads the authoritative local snapshot.
   const [snapshot, setSnapshot] = useState<UserPlanningContextSnapshotV1>(() =>
-    loadUserPlanningContextSnapshotV1({ ownerId, currentDate: currentDateInJapan() }));
+    createEmptyUserPlanningContextSnapshotV1(ownerId));
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
