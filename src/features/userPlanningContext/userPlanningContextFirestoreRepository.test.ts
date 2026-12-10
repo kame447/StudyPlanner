@@ -11,6 +11,7 @@ import {
 const fake = vi.hoisted(() => ({
   data: undefined as unknown,
   sets: [] as unknown[],
+  gets: [] as unknown[],
   serverRead: vi.fn(),
   shared: true,
   listener: null as null | { next: (snapshot: { exists(): boolean; data(): unknown }) => void; error: (error: unknown) => void },
@@ -19,7 +20,10 @@ vi.mock('firebase/firestore', () => ({
   doc: (_db: unknown, collection: string, id: string) => ({ collection, id }),
   getDocFromServer: fake.serverRead,
   runTransaction: async (_db: unknown, update: (transaction: unknown) => Promise<unknown>) => update({
-    get: async () => ({ exists: () => fake.data !== undefined, data: () => fake.data }),
+    get: async (ref: unknown) => {
+      fake.gets.push(ref);
+      return { exists: () => fake.data !== undefined, data: () => fake.data };
+    },
     set: (_ref: unknown, value: unknown) => { fake.sets.push(value); fake.data = value; },
   }),
   onSnapshot: (_ref: unknown, next: never, error: never) => { fake.listener = { next, error }; return () => undefined; },
@@ -55,7 +59,7 @@ function serverSnapshot(fromCache = false, hasPendingWrites = false) {
 }
 
 beforeEach(() => {
-  fake.data = undefined; fake.sets = []; fake.listener = null; fake.shared = true;
+  fake.data = undefined; fake.sets = []; fake.gets = []; fake.listener = null; fake.shared = true;
   fake.serverRead.mockReset().mockImplementation(async () => serverSnapshot());
 });
 
@@ -99,6 +103,17 @@ describe('FirestoreUserPlanningContextRepositoryV1 against the SDK fake', () => 
     expect((await repo.saveUserConfirmedRecord(OWNER, record({ id: 'confirmed', origin: 'user_confirmed', label: '確認済み' }))).revision).toBe(3);
     expect((await repo.removeRecord(OWNER, 'record-1')).revision).toBe(4);
     expect(fake.sets.map(value => (value as { revision: number }).revision)).toEqual([1, 2, 3, 4]);
+    expect(fake.gets).toEqual(Array(4).fill({ collection: 'user_planning_contexts', id: OWNER }));
+  });
+
+  it.each(['upsert', 'confirm'] as const)('creates a missing owner document on %s with one read and one write', async (operation) => {
+    const repo = await repository();
+    const state = await writes(repo)[operation]();
+    expect(state).toMatchObject({ revision: 1, shared: true, snapshot: { ownerId: OWNER } });
+    expect(state.snapshot.records).toHaveLength(1);
+    expect(fake.gets).toEqual([{ collection: 'user_planning_contexts', id: OWNER }]);
+    expect(fake.sets).toHaveLength(1);
+    expect(fake.data).toMatchObject({ ownerId: OWNER, revision: 1, snapshot: state.snapshot });
   });
 
   it('keeps an existing valid document on initialize instead of replacing it with the local snapshot', async () => {
@@ -120,6 +135,7 @@ describe('FirestoreUserPlanningContextRepositoryV1 against the SDK fake', () => 
     const repo = await repository();
     fake.data = cloudDocument();
     await expect(repo.upsertInferredRecords(OWNER, [])).rejects.toThrow('同期する長期記憶がありません。');
+    expect(fake.gets).toEqual([]);
     expect(fake.sets).toEqual([]);
   });
 
