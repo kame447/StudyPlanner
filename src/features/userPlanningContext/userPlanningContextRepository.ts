@@ -19,6 +19,7 @@ import {
 import {
   USER_PLANNING_CONTEXT_CLOUD_SCHEMA_VERSION,
   USER_PLANNING_CONTEXT_STORAGE_VERSION,
+  createEmptyUserPlanningContextSnapshotV1,
   type UserPlanningContextCloudDocumentV1,
   type UserPlanningContextRecordV1,
   type UserPlanningContextSnapshotV1,
@@ -274,6 +275,29 @@ class FirestoreUserPlanningContextRepositoryV1 implements UserPlanningContextRep
     });
   }
 
+  private mutate(
+    ownerId: string,
+    missing: 'create' | 'reject',
+    update: (current: UserPlanningContextSnapshotV1, now: string) => UserPlanningContextSnapshotV1,
+  ): Promise<UserPlanningContextRepositoryStateV1> {
+    return runTransaction(this.db, async (transaction) => {
+      const ref = this.ref(ownerId);
+      const remote = await transaction.get(ref);
+      let parsed: UserPlanningContextCloudDocumentV1 | null = null;
+      if (remote.exists()) {
+        parsed = parseCloudDocument(remote.data(), ownerId);
+        if (!parsed) throw new Error('共有されている長期記憶の形式が不正です。');
+      } else if (missing === 'reject') {
+        throw new Error('共有されている長期記憶が見つかりません。');
+      }
+      const now = new Date().toISOString();
+      const snapshot = update(parsed?.snapshot ?? createEmptyUserPlanningContextSnapshotV1(ownerId), now);
+      const next = cloudDocument({ ownerId, revision: (parsed?.revision ?? 0) + 1, snapshot, now });
+      transaction.set(ref, next);
+      return stateFromDocument(next);
+    });
+  }
+
   async upsertInferredRecords(
     ownerId: string,
     records: readonly UserPlanningContextRecordV1[],
@@ -281,28 +305,8 @@ class FirestoreUserPlanningContextRepositoryV1 implements UserPlanningContextRep
     if (records.length === 0) {
       throw new Error('同期する長期記憶がありません。');
     }
-    return runTransaction(this.db, async (transaction) => {
-      const ref = this.ref(ownerId);
-      const remote = await transaction.get(ref);
-      const parsed = remote.exists() ? parseCloudDocument(remote.data(), ownerId) : null;
-      if (remote.exists() && !parsed) throw new Error('共有されている長期記憶の形式が不正です。');
-      const current = parsed?.snapshot ?? {
-        version: USER_PLANNING_CONTEXT_STORAGE_VERSION,
-        ownerId,
-        records: [],
-        updatedAt: new Date(0).toISOString(),
-      };
-      const now = new Date().toISOString();
-      const snapshot = mergeInferredUserPlanningContextRecordsV1({ snapshot: current, records, now });
-      const next = cloudDocument({
-        ownerId,
-        revision: (parsed?.revision ?? 0) + 1,
-        snapshot,
-        now,
-      });
-      transaction.set(ref, next);
-      return stateFromDocument(next);
-    });
+    return this.mutate(ownerId, 'create', (snapshot, now) =>
+      mergeInferredUserPlanningContextRecordsV1({ snapshot, records, now }));
   }
 
   async saveUserConfirmedRecord(
@@ -310,55 +314,16 @@ class FirestoreUserPlanningContextRepositoryV1 implements UserPlanningContextRep
     record: UserPlanningContextRecordV1,
     previousRecordId?: string | null,
   ): Promise<UserPlanningContextRepositoryStateV1> {
-    return runTransaction(this.db, async (transaction) => {
-      const ref = this.ref(ownerId);
-      const remote = await transaction.get(ref);
-      const parsed = remote.exists() ? parseCloudDocument(remote.data(), ownerId) : null;
-      if (remote.exists() && !parsed) throw new Error('共有されている長期記憶の形式が不正です。');
-      const current = parsed?.snapshot ?? {
-        version: USER_PLANNING_CONTEXT_STORAGE_VERSION,
-        ownerId,
-        records: [],
-        updatedAt: new Date(0).toISOString(),
-      };
-      const now = new Date().toISOString();
-      const snapshot = replaceWithUserConfirmedContextRecordV1({
-        snapshot: current,
-        record,
-        previousRecordId,
-        now,
-      });
-      const next = cloudDocument({
-        ownerId,
-        revision: (parsed?.revision ?? 0) + 1,
-        snapshot,
-        now,
-      });
-      transaction.set(ref, next);
-      return stateFromDocument(next);
-    });
+    return this.mutate(ownerId, 'create', (snapshot, now) =>
+      replaceWithUserConfirmedContextRecordV1({ snapshot, record, previousRecordId, now }));
   }
 
   async removeRecord(
     ownerId: string,
     recordId: string,
   ): Promise<UserPlanningContextRepositoryStateV1> {
-    return runTransaction(this.db, async (transaction) => {
-      const ref = this.ref(ownerId);
-      const remote = await transaction.get(ref);
-      if (!remote.exists()) throw new Error('共有されている長期記憶が見つかりません。');
-      const parsed = parseCloudDocument(remote.data(), ownerId);
-      if (!parsed) throw new Error('共有されている長期記憶の形式が不正です。');
-      const now = new Date().toISOString();
-      const snapshot = removeUserPlanningContextRecordFromSnapshotV1({
-        snapshot: parsed.snapshot,
-        recordId,
-        now,
-      });
-      const next = cloudDocument({ ownerId, revision: parsed.revision + 1, snapshot, now });
-      transaction.set(ref, next);
-      return stateFromDocument(next);
-    });
+    return this.mutate(ownerId, 'reject', (snapshot, now) =>
+      removeUserPlanningContextRecordFromSnapshotV1({ snapshot, recordId, now }));
   }
 
   subscribe(
