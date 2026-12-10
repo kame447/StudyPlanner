@@ -37,58 +37,50 @@ export function createIndexedDbConversationStore(options: { factory?: IDBFactory
     }).catch(error => { opened = null; throw error; });
     return opened;
   }
+  // A request's success is not durability. Both reads and writes return only
+  // after the transaction completes, preserving the original callback failure.
+  async function transact<T>(mode: 'readonly' | 'readwrite',
+    requestFor: (collection: IDBObjectStore) => IDBRequest,
+    project: (raw: unknown, collection: IDBObjectStore) => T): Promise<T> {
+    const db = await database();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction(STORE, mode);
+      const collection = transaction.objectStore(STORE);
+      const request = requestFor(collection);
+      let result: T;
+      let failure: unknown;
+      request.onsuccess = () => {
+        try { result = project(request.result, collection); }
+        catch (error) { failure = error; transaction.abort(); }
+      };
+      transaction.oncomplete = () => resolve(result);
+      transaction.onabort = transaction.onerror = () => reject(failure ?? transaction.error
+        ?? new Error(mode === 'readonly' ? 'indexeddb-read-failed' : 'indexeddb-write-failed'));
+    });
+  }
   const store: ConversationLocalStore = {
-    read: async scope => {
-      const db = await database();
-      return new Promise((resolve, reject) => {
-        const transaction = db.transaction(STORE, 'readonly');
-        const request = transaction.objectStore(STORE).get(conversationScopeKey(scope));
-        let result: ConversationLocalRecord | null = null;
-        let failure: unknown;
-        request.onsuccess = () => { try { result = decode(request.result, scope); } catch (error) { failure = error; transaction.abort(); } };
-        transaction.oncomplete = () => resolve(result);
-        transaction.onabort = transaction.onerror = () => reject(failure ?? transaction.error ?? new Error('indexeddb-read-failed'));
-      });
-    },
-    update: async (scope, change) => {
-      const db = await database();
-      return new Promise((resolve, reject) => {
-        const transaction = db.transaction(STORE, 'readwrite');
-        const collection = transaction.objectStore(STORE);
-        const key = conversationScopeKey(scope);
-        const request = collection.get(key);
-        let result: ConversationLocalRecord;
-        let failure: unknown;
-        request.onsuccess = () => {
-          try { result = change(decode(request.result, scope)); decode(result, scope); collection.put(result, key); }
-          catch (error) { failure = error; transaction.abort(); }
-        };
-        // A put success is not durability; wait for the whole transaction to commit.
-        transaction.oncomplete = () => resolve(result);
-        transaction.onabort = transaction.onerror = () => reject(failure ?? transaction.error ?? new Error('indexeddb-write-failed'));
+    read: scope => transact('readonly', collection => collection.get(conversationScopeKey(scope)),
+      raw => decode(raw, scope)),
+    update: (scope, change) => {
+      let key: string;
+      return transact('readwrite', collection => {
+        key = conversationScopeKey(scope);
+        return collection.get(key);
+      }, (raw, collection) => {
+        const result = change(decode(raw, scope));
+        decode(result, scope);
+        collection.put(result, key);
+        return result;
       });
     },
   };
   return { ...store,
-    async listOwner(ownerId: string): Promise<ConversationLocalRecord[]> {
-      const db = await database();
-      return new Promise((resolve, reject) => {
-        const transaction = db.transaction(STORE, 'readonly');
-        const request = transaction.objectStore(STORE).index('owner').getAll(IDBKeyRange.only(ownerId));
-        let records: ConversationLocalRecord[] = [];
-        let failure: unknown;
-        request.onsuccess = () => {
-          try {
-            records = request.result.map(raw => {
-              if (raw?.scope?.ownerId !== ownerId) throw new Error('local-owner-mismatch');
-              return decode(raw, raw.scope)!;
-            });
-          } catch (error) { failure = error; transaction.abort(); }
-        };
-        transaction.oncomplete = () => resolve(records);
-        transaction.onabort = transaction.onerror = () => reject(failure ?? transaction.error ?? new Error('indexeddb-read-failed'));
-      });
-    },
+    listOwner: (ownerId: string) => transact('readonly',
+      collection => collection.index('owner').getAll(IDBKeyRange.only(ownerId)),
+      raw => (raw as ConversationLocalRecord[]).map(row => {
+        if (row?.scope?.ownerId !== ownerId) throw new Error('local-owner-mismatch');
+        return decode(row, row.scope)!;
+      })),
     async removeOwner(ownerId: string) {
       const db = await database();
       return new Promise<void>((resolve, reject) => {

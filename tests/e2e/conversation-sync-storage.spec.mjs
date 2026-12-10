@@ -101,10 +101,14 @@ test('account cleanup removes only that owner including pending operations', asy
       await sync.stage(scope(ownerId), { core: null, ui: ownerId, title: ownerId }, 0);
       try { await sync.flush(scope(ownerId)); } catch { /* Deliberate offline fixture. */ }
     }
+    const ownersBefore = await Promise.all([local.listOwner('A'), local.listOwner('B')]);
     await local.removeOwner('A'); const a = await local.read(scope('A')); const b = await local.read(scope('B'));
-    await local.close(); return { a, b };
+    const ownersAfter = await Promise.all([local.listOwner('A'), local.listOwner('B')]);
+    await local.close(); return { a, b, ownersBefore, ownersAfter };
   });
   expect(result.a).toBeNull();
   expect(result.b.working.ui).toBe('B');
   expect(result.b.pending.operationId).toBe('B');
+  expect(result.ownersBefore.map(rows => rows.map(row => row.scope.ownerId))).toEqual([['A'], ['B']]);
+  expect(result.ownersAfter).toEqual([[], [result.b]]);
 });
