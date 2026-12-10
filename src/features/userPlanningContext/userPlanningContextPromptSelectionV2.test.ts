@@ -101,6 +101,11 @@ describe('user planning context prompt selection v2', () => {
       expect(selectUserPlanningContextCandidatesV2({ records, relevantScopeKeys: ['数学'], scopePolicy })
         .map(candidate => candidate.record.id)).toEqual(expected);
     }
+
+    // Nine exact matches leave room for only one recent record, not four.
+    const underfilled = [...records.slice(0, 10), records[19]];
+    expect(selectUserPlanningContextCandidatesV2({ records: underfilled, relevantScopeKeys: ['数学'], scopePolicy: 'allow_recent' })
+      .map(candidate => candidate.record.id)).toEqual([...expected.slice(0, 9), '1']);
   });
 
 });
