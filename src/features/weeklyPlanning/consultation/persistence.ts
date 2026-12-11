@@ -13,7 +13,7 @@ import {
   type ReviewDecision,
 } from './contracts';
 import { buildContextFingerprint } from './context';
-import { isIsoDate, validateAdviceAnswerDocument, type ValidationResult } from './validation';
+import { hasExactKeys, isRecord, isNonEmptyString, isIsoDate, validateAdviceAnswerDocument, type ValidationResult } from './validation';
 
 /** The active leaf plus at most three earlier proposals. */
 export const CONSULTATION_MAX_PROPOSALS = 4;
@@ -36,9 +36,6 @@ export const CONSULTATION_WITHDRAWN_ANSWER: ProposalAnswer = {
   assumptions: [], overallUncertainty: 'high',
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const hasExactKeys = (value: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []) =>
-  required.every(key => key in value) && Object.keys(value).every(key => required.includes(key) || optional.includes(key));
 const isId = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_ID_LENGTH;
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const isTimestamp = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value));
@@ -46,8 +43,6 @@ const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(v
 const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
 function fail<T>(reason: string): ValidationResult<T> { return { ok: false, errors: [reason] }; }
-
-const nonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 
 /** Expand the reader before enabling any new writer. Only current, source-only metadata is supported here.
  * The fingerprint is not an authority or a freshness check; the owner must still re-read the same sources.
@@ -66,19 +61,19 @@ function validStoredFingerprint(value: unknown, withdrawn: boolean): boolean {
 
   const temporal = basis.requestTemporalContext;
   if (!isRecord(temporal) || !hasExactKeys(temporal, ['currentDate', 'currentDateTime', 'timezone', 'weekStartsOn', 'authoritativeDates'])
-    || !isIsoDate(temporal.currentDate) || !isTimestamp(temporal.currentDateTime) || !nonEmptyString(temporal.timezone)
+    || !isIsoDate(temporal.currentDate) || !isTimestamp(temporal.currentDateTime) || !isNonEmptyString(temporal.timezone)
     || !isCount(temporal.weekStartsOn) || temporal.weekStartsOn > 6 || !isRecord(temporal.authoritativeDates)
-    || !Object.entries(temporal.authoritativeDates).every(([key, date]) => nonEmptyString(key) && isIsoDate(date))) return false;
+    || !Object.entries(temporal.authoritativeDates).every(([key, date]) => isNonEmptyString(key) && isIsoDate(date))) return false;
 
   const identities = new Set<string>();
   const sources: ContextSourceBinding[] = [];
   for (const source of basis.sources) {
     if (!isRecord(source) || !hasExactKeys(source, ['sourceDomain', 'sourceIdentity', 'requirement', 'status', 'sourceBasis', 'semanticDigest', 'authority'])
-      || !nonEmptyString(source.sourceDomain) || !nonEmptyString(source.sourceIdentity) || identities.has(source.sourceIdentity)
+      || !isNonEmptyString(source.sourceDomain) || !isNonEmptyString(source.sourceIdentity) || identities.has(source.sourceIdentity)
       || (source.requirement !== 'required' && source.requirement !== 'optional')
       || (source.status !== 'available' && source.status !== 'empty')
-      || !(source.sourceBasis === null || nonEmptyString(source.sourceBasis))
-      || !nonEmptyString(source.semanticDigest) || !nonEmptyString(source.authority)) return false;
+      || !(source.sourceBasis === null || isNonEmptyString(source.sourceBasis))
+      || !isNonEmptyString(source.semanticDigest) || !isNonEmptyString(source.authority)) return false;
     identities.add(source.sourceIdentity);
     sources.push(source as ContextSourceBinding);
   }
