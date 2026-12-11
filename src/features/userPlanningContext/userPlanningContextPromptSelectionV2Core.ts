@@ -76,25 +76,31 @@ export function selectUserPlanningContextCandidatesV2(params: {
   relevantScopeKeys?: readonly string[];
   scopePolicy: 'exact_only' | 'allow_recent';
 }): ContextCandidateV2[] {
-  const active = params.records
-    .filter(record => record.status === 'active')
-    .map(record => ({ record, scope: projectUserPlanningContextScopeV2(record) }));
   const relevantKeys = new Set(
     (params.relevantScopeKeys ?? [])
       .map(normalizeUserPlanningContextScopeKeyV2)
       .filter(Boolean),
   );
 
-  const core = active
-    .filter(candidate => candidate.scope.type === 'global')
-    .slice(0, MAX_CORE_CONTEXT_RECORDS);
+  // Without a typed scope, exact-only callers need only the first ten active global records.
+  const includeScoped = relevantKeys.size > 0 || params.scopePolicy === 'allow_recent';
+  const active: Pick<ContextCandidateV2, 'record' | 'scope'>[] = [];
+  const core: typeof active = [];
+  for (const record of params.records) {
+    if (record.status !== 'active') continue;
+    const scope = projectUserPlanningContextScopeV2(record);
+    const candidate = { record, scope };
+    if (scope.type === 'global' && core.length < MAX_CORE_CONTEXT_RECORDS) core.push(candidate);
+    if (includeScoped) active.push(candidate);
+    else if (core.length === MAX_CORE_CONTEXT_RECORDS) break;
+  }
   const coreIds = new Set(core.map(candidate => candidate.record.id));
-  const scoped = active.filter(candidate => !coreIds.has(candidate.record.id));
-  const exact: typeof scoped = [];
+  const exact: typeof active = [];
   if (relevantKeys.size > 0) {
-    for (const candidate of scoped) {
+    for (const candidate of active) {
       const { scope } = candidate;
-      if (scope.key !== null && relevantKeys.has(normalizeUserPlanningContextScopeKeyV2(scope.key))) {
+      if (scope.key !== null && !coreIds.has(candidate.record.id)
+        && relevantKeys.has(normalizeUserPlanningContextScopeKeyV2(scope.key))) {
         exact.push(candidate);
         if (exact.length === MAX_RELEVANT_CONTEXT_RECORDS) break;
       }
@@ -102,15 +108,20 @@ export function selectUserPlanningContextCandidatesV2(params: {
   }
   // Only an underfilled result can use recent records. In that case exact still
   // contains every match, so the existing exclusion by ID remains unchanged.
-  let recent: typeof scoped = [];
+  const recent: typeof active = [];
   if (params.scopePolicy === 'allow_recent' && exact.length < MAX_RELEVANT_CONTEXT_RECORDS) {
     const exactIds = new Set(exact.map(candidate => candidate.record.id));
-    recent = scoped.filter(candidate => !exactIds.has(candidate.record.id)).slice(0, MAX_RECENT_FALLBACK_RECORDS);
+    const remaining = Math.min(MAX_RECENT_FALLBACK_RECORDS, MAX_RELEVANT_CONTEXT_RECORDS - exact.length);
+    for (const candidate of active) {
+      if (coreIds.has(candidate.record.id) || exactIds.has(candidate.record.id)) continue;
+      recent.push(candidate);
+      if (recent.length === remaining) break;
+    }
   }
 
   return [
     ...core.map(candidate => ({ ...candidate, relevanceTier: 'core' as const })),
-    ...[...exact, ...recent].slice(0, MAX_RELEVANT_CONTEXT_RECORDS)
+    ...[...exact, ...recent]
       .map(candidate => ({ ...candidate, relevanceTier: 'relevant' as const })),
   ];
 }
