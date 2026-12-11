@@ -40,10 +40,12 @@ export interface ConversationLocalRecord {
   conflict: ConversationSnapshot | null;
 }
 
-/** update executes its synchronous callback inside one durable local transaction and returns its committed result. */
+/** update executes its synchronous callback inside one durable local transaction and returns its committed result.
+ * Treat the existing record (including nested fields) as immutable: return it only for an unchanged record,
+ * or return a replacement for a change. An unchanged record need not be written again. */
 export interface ConversationLocalStore {
   read(scope: ConversationScope): Promise<ConversationLocalRecord | null>;
-  update(scope: ConversationScope, change: (record: ConversationLocalRecord | null) => ConversationLocalRecord): Promise<ConversationLocalRecord>;
+  update(scope: ConversationScope, change: (record: Readonly<ConversationLocalRecord> | null) => ConversationLocalRecord): Promise<ConversationLocalRecord>;
 }
 
 export interface ConversationRemoteStore {
