@@ -75,6 +75,8 @@ export function selectUserPlanningContextCandidatesV2(params: {
   records: readonly UserPlanningContextRecordV1[];
   relevantScopeKeys?: readonly string[];
   scopePolicy: 'exact_only' | 'allow_recent';
+  /** When set, admit only this owner's explicitly confirmed memory. */
+  confirmedOwnerId?: string;
 }): ContextCandidateV2[] {
   const relevantKeys = new Set(
     (params.relevantScopeKeys ?? [])
@@ -86,7 +88,10 @@ export function selectUserPlanningContextCandidatesV2(params: {
   const includeScoped = relevantKeys.size > 0 || params.scopePolicy === 'allow_recent';
   const active: Pick<ContextCandidateV2, 'record' | 'scope'>[] = [];
   const core: typeof active = [];
+  const requireConfirmedOwner = 'confirmedOwnerId' in params;
   for (const record of params.records) {
+    if (requireConfirmedOwner
+      && (record.ownerId !== params.confirmedOwnerId || record.origin !== 'user_confirmed')) continue;
     if (record.status !== 'active') continue;
     const scope = projectUserPlanningContextScopeV2(record);
     const candidate = { record, scope };

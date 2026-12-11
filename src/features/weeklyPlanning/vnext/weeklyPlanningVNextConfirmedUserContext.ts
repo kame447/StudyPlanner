@@ -47,10 +47,9 @@ export function selectVNextConfirmedUserContext(params: {
   records: readonly UserPlanningContextRecordV1[];
   relevantScopeKeys: readonly string[];
 }): VNextConfirmedUserContext | null {
-  const ownedConfirmed = params.records.filter(record =>
-    record.ownerId === params.ownerId && record.origin === 'user_confirmed');
   const candidates = selectUserPlanningContextCandidatesV2({
-    records: ownedConfirmed, relevantScopeKeys: params.relevantScopeKeys, scopePolicy: 'exact_only',
+    records: params.records, confirmedOwnerId: params.ownerId,
+    relevantScopeKeys: params.relevantScopeKeys, scopePolicy: 'exact_only',
   });
   const selected: VNextConfirmedUserContextRecord[] = [];
   let selectedBytes = EMPTY_CONTEXT_BYTES;

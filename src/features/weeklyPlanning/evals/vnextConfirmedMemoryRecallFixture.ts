@@ -188,11 +188,9 @@ function discoverScopeHints(testCase: RecallCase, discovery: Discovery, semantic
 
 export function observe(testCase: RecallCase, discovery: Discovery = 'typed_only', semanticIds: readonly string[] = []) {
   const relevantScopeKeys = discoverScopeHints(testCase, discovery, semanticIds);
-  // The production VNext adapter's owner/confirmation filter precedes the shared candidate selector.
-  // Run the final production adapter separately; verify candidate-stage eligibility and subset independently.
-  const eligibleInput = testCase.records.filter(item => item.ownerId === OWNER && item.origin === 'user_confirmed');
+  // Observe the production candidate policy separately from the final wire projection.
   const candidates = selectUserPlanningContextCandidatesV2({
-    records: eligibleInput, relevantScopeKeys, scopePolicy: 'exact_only',
+    records: testCase.records, confirmedOwnerId: OWNER, relevantScopeKeys, scopePolicy: 'exact_only',
   }).map(item => item.record.id);
   const projected = selectVNextConfirmedUserContext({ ownerId: OWNER, records: testCase.records, relevantScopeKeys });
   const final = projected?.records.map(item => item.id) ?? [];
