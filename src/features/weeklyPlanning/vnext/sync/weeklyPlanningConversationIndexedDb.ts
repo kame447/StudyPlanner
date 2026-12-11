@@ -67,9 +67,10 @@ export function createIndexedDbConversationStore(options: { factory?: IDBFactory
         key = conversationScopeKey(scope);
         return collection.get(key);
       }, (raw, collection) => {
-        const result = change(decode(raw, scope));
+        const existing = decode(raw, scope);
+        const result = change(existing);
         decode(result, scope);
-        collection.put(result, key);
+        if (result !== existing) collection.put(result, key);
         return result;
       });
     },

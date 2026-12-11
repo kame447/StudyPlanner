@@ -112,3 +112,51 @@ test('account cleanup removes only that owner including pending operations', asy
   expect(result.ownersBefore.map(rows => rows.map(row => row.scope.ownerId))).toEqual([['A'], ['B']]);
   expect(result.ownersAfter).toEqual([[], [result.b]]);
 });
+
+test('native IndexedDB only writes changed conversations during a repeated sync', async ({ page }) => {
+  const counts = await page.evaluate(async () => {
+    const { createIndexedDbConversationStore, createConversationSync } = await import('/sync.js');
+    const put = IDBObjectStore.prototype.put;
+    let writes = 0;
+    IDBObjectStore.prototype.put = function (...args) { writes++; return put.apply(this, args); };
+    try {
+      const results = [];
+      for (const count of [20, 200]) {
+        const local = createIndexedDbConversationStore({ databaseName: `sync-noop-${count}` });
+        const sync = createConversationSync({ local, ownerId: 'owner', active: () => true, operationId: () => 'unused',
+          validatePayload: () => true, remote: { read: async () => null, commit: async () => { throw new Error('not-called'); } } });
+        const snapshots = Array.from({ length: count }, (_, i) => ({
+          scope: { ownerId: 'owner', chatId: `ai-chat-${i}`, weekStartDate: '2026-11-02', conversationId: `conversation-${i}` },
+          revision: 1, operationId: `remote-${i}`, deleted: false,
+          payload: { core: null, ui: `数学の学習相談 ${i}`, title: '数学' },
+        }));
+        writes = 0;
+        for (const snapshot of snapshots) await sync.ingest(snapshot.scope, snapshot);
+        const initialWrites = writes;
+        writes = 0;
+        for (const snapshot of snapshots) await sync.ingest(snapshot.scope, snapshot);
+        const repeatedWrites = writes;
+        const expected = new Map(snapshots.map(snapshot => [snapshot.scope.chatId, snapshot.payload.ui]));
+        const restored = await local.listOwner('owner');
+        const unchanged = restored.length === count && restored.every(row => row.generation === 1
+          && row.working.ui === expected.get(row.scope.chatId));
+        const updated = { ...snapshots[0], revision: 2, operationId: 'updated',
+          payload: { ...snapshots[0].payload, ui: '数学を90分' } };
+        writes = 0;
+        await sync.ingest(updated.scope, updated);
+        const changedWrites = writes;
+        await local.close();
+        const reopened = createIndexedDbConversationStore({ databaseName: `sync-noop-${count}` });
+        const rows = await reopened.listOwner('owner');
+        const changed = rows.find(row => row.scope.chatId === updated.scope.chatId);
+        await reopened.close();
+        results.push({ count, initialWrites, repeatedWrites, changedWrites, unchanged,
+          persistedCount: rows.length, updated: changed.working.ui, revision: changed.confirmed.revision });
+      }
+      return results;
+    } finally { IDBObjectStore.prototype.put = put; }
+  });
+  console.log('IndexedDB put counts:', JSON.stringify(counts));
+  for (const row of counts) expect(row).toEqual({ count: row.count, initialWrites: row.count, repeatedWrites: 0,
+    changedWrites: 1, unchanged: true, persistedCount: row.count, updated: '数学を90分', revision: 2 });
+});
