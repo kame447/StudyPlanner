@@ -96,27 +96,29 @@ function validEffortExtension(effort: VNextEffortEstimateFact): boolean {
 }
 
 /**
- * A v1 checkpoint saved before study contexts carried an activity (#926, before 038d95d8) has none on
- * its contexts; that is the same meaning as a migrated V5 context — not stated — so it reads as 'unknown'.
- * Only an absent field is read this way; an invalid value still makes the checkpoint unreadable.
+ * Upgrade only the privately owned JSON.parse result, before validation.
+ * Defaults apply to absent legacy fields, never to invalid present values.
+ * Missing draft authorization also invalidates a derived preview.
  */
-function withStatedActivity(value: unknown): unknown {
-  if (!isRecord(value) || !isRecord(value.graph) || !Array.isArray(value.graph.studyContexts)) return value;
-  return { ...value, graph: { ...value.graph, studyContexts: value.graph.studyContexts.map((context) =>
-    (isRecord(context) && !('activityKind' in context) ? { ...context, activityKind: 'unknown' } : context)) } };
-}
-
-/** A deferral saved before deferrals carried an allocation (#926) let nothing be placed: 'none'. */
-function withDeferralAllocation(value: unknown): unknown {
-  if (!isRecord(value) || !Array.isArray(value.deferrals)) return value;
-  return { ...value, deferrals: value.deferrals.map((deferral) =>
-    (isRecord(deferral) && !('allocation' in deferral) ? { ...deferral, allocation: 'none' } : deferral)) };
-}
-
-/** Older experimental checkpoints had no proposal flow; they contain no proposal decisions. */
-function withLearningStrategyRecords(value: unknown): unknown {
-  return isRecord(value) && !('learningStrategyProposalRecords' in value)
-    ? { ...value, learningStrategyProposalRecords: [] } : value;
+function normalizeParsedState(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const missingAuthorization = !('draftGenerationIntent' in value);
+  if (missingAuthorization) value.draftGenerationIntent = 'not_requested';
+  if (!('optionalInvitationClosed' in value)) value.optionalInvitationClosed = false;
+  // Pre-038d95d8 study contexts did not state their activity.
+  if (isRecord(value.graph) && Array.isArray(value.graph.studyContexts)) {
+    for (const context of value.graph.studyContexts) {
+      if (isRecord(context) && !('activityKind' in context)) context.activityKind = 'unknown';
+    }
+  }
+  // Old deferrals allowed no provisional placement.
+  if (Array.isArray(value.deferrals)) {
+    for (const deferral of value.deferrals) {
+      if (isRecord(deferral) && !('allocation' in deferral)) deferral.allocation = 'none';
+    }
+  }
+  if (!('learningStrategyProposalRecords' in value)) value.learningStrategyProposalRecords = [];
+  return missingAuthorization;
 }
 
 function validState(value: unknown, conversationId: string): value is WeeklyPlanningVNextState {
@@ -283,11 +285,8 @@ export function parseWeeklyPlanningVNextSessionCheckpoint(params: {
         { ownerId: params.ownerId, conversationId: value.conversationId }).ok)) return null;
     // Earlier experimental previews were automatic and carry no evidence of permission. Keep
     // facts and raw storage, but invalidate that derived preview; only a new request can replace it.
-    const missingAuthorization = isRecord(value.vnext.state) && !('draftGenerationIntent' in value.vnext.state);
-    const upgraded = missingAuthorization ? { ...value.vnext.state as Record<string, unknown>, draftGenerationIntent: 'not_requested' } : value.vnext.state;
-    const withInvitation = isRecord(upgraded) && !('optionalInvitationClosed' in upgraded)
-      ? { ...upgraded, optionalInvitationClosed: false } : upgraded;
-    const state = withLearningStrategyRecords(withDeferralAllocation(withStatedActivity(withInvitation)));
+    const state = value.vnext.state;
+    const missingAuthorization = normalizeParsedState(state);
     if (!validState(state, value.conversationId) || !validPreview(value.vnext.preview)
       || !validMessages(value.vnext.messages)) return null;
     const presented = value.vnext.presentedQuestion;
