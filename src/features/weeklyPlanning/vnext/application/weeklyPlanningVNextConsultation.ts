@@ -6,7 +6,7 @@
 // Tests: weeklyPlanningVNextConsultation.test.ts (requests, validation, failures), the session test (routing).
 import type { OpenAiCompatibleClient, JsonSchemaResponseFormat } from '../../../../services/ai/openAiCompatibleClientTypes';
 import type { ProposalAnswer } from '../../consultation/contracts';
-import { LEARNING_CONSULTATION_ANSWER_VERSION, LEARNING_CONSULTATION_TURN_PURPOSE_VERSION,
+import { ADVICE_ANSWER_KEYS, LEARNING_CONSULTATION_ANSWER_VERSION, LEARNING_CONSULTATION_TURN_PURPOSE_VERSION,
   validateAdviceAnswerDocument, validateTurnPurposeDocument, type AdviceAnswerDocument, type TurnPurposeKind } from '../weeklyPlanningVNextV5Boundary';
 
 export interface WeeklyPlanningVNextConsultationPurposeInput {
@@ -86,11 +86,6 @@ const ANSWER_SYSTEM = [
   `- kind=proposal のキー: schemaVersion, kind, userFacingAnswer, options, assumptions, overallUncertainty。kind=clarification のキー: schemaVersion, kind, userFacingAnswer, requestedMeaning, whyItMatters, allowedUnknown。他のキーは出さない。schemaVersion は ${LEARNING_CONSULTATION_ANSWER_VERSION}。`,
 ].join('\n');
 
-const ANSWER_KEYS = {
-  proposal: ['schemaVersion', 'kind', 'userFacingAnswer', 'options', 'assumptions', 'overallUncertainty'],
-  clarification: ['schemaVersion', 'kind', 'userFacingAnswer', 'requestedMeaning', 'whyItMatters', 'allowedUnknown'],
-} as const;
-
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function parseObject(raw: string): unknown {
@@ -124,7 +119,7 @@ export function createWeeklyPlanningVNextConsultation(client: OpenAiCompatibleCl
       if (!isRecord(parsed) || (parsed.kind !== 'proposal' && parsed.kind !== 'clarification')) return null;
       // Keep only the keys of the chosen kind, then let the contract decide; an unknown or missing key is still refused.
       const kind = parsed.kind;
-      const keys: readonly string[] = ANSWER_KEYS[kind];
+      const keys: readonly string[] = ADVICE_ANSWER_KEYS[kind];
       const document = Object.fromEntries(Object.entries(parsed).filter(([key]) => keys.includes(key)));
       // No source was provided, so no evidence reference can be genuine.
       const checked: ReturnType<typeof validateAdviceAnswerDocument> = validateAdviceAnswerDocument(document, { allowedEvidenceRefs: [] });
