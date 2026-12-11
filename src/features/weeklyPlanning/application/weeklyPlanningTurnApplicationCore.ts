@@ -2,7 +2,6 @@ import type { ControlledCandidateSemanticContribution } from './weeklyPlanningCo
 import type { ControlledCandidateDomainHost } from './weeklyPlanningControlledCandidateChoice';
 import { controlledCandidateQuestionCode, type ControlledCandidateRegistry } from './weeklyPlanningControlledCandidateRegistry';
 import type { WeeklyPlanningSemanticTurnObservation } from '../trace/weeklyPlanningSemanticCensus';
-import { weeklyPlanningRegisteredCandidateDomains } from './weeklyPlanningRegisteredCandidateDomains';
 import { projectSemanticCensusMetadata } from '../../../../shared/semanticTurnCensus';
 import { createWeeklyPlanningCandidateChoiceOptions, type WeeklyPlanningCandidateChoiceServices } from './weeklyPlanningCandidateChoiceConnection';
 import {
@@ -53,9 +52,8 @@ export interface WeeklyPlanningTurnApplicationServices {
   outcomeLifecycle: WeeklyPlanningTurnOutcomeLifecycle;
 }
 
-/** Everything except the runtime gateway, so a core can supply its own without loading V5's executor. */
-export const weeklyPlanningTurnApplicationBaseServices: Omit<WeeklyPlanningTurnApplicationServices, 'runtimeGateway'> = {
-  candidateDomains: weeklyPlanningRegisteredCandidateDomains,
+/** Shared lifecycle services only; each core owns its runtime and candidate domains. */
+export const weeklyPlanningTurnApplicationBaseServices: Omit<WeeklyPlanningTurnApplicationServices, 'runtimeGateway' | 'candidateDomains'> = {
   submitControlledTurn: submitWeeklyPlanningControlledTurn,
   stagingLifecycle: weeklyPlanningTurnStagingLifecycle,
   outcomeLifecycle: weeklyPlanningTurnOutcomeLifecycle,

@@ -173,14 +173,18 @@ async function boot(page, mode) {
     });
   }
   if (mode.startsWith('d5')) {
-    await page.route('**/src/features/weeklyPlanning/application/weeklyPlanningTurnApplicationCore.ts*', async route => {
+    await page.route('**/src/features/weeklyPlanning/application/weeklyPlanningTurnApplication.ts*', async route => {
       const response = await route.fetch(); const code = await response.text();
       const marker = 'candidateDomains: weeklyPlanningRegisteredCandidateDomains,';
       expect(code.split(marker)).toHaveLength(2);
+      return route.fulfill({ response, body: `import { devD5Domains } from "/d5-top1-dev.js";\n${code.replace(marker, 'candidateDomains: devD5Domains,')}` });
+    });
+    await page.route('**/src/features/weeklyPlanning/application/weeklyPlanningTurnApplicationCore.ts*', async route => {
+      const response = await route.fetch(); const code = await response.text();
       const submissionMarker = 'return semanticObservation ? submission.then(';
       expect(code.split(submissionMarker)).toHaveLength(2);
       const observed = code.replace(submissionMarker, `globalThis.__d5OpenSubmissions = (globalThis.__d5OpenSubmissions ?? 0) + 1; submission.finally(() => { globalThis.__d5OpenSubmissions--; }).catch(() => {}); ${submissionMarker}`);
-      return route.fulfill({ response, body: `import { devD5Domains } from "/d5-top1-dev.js";\n${observed.replace(marker, 'candidateDomains: devD5Domains,')}` });
+      return route.fulfill({ response, body: observed });
     });
     await page.route('**/src/features/weeklyPlanning/useWeeklyPlanningState.ts*', async route => {
       const response = await route.fetch(); const code = await response.text();
