@@ -1,5 +1,6 @@
 import type { ConversationSyncUi } from '../../application/weeklyPlanningConversationSyncContract';
 import { useEffect, useMemo, useState } from 'react';
+import type { ConversationScope } from './weeklyPlanningConversationSync';
 import type { ConversationWorkspace, ConversationWorkspaceLocal, ConversationWorkspaceRemote } from './weeklyPlanningConversationWorkspace';
 import { CONVERSATION_SYNC_POLICY, conversationSyncPausedKey, conversationSyncPreferenceKey } from './weeklyPlanningConversationSyncPolicy';
 
@@ -171,6 +172,7 @@ export function useWeeklyPlanningConversationSync(ownerId: string, services: {
       },
       observe,
       async persist() { if (workspace) await workspace.persist(); },
+      hasDurableCheckpoint(scope: ConversationScope) { return workspace?.hasDurableCheckpoint(scope) ?? false; },
       async beforeApproval(): Promise<boolean> {
         if (!workspace) return mode === 'disabled' || mode === 'checking' || mode === 'paused';
         if (mode === 'paused') { await workspace.persist(); return true; }

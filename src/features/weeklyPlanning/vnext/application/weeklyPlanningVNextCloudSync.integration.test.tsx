@@ -176,6 +176,44 @@ describe('VNext actual application with shared conversation storage', () => {
     const reloaded = await mount(a); await waitSynced(reloaded);
     expect(reloaded.current!.state.messages.some(row => row.id === 'extra')).toBe(true);
   });
+  it('authorizes a module reload only after the paused device has durably staged its latest conversation', async () => {
+    const a = device(); const ref = await mount(a); await waitSynced(ref);
+    await act(async () => { await ref.current!.submitTurn('数学60分の計画'); }); await waitSynced(ref);
+    await act(async () => { await ref.current!.conversationSync!.pause(); });
+    const writes = a.server.writes;
+    await act(async () => {
+      ref.current!.appendMessage({ id: 'before-reload', role: 'user', content: '未同期の追記', createdAt: SYNC_TEST_NOW });
+      const checkpoint = await ref.current!.checkpointForModuleReload();
+      expect(checkpoint?.isCurrent()).toBe(true);
+      const row = (await a.local.listOwner(OWNER))[0];
+      expect(row.working?.ui).toContain('未同期の追記');
+      expect(a.server.writes).toBe(writes);
+    });
+    const restored = await mount(a);
+    expect(restored.current!.state.messages.some(row => row.id === 'before-reload')).toBe(true);
+  });
+  it('does not authorize a reload for an empty synchronized chat without a durable identity', async () => {
+    const a = device(); const ref = await mount(a); await waitSynced(ref);
+    await act(async () => { await ref.current!.conversationSync!.pause(); });
+    await act(async () => { expect(await ref.current!.checkpointForModuleReload()).toBeNull(); });
+    expect(ref.current!.state.messages).toEqual([]);
+    expect(await a.local.listOwner(OWNER)).toHaveLength(0);
+    expect(a.server.writes).toBe(0);
+  });
+  it('refuses a module reload when the local durable write fails and keeps the live conversation', async () => {
+    const a = device(); const ref = await mount(a); await waitSynced(ref);
+    await act(async () => { await ref.current!.submitTurn('数学60分の計画'); }); await waitSynced(ref);
+    await act(async () => { await ref.current!.conversationSync!.pause(); });
+    const writes = a.server.writes;
+    const update = vi.spyOn(a.local, 'update').mockRejectedValue(new Error('local storage unavailable'));
+    await act(async () => {
+      ref.current!.appendMessage({ id: 'unpersisted', role: 'user', content: '保存待ちの追記', createdAt: SYNC_TEST_NOW });
+      expect(await ref.current!.checkpointForModuleReload()).toBeNull();
+    });
+    expect(ref.current!.state.messages.some(row => row.id === 'unpersisted')).toBe(true);
+    expect(a.server.writes).toBe(writes);
+    update.mockRestore();
+  });
   it('follows an explicit week switch without replacing the previous week conversation', async () => {
     const a = device(); const ref = await mount(a);
     await act(async () => { await ref.current!.submitTurn('数学60分'); });
