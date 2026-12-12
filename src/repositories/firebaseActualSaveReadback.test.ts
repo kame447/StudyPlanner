@@ -9,7 +9,9 @@ const sdk = vi.hoisted(() => ({ getDocs: vi.fn(), getDocsFromServer: vi.fn() }))
 vi.mock('firebase/firestore', () => ({ ...sdk,
   collection: (_db: unknown, name: string) => ({ name }),
   documentId: () => '__name__',
-  where: (field: string, op: string, value: string) => ({ field, op, value }),
+  where: (field: string, op: string, value: string | readonly string[]) => ({ field, op, value }),
+  and: (...filters: unknown[]) => ({ op: 'and', filters }),
+  or: (...filters: unknown[]) => ({ op: 'or', filters }),
   query: (source: unknown, ...constraints: unknown[]) => ({ source, constraints }),
 }));
 
@@ -25,6 +27,31 @@ const authState: { currentUser: { uid: string } | null } = { currentUser: { uid:
 const auth = authState as unknown as Auth;
 const run = () => readAndClassifyActualSaveFromServer({ firestoreDb: db, firebaseAuth: auth, ownerId: OWNER, attempted });
 
+type Filter = { field: string; op: string; value: string } | { op: string; filters: Filter[] };
+function requestedIds(request: { source: { name: string }; constraints: Filter[] }): string[] {
+  expect(request.source.name).toBe('actuals');
+  expect(request.constraints).toHaveLength(1);
+  const group = request.constraints[0];
+  if (!('filters' in group)) throw new Error('Expected owner AND ranges');
+  expect(group.op).toBe('and');
+  expect(group.filters).toHaveLength(2);
+  const [owner, batch] = group.filters;
+  expect(owner).toEqual({ field: 'userId', op: '==', value: OWNER });
+  if (!('filters' in batch)) throw new Error('Expected OR ranges');
+  expect(batch.op).toBe('or');
+  expect(batch.filters.length).toBeLessThanOrEqual(30);
+  return batch.filters.map(range => {
+    if (!('filters' in range)) throw new Error('Expected exact range');
+    expect(range.op).toBe('and');
+    expect(range.filters).toHaveLength(2);
+    const [lower, upper] = range.filters;
+    if (!('value' in lower)) throw new Error('Expected ID');
+    expect(lower).toEqual({ field: '__name__', op: '>=', value: lower.value });
+    expect(upper).toEqual({ field: '__name__', op: '<=', value: lower.value });
+    return lower.value;
+  });
+}
+
 describe('actual-save server-only readback port', () => {
   beforeEach(() => {
     vi.clearAllMocks(); authState.currentUser = { uid: OWNER };
@@ -37,25 +64,41 @@ describe('actual-save server-only readback port', () => {
     { label: 'partial', rows: attempted.slice(0, 3).map(saved), status: 'partial', confirmed: 3, conflicts: 0 },
     { label: 'different minutes', rows: attempted.map((record, index) => ({ ...saved(record),
       actualDurationMinutes: index === 5 ? record.minutes + 1 : record.minutes })), status: 'partial', confirmed: 5, conflicts: 1 },
-  ])('classifies $label from exact owner ranges without cache reads', async ({ rows, status, confirmed, conflicts }) => {
-    sdk.getDocsFromServer.mockImplementation(async (request: { source: { name: string }; constraints: Array<{ field: string; op: string; value: string }> }) => {
-      expect(request.source.name).toBe('actuals');
-      expect(request.constraints).toHaveLength(3);
-      const [owner, lower, upper] = request.constraints;
-      expect(owner).toEqual({ field: 'userId', op: '==', value: OWNER });
-      expect(lower).toEqual({ field: '__name__', op: '>=', value: upper.value });
-      expect(upper).toEqual({ field: '__name__', op: '<=', value: lower.value });
-      const found = rows.find(row => row.id === lower.value);
-      return { docs: found ? [{ id: found.id, data: () => found }] : [],
+  ])('classifies $label from one exact owner batch without cache reads', async ({ rows, status, confirmed, conflicts }) => {
+    sdk.getDocsFromServer.mockImplementation(async request => {
+      expect(requestedIds(request)).toEqual(attempted.map(record => record.id));
+      // Firestore's query order need not match the order of the attempted IDs.
+      return { docs: [...rows].reverse().map(row => ({ id: row.id, data: () => row })),
         metadata: { fromCache: false, hasPendingWrites: false } };
     });
     const result = await run();
     expect(result.status).toBe(status);
     expect(result.confirmedIds).toHaveLength(confirmed);
     expect(result.conflictingIds).toHaveLength(conflicts);
-    expect(sdk.getDocsFromServer).toHaveBeenCalledTimes(6);
-    expect(sdk.getDocsFromServer.mock.calls.map(([request]) => request.constraints[1].value))
-      .toEqual(attempted.map(record => record.id));
+    expect(sdk.getDocsFromServer).toHaveBeenCalledTimes(1);
+    expect(sdk.getDocs).not.toHaveBeenCalled();
+  });
+
+  it.each([31, 200])('reads %i distinct IDs in bounded owner batches and classifies in intent order', async count => {
+    const records = Array.from({ length: count }, (_, index) => {
+      const subject = '科目' + index;
+      const occurrenceDate = '2026-10-26';
+      return { id: vnextActualRecordId(OWNER, occurrenceDate, subject), occurrenceDate, subject, minutes: 30 };
+    });
+    const rows = records.filter((_, index) => index % 3 !== 0).map(saved);
+    sdk.getDocsFromServer.mockImplementation(async request => {
+      const ids = requestedIds(request);
+      return { docs: rows.filter(row => ids.includes(row.id)).reverse().map(row => ({ id: row.id, data: () => row })),
+        metadata: { fromCache: false, hasPendingWrites: false } };
+    });
+    const result = await readAndClassifyActualSaveFromServer({ firestoreDb: db, firebaseAuth: auth, ownerId: OWNER, attempted: records });
+    expect(result.status).toBe('partial');
+    expect(result.confirmedIds).toEqual(rows.map(row => row.id));
+    expect(result.unconfirmedRecords).toEqual(records.filter((_, index) => index % 3 === 0));
+    expect(result.conflictingIds).toEqual([]);
+    expect(sdk.getDocsFromServer).toHaveBeenCalledTimes(Math.ceil(count / 30));
+    expect(sdk.getDocsFromServer.mock.calls.flatMap(([request]) => requestedIds(request)))
+      .toEqual(records.map(record => record.id));
     expect(sdk.getDocs).not.toHaveBeenCalled();
   });
 
@@ -73,6 +116,29 @@ describe('actual-save server-only readback port', () => {
   ('keeps $code unknown without a fallback', async ({ code, reason }) => {
     sdk.getDocsFromServer.mockRejectedValue({ code });
     await expect(run()).rejects.toMatchObject({ name: 'ActualSaveReadbackUnknownError', reason });
+    expect(sdk.getDocs).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { failure: 'unavailable', reason: 'unavailable' },
+    { failure: 'cached', reason: 'unconfirmed_snapshot' },
+    { failure: 'pending', reason: 'unconfirmed_snapshot' },
+  ])('does not classify a successful batch when the other is $failure', async ({ failure, reason }) => {
+    const records = Array.from({ length: 31 }, (_, index) => {
+      const subject = '科目' + index;
+      const occurrenceDate = '2026-10-26';
+      return { id: vnextActualRecordId(OWNER, occurrenceDate, subject), occurrenceDate, subject, minutes: 30 };
+    });
+    sdk.getDocsFromServer.mockResolvedValueOnce({
+      docs: records.slice(0, 30).map(record => ({ id: record.id, data: () => saved(record) })),
+      metadata: { fromCache: false, hasPendingWrites: false },
+    });
+    if (failure === 'unavailable') sdk.getDocsFromServer.mockRejectedValueOnce({ code: 'unavailable' });
+    else sdk.getDocsFromServer.mockResolvedValueOnce({ docs: [],
+      metadata: { fromCache: failure === 'cached', hasPendingWrites: failure === 'pending' } });
+    await expect(readAndClassifyActualSaveFromServer({ firestoreDb: db, firebaseAuth: auth,
+      ownerId: OWNER, attempted: records })).rejects.toMatchObject({ reason });
+    expect(sdk.getDocsFromServer).toHaveBeenCalledTimes(2);
     expect(sdk.getDocs).not.toHaveBeenCalled();
   });
 

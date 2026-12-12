@@ -42,18 +42,25 @@ describe.skipIf(!host)('A2 readback: real Firestore SDK and owner Rules', () => 
     const own = attemptedFor(owner, '数学', 60);
     const absent = attemptedFor(owner, '英語', 45);
     const collision = attemptedFor(owner, '化学', 90);
+    const another = attemptedFor(owner, '国語', 30);
+    const unrelated = attemptedFor(owner, '世界史', 45);
     await setDoc(doc(ownerDb, 'actuals', own.id), saved(owner, own));
+    await setDoc(doc(ownerDb, 'actuals', another.id), saved(owner, another));
+    await setDoc(doc(ownerDb, 'actuals', unrelated.id), saved(owner, unrelated));
     // The same document ID exists but belongs to someone else; the owner query must omit it.
     await setDoc(doc(foreignDb, 'actuals', collision.id), saved(foreign, collision));
     const readConfirmed = createFirebaseActualSaveReadback(ownerDb, auth(owner));
-    const server = await readConfirmed(owner, [own.id, absent.id, collision.id]);
+    const missing = [absent, collision, ...Array.from({ length: 27 }, (_, index) => attemptedFor(owner, '科目' + index, 30))];
+    // 31 IDs straddle the SDK's 30-disjunction limit. Neither unrelated nor foreign records may appear.
+    const attempted = [own, ...missing, another];
+    const server = await readConfirmed(owner, attempted.map(record => record.id));
     expect(server).toMatchObject({ fromCache: false, hasPendingWrites: false });
-    expect(server.records.map(record => record.id)).toEqual([own.id]);
+    expect(server.records.map(record => record.id).sort()).toEqual([own.id, another.id].sort());
     const result = await readAndClassifyActualSaveFromServer({ firestoreDb: ownerDb, firebaseAuth: auth(owner),
-      ownerId: owner, attempted: [own, absent, collision] });
+      ownerId: owner, attempted });
     expect(result.status).toBe('partial');
-    expect(result.confirmedIds).toEqual([own.id]);
-    expect(result.unconfirmedRecords.map(record => record.id)).toEqual([absent.id, collision.id]);
+    expect(result.confirmedIds).toEqual([own.id, another.id]);
+    expect(result.unconfirmedRecords.map(record => record.id)).toEqual(missing.map(record => record.id));
     expect(result.conflictingIds).toEqual([]);
   });
 
