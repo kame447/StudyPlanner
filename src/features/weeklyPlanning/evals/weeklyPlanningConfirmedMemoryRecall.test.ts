@@ -1,43 +1,48 @@
 import { describe, expect, it } from 'vitest';
-import { OWNER, cases, contrastCases, observe, summarize, validateGold, type SemanticRecallAdapter } from './vnextConfirmedMemoryRecallFixture';
+import { OWNER, cases, contrastCases, gateHoldoutCases, targetedHoldoutCases, observe, summarize, validateGold, type SemanticRecallAdapter } from './vnextConfirmedMemoryRecallFixture';
 
-describe('VNext confirmed memory candidate recall baseline (#294)', () => {
-  it('measures candidate misses separately from projection loss using fixed necessary-memory gold', () => {
-    validateGold(cases);
-    const rows = cases.map(testCase => observe(testCase));
-    const totalRequired = rows.reduce((sum, row) => sum + row.required, 0);
-    const candidateMisses = rows.reduce((sum, row) => sum + row.missingCandidates.length, 0);
-    const projectionMisses = rows.reduce((sum, row) => sum + row.missingProjection.length, 0);
-    expect(totalRequired).toBeGreaterThan(0);
-    for (const row of rows) {
-      expect(row.forbiddenCandidates, row.id).toEqual([]);
-      expect(row.forbiddenFinal, row.id).toEqual([]);
-      expect(row.final.every(id => row.candidates.includes(id)), row.id).toBe(true);
-    }
-    // Deliberately do not assert that known baseline misses must continue to occur.
-    // A future candidate-discovery comparison can reuse the same gold.
-    console.info('MEMORY_RECALL_BASELINE', JSON.stringify({
-      cases: rows.length, totalRequired, candidateHits: totalRequired - candidateMisses,
-      finalHits: totalRequired - candidateMisses - projectionMisses, candidateMisses, projectionMisses, rows,
-    }));
-  });
-});
-
-describe('VNext confirmed memory scope discovery comparison (#294)', () => {
-  it('compares a lexical mention hint against typed-only scope using the same candidate and wire selectors', () => {
-    const corpus = [...cases, ...contrastCases];
-    validateGold(corpus);
-    const variants = (['typed_only', 'typed_plus_lexical_mention'] as const).map(discovery => {
-      const rows = corpus.map(testCase => observe(testCase, discovery));
+describe('VNext confirmed memory candidate recall (#294)', () => {
+  it('measures the fixed typed baseline by corpus and compares lexical hints only on exploration cases', () => {
+    const exploration = [...cases, ...contrastCases];
+    const corpora = [
+      { name: 'exploration', cases: exploration },
+      { name: 'gate_holdout', cases: gateHoldoutCases },
+      { name: 'targeted_holdout', cases: targetedHoldoutCases },
+    ];
+    const assertSafeProjection = (rows: ReturnType<typeof observe>[]) => {
       for (const row of rows) {
         expect(row.forbiddenCandidates, row.id).toEqual([]);
         expect(row.forbiddenFinal, row.id).toEqual([]);
         expect(row.final.every(id => row.candidates.includes(id)), row.id).toBe(true);
       }
-      return summarize(discovery, rows);
+    };
+    // These are existing synthetic snapshots, not human-reviewed transcripts.
+    // Holdouts describe the unchanged production baseline; do not use them to tune a candidate.
+    const baselineByCorpus = corpora.map(corpus => {
+      validateGold(corpus.cases);
+      const rows = corpus.cases.map(testCase => observe(testCase));
+      assertSafeProjection(rows);
+      const summary = summarize('typed_only', rows);
+      expect(summary.required).toBeGreaterThan(0);
+      return { corpus: corpus.name, cases: rows.length, ...summary };
     });
+    // Preserve the original baseline report without observing the first six rows twice.
+    const rows = baselineByCorpus[0].rows.slice(0, cases.length);
+    const { required: totalRequired, candidateHits, finalHits, candidateMisses, projectionMisses } =
+      summarize('typed_only', rows);
+    console.info('MEMORY_RECALL_BASELINE', JSON.stringify({
+      cases: rows.length, totalRequired, candidateHits, finalHits, candidateMisses, projectionMisses, rows,
+    }));
+    // Candidate hits bound what a reranker can recover from the fixed candidate set.
+    // Keep the groups separate: this is not a pooled accuracy estimate.
+    console.info('MEMORY_RECALL_BY_CORPUS', JSON.stringify({ baselineByCorpus }));
+
+    const lexicalRows = exploration.map(testCase => observe(testCase, 'typed_plus_lexical_mention'));
+    assertSafeProjection(lexicalRows);
+    const variants = [summarize('typed_only', baselineByCorpus[0].rows),
+      summarize('typed_plus_lexical_mention', lexicalRows)];
     expect(variants[0].required).toBe(variants[1].required);
-    console.info('MEMORY_SCOPE_DISCOVERY_COMPARISON', JSON.stringify({ cases: corpus.length, variants }));
+    console.info('MEMORY_SCOPE_DISCOVERY_COMPARISON', JSON.stringify({ cases: exploration.length, variants }));
   });
 });
 
