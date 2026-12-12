@@ -609,6 +609,12 @@ test.describe('examinee week of study records by conversation (durable emulator 
     const statement = '月曜は数学60分、火曜は英語45分、水曜は現代文30分、金曜は英語50分、土曜は数学120分、日曜は化学90分でした。';
     await actualTurn(page, request, week, statement, 'actual_week');
     const scope = await readVNextActualCheckpoint(page, week[0]);
+    expect(scope.replica, 'the default-on sync replica is under test').toBe(true);
+    const sharedSnapshot = async () => {
+      const response = await request.get(`${FIRESTORE}/weekly_planning_conversations/${userId}/sessions/${scope.chatId}.${week[0]}`, { headers: OWNER });
+      expect(response.ok(), 'the pre-save conversation is shared').toBe(true);
+      return response.json();
+    };
     const originalIds = scope.records.map(record => record.id);
     expect(new Set(originalIds).size).toBe(6);
     const dialog = await openConfirmation(page);
@@ -620,6 +626,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
       await route.continue();
     });
     let unacknowledged;
+    let sharedAtCapture;
     let saved;
     try {
       await firstWrites.during('save-actuals', async () => {
@@ -633,7 +640,21 @@ test.describe('examinee week of study records by conversation (durable emulator 
         // claim that the resumed SDK itself failed to receive an acknowledgement.
         const checkpoint = await readVNextActualCheckpoint(page, week[0], scope);
         expect(checkpoint.attempt).toEqual(expectedAttempt);
+        // Once the pre-ack device is copied, its original timeline must not
+        // publish a second conversation revision. Otherwise this fixture also
+        // creates a competing device edit and correctly locks the composer.
+        // Keep the already-authorized actuals write and all reads untouched.
+        await page.route(/127\.0\.0\.1:8180\/.*:commit(?:\?|$)/u, async route => {
+          const req = route.request();
+          const write = createWriteLedger().record({ url: req.url(), method: req.method(), postData: req.postData() });
+          if (write?.classification === 'allowed' && write.collections.includes('weekly_planning_conversations')
+            && write.operations?.some(op => op.kind === 'update' && op.collection === 'sessions')) {
+            return route.abort('internetdisconnected');
+          }
+          return route.fallback();
+        });
         unacknowledged = await page.context().storageState({ indexedDB: true });
+        sharedAtCapture = await sharedSnapshot();
         const attempt = capturedActualSaveAttempt(unacknowledged, new URL(page.url()).origin, checkpoint, week[0]);
         expect(attempt, 'recovery uses the actual captured in-flight attempt').toEqual(checkpoint.attempt);
         expect(attempt.records.map(record => record.id).sort()).toEqual([...originalIds].sort());
@@ -653,6 +674,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     const origin = new URL(page.url()).origin;
     const viewport = page.viewportSize();
     await page.close(); // Dispose the old SDK queue before restoring the pre-ack application state.
+    expect(await sharedSnapshot(), 'the abandoned device did not advance the shared conversation after capture').toEqual(sharedAtCapture);
 
     const recoveredContext = await browser.newContext({ storageState: unacknowledged, baseURL: origin, viewport, timezoneId: 'Asia/Tokyo' });
     try {
