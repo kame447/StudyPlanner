@@ -1,4 +1,5 @@
 import {
+  ADVICE_ANSWER_KEYS,
   LEARNING_CONSULTATION_ANSWER_VERSION,
   LEARNING_CONSULTATION_TURN_PURPOSE_VERSION,
   type AdviceAnswerDocument,
@@ -12,20 +13,22 @@ export type ValidationResult<T> =
   | { ok: true; value: T }
   | { ok: false; errors: readonly string[] };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function hasExactKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
-  return Object.keys(value).every((key) => allowed.includes(key))
-    && allowed.every((key) => key in value);
+export function hasExactKeys(
+  value: Record<string, unknown>, required: readonly string[], optional?: readonly string[],
+): boolean {
+  return required.every((key) => key in value)
+    && Object.keys(value).every((key) => required.includes(key) || optional?.includes(key));
 }
 
 function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
 }
 
-function isNonEmptyString(value: unknown): value is string {
+export function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
@@ -193,7 +196,7 @@ export function validateAdviceAnswerDocument(
   const assumptionRefs = context.allowedAssumptionRefs ? new Set(context.allowedAssumptionRefs) : null;
 
   if (input.kind === 'proposal') {
-    if (!hasExactKeys(input, ['schemaVersion', 'kind', 'userFacingAnswer', 'options', 'assumptions', 'overallUncertainty'])) {
+    if (!hasExactKeys(input, ADVICE_ANSWER_KEYS.proposal)) {
       errors.push('proposal contains missing or unexpected fields');
     }
     if (!isNonEmptyString(input.userFacingAnswer)) errors.push('proposal.userFacingAnswer is required');
@@ -230,7 +233,7 @@ export function validateAdviceAnswerDocument(
       });
     }
   } else if (input.kind === 'clarification') {
-    if (!hasExactKeys(input, ['schemaVersion', 'kind', 'userFacingAnswer', 'requestedMeaning', 'whyItMatters', 'allowedUnknown'])) {
+    if (!hasExactKeys(input, ADVICE_ANSWER_KEYS.clarification)) {
       errors.push('clarification contains missing or unexpected fields');
     }
     if (!isNonEmptyString(input.userFacingAnswer)) errors.push('clarification.userFacingAnswer is required');
@@ -238,7 +241,7 @@ export function validateAdviceAnswerDocument(
     if (!isNonEmptyString(input.whyItMatters)) errors.push('clarification.whyItMatters is required');
     if (input.allowedUnknown !== true) errors.push('clarification.allowedUnknown must be true');
   } else if (input.kind === 'explanation') {
-    if (!hasExactKeys(input, ['schemaVersion', 'kind', 'userFacingAnswer', 'rationale', 'assumptionRefs', 'evidenceRefs', 'tradeoffs', 'historical'])) {
+    if (!hasExactKeys(input, ADVICE_ANSWER_KEYS.explanation)) {
       errors.push('explanation contains missing or unexpected fields');
     }
     if (!isNonEmptyString(input.userFacingAnswer)) errors.push('explanation.userFacingAnswer is required');

@@ -245,7 +245,8 @@ export class ProductObservabilityAdminAnalysisService {
     this.identityStore = identityStore ?? new ProductObservabilityStore(env);
   }
 
-  private async profileSubjectId(firebaseUid: string): Promise<string> {
+  private async profileSubjectIds(firebaseUids: readonly string[]): Promise<string[]> {
+    if (firebaseUids.length === 0) return [];
     const secret = this.env.OBSERVABILITY_IDENTITY_SECRET?.trim() ?? '';
     if (secret.length < MIN_IDENTITY_SECRET_LENGTH) {
       throw new Error('OBSERVABILITY_IDENTITY_SECRET is not configured securely');
@@ -257,12 +258,14 @@ export class ProductObservabilityAdminAnalysisService {
       false,
       ['sign'],
     );
-    const signature = await crypto.subtle.sign(
-      'HMAC',
-      key,
-      new TextEncoder().encode(`admin-profile\n${firebaseUid}`),
-    );
-    return `profile-${base64Url(new Uint8Array(signature))}`;
+    return Promise.all(firebaseUids.map(async (firebaseUid) => {
+      const signature = await crypto.subtle.sign(
+        'HMAC',
+        key,
+        new TextEncoder().encode(`admin-profile\n${firebaseUid}`),
+      );
+      return `profile-${base64Url(new Uint8Array(signature))}`;
+    }));
   }
 
   private async recentError(
@@ -353,9 +356,7 @@ export class ProductObservabilityAdminAnalysisService {
         toDate,
       }),
     ]);
-    const profileSubjectIds = await Promise.all(
-      profiles.map((profile) => this.profileSubjectId(profile.id)),
-    );
+    const profileSubjectIds = await this.profileSubjectIds(profiles.map((profile) => profile.id));
 
     let users: ObservabilityAdminUserListItem[];
     if (enrichmentReady) {

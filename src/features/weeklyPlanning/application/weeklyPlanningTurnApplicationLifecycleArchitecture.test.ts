@@ -5,6 +5,10 @@ const applicationSource = readFileSync(
   new URL('./weeklyPlanningTurnApplicationCore.ts', import.meta.url),
   'utf8',
 );
+const v5CompositionSource = readFileSync(
+  new URL('./weeklyPlanningTurnApplication.ts', import.meta.url),
+  'utf8',
+);
 const runtimeGatewaySource = readFileSync(
   new URL('./weeklyPlanningTurnRuntimeGateway.ts', import.meta.url),
   'utf8',
@@ -30,6 +34,8 @@ describe('weekly planning turn application lifecycle architecture', () => {
     expect(applicationSource).toContain('services.outcomeLifecycle.discarded(');
     expect(applicationSource).toContain('services.outcomeLifecycle.failed(');
 
+    expect(applicationSource).not.toContain('weeklyPlanningRegisteredCandidateDomains');
+    expect(v5CompositionSource).toContain('candidateDomains: weeklyPlanningRegisteredCandidateDomains');
     expect(applicationSource).not.toContain('executeWeeklyPlanningTurn');
     expect(applicationSource).not.toContain('bindWeeklyPlanningStableV5RuntimeSessionScope');
     expect(applicationSource).not.toContain('createWeeklyPlanningTurnRequestContext');

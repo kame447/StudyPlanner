@@ -154,6 +154,13 @@ export interface ExplanationAnswer {
 
 export type AdviceAnswerDocument = ProposalAnswer | ClarificationAnswer | ExplanationAnswer;
 
+/** One key contract for provider projection and strict answer validation. */
+export const ADVICE_ANSWER_KEYS = {
+  proposal: ['schemaVersion', 'kind', 'userFacingAnswer', 'options', 'assumptions', 'overallUncertainty'],
+  clarification: ['schemaVersion', 'kind', 'userFacingAnswer', 'requestedMeaning', 'whyItMatters', 'allowedUnknown'],
+  explanation: ['schemaVersion', 'kind', 'userFacingAnswer', 'rationale', 'assumptionRefs', 'evidenceRefs', 'tradeoffs', 'historical'],
+} as const satisfies { [K in AdviceAnswerDocument['kind']]: readonly (keyof Extract<AdviceAnswerDocument, { kind: K }>)[] };
+
 export interface MaterialBinding {
   mentionKey: string;
   status: 'registered_material' | 'verified_catalog_material' | 'ambiguous' | 'unresolved_material';

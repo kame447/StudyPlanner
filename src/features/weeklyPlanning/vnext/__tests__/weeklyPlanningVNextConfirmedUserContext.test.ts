@@ -49,6 +49,20 @@ describe('confirmed user context selection', () => {
     expect(new TextEncoder().encode(JSON.stringify(matched)).byteLength).toBeLessThanOrEqual(VNEXT_CONFIRMED_USER_CONTEXT_MAX_BYTES);
   });
 
+  it('keeps wire projection identical to the previously prefiltered input across scope policies', () => {
+    for (const size of [20, 200]) {
+      const records = Array.from({ length: size }, (_, index) => record(`r${index}`, {
+        ownerId: index % 7 === 0 ? 'bob' : 'alice', origin: index % 5 === 0 ? 'ai_inferred' : 'user_confirmed',
+        status: index % 11 === 0 ? 'revoked' : 'active', kind: index % 3 === 0 ? 'concern' : 'study_goal',
+        label: index % 2 === 0 ? '数学' : '英語', value: index % 9 === 0 ? 'あ'.repeat(280) : null,
+      }));
+      const previouslyFiltered = records.filter(item => item.ownerId === 'alice' && item.origin === 'user_confirmed');
+      for (const keys of [[], [' 数学 '], ['英語'], ['不一致']]) {
+        expect(select(records, keys)).toEqual(select(previouslyFiltered, keys));
+      }
+    }
+  });
+
   it('never copies the original utterance and keeps the source identifiers', () => {
     const [item] = select([record('goal')])!.records;
     expect(JSON.stringify(item)).not.toContain(ORIGINAL);

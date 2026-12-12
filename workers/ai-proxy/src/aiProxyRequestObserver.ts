@@ -122,19 +122,13 @@ function resolvedChatOperation(payload: Record<string, unknown>): ObservedOperat
     model: typeof payload.model === 'string' ? payload.model : undefined,
   });
   if ('error' in resolution) return null;
-  const messages = Array.isArray(payload.messages)
-    ? payload.messages.filter(isRecord).map((message) => ({
-        role: typeof message.role === 'string' ? message.role : undefined,
-        content: typeof message.content === 'string' ? message.content : undefined,
-      }))
-    : [];
   return {
     operationKind: 'chat_completion',
     provider: 'openai',
     purpose,
     phase: resolveAiRequestPhase(
       typeof payload.purpose === 'string' ? payload.purpose : undefined,
-      messages,
+      payload.messages,
     ),
     model: resolution.model,
   };

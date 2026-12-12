@@ -85,6 +85,8 @@ describe('existing-format memory reads', () => {
     ['malformed JSON', '{unfinished'],
     ['empty stored string', ''],
     ['wrong owner', JSON.stringify(createEmptyUserPlanningContextSnapshotV1('other-owner'))],
+    ['duplicate record IDs', JSON.stringify({ ...createEmptyUserPlanningContextSnapshotV1(ownerId), records: [record(), record()] })],
+    ['wrong record owner', JSON.stringify({ ...createEmptyUserPlanningContextSnapshotV1(ownerId), records: [record(), record({ id: 'other', ownerId: 'other-owner' })] })],
     ['oversized snapshot', ' '.repeat(256 * 1024 + 1)],
   ])('preserves the original bytes on %s instead of deleting them', (_name, value) => {
     raw.set(key, value);
@@ -157,6 +159,7 @@ describe('existing-format memory reads', () => {
     await act(async () => { renderer = create(<UserPlanningContextProvider ownerId={ownerId}><Consumer /></UserPlanningContextProvider>); });
     expect(repository.initialize).not.toHaveBeenCalled();
     expect(repository.subscribe).not.toHaveBeenCalled();
+    expect(storage.getItem).toHaveBeenCalledTimes(1);
     expect(storage.setItem).not.toHaveBeenCalled();
     expect(storage.removeItem).not.toHaveBeenCalled();
     expect(renderer!.root.findByType('span').children.join('')).toBe('AIが覚えている情報を同期できませんでした。');
@@ -165,6 +168,7 @@ describe('existing-format memory reads', () => {
   it('still initializes a successfully read empty account', async () => {
     await act(async () => { renderer = create(<UserPlanningContextProvider ownerId={ownerId}><Consumer /></UserPlanningContextProvider>); });
     expect(repository.initialize).toHaveBeenCalledWith(ownerId, createEmptyUserPlanningContextSnapshotV1(ownerId));
+    expect(storage.getItem).toHaveBeenCalledTimes(2);
     expect(repository.subscribe).toHaveBeenCalledOnce();
     expect(renderer!.root.findByType('span').children.join('')).toBe('ready');
   });
@@ -269,6 +273,7 @@ describe('existing-format memory reads', () => {
     raw.set(key, JSON.stringify(snapshot));
     await act(async () => { renderer = create(<UserPlanningContextProvider ownerId={ownerId}><Consumer /></UserPlanningContextProvider>); });
     expect(repository.initialize).toHaveBeenCalledWith(ownerId, snapshot);
+    expect(storage.getItem).toHaveBeenCalledTimes(2);
     expect(renderer!.root.findByType('output').children.join('')).toBe('prior-concern');
     raw.set('studyplanner.userPlanningContext.next-owner', '{unfinished');
     await act(async () => { renderer!.update(<UserPlanningContextProvider ownerId="next-owner"><Consumer /></UserPlanningContextProvider>); });

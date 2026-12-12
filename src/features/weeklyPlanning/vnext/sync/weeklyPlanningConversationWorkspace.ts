@@ -140,17 +140,20 @@ export function createConversationWorkspace(ports: {
     if (existing.status === 'unavailable') throw new Error('chat-index-unavailable');
     const previous = existing.index;
     const byChat = new Map<string, AiPlanningChatRecord>(previous.chats.map(row => [row.id, row]));
-    const available = [...records.values()].filter(row => row.working !== null);
-    const availableChatIds = new Set(available.map(row => row.scope.chatId));
-    const deletedChatIds = new Set([...records.values()].filter(row => row.working === null).map(row => row.scope.chatId));
-    for (const chatId of deletedChatIds) if (!availableChatIds.has(chatId)) byChat.delete(chatId);
-    for (const row of available) {
-      const old = byChat.get(row.scope.chatId);
+    const available: ConversationLocalRecord[] = [];
+    const availableChatIds = new Set<string>();
+    const deletedChatIds = new Set<string>();
+    for (const row of records.values()) {
+      const { chatId, weekStartDate } = row.scope;
+      if (row.working === null) { deletedChatIds.add(chatId); continue; }
+      available.push(row); availableChatIds.add(chatId);
+      const old = byChat.get(chatId);
       const updatedAt = row.editedAt ?? row.confirmed?.updatedAt ?? ports.now();
       if (old && old.weekStartDate !== null && old.updatedAt > updatedAt) continue;
-      byChat.set(row.scope.chatId, { id: row.scope.chatId, title: row.working!.title,
-        createdAt: old?.createdAt ?? updatedAt, updatedAt, weekStartDate: row.scope.weekStartDate });
+      byChat.set(chatId, { id: chatId, title: row.working.title,
+        createdAt: old?.createdAt ?? updatedAt, updatedAt, weekStartDate });
     }
+    for (const chatId of deletedChatIds) if (!availableChatIds.has(chatId)) byChat.delete(chatId);
     // A fresh device's sole placeholder can yield to restored history. A blank
     // selected alongside existing chats is a local navigation decision, not a
     // shared record to prune or replace on every reconciliation.
@@ -167,17 +170,18 @@ export function createConversationWorkspace(ports: {
         } else byChat.delete(candidate.id);
       }
     }
-    const chats = [...byChat.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    // The index writer owns ordering and fallback for a missing active ID.
+    const chats = [...byChat.values()];
     if (!chats.length) {
       const blank = createAiPlanningChat({ version: 1, activeChatId: '', chats: [] }).index;
       if (!saveAiPlanningChatIndex(ports.ownerId, blank)) throw new Error('chat-index-write-failed');
       return;
     }
-    const previousRecord = previous.chats.find(row => row.id === previous.activeChatId);
-    const activeHasContent = available.some(row => row.scope.chatId === previous.activeChatId
-      && JSON.parse(row.working!.ui).payload.state.messages.length > 0);
-    const activeChatId = byChat.has(previous.activeChatId) && (activeHasContent || selectedLocalBlank)
-      ? previous.activeChatId : available.find(row => JSON.parse(row.working!.ui).payload.state.messages.length > 0)?.scope.chatId ?? previousRecord?.id ?? chats[0].id;
+    const hasContent = (row: ConversationLocalRecord) => JSON.parse(row.working!.ui).payload.state.messages.length > 0;
+    const activeHasContent = available.some(row => row.scope.chatId === previous.activeChatId && hasContent(row));
+    // Both an available active chat and a retained blank are present in byChat.
+    const activeChatId = activeHasContent || selectedLocalBlank
+      ? previous.activeChatId : available.find(row => row.scope.chatId !== previous.activeChatId && hasContent(row))?.scope.chatId ?? previous.activeChatId;
     if (!saveAiPlanningChatIndex(ports.ownerId, { version: 1, activeChatId, chats })) throw new Error('chat-index-write-failed');
   }
   function report(error: unknown) {
