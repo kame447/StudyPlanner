@@ -85,6 +85,8 @@ describe('existing-format memory reads', () => {
     ['malformed JSON', '{unfinished'],
     ['empty stored string', ''],
     ['wrong owner', JSON.stringify(createEmptyUserPlanningContextSnapshotV1('other-owner'))],
+    ['unknown snapshot key', JSON.stringify({ ...createEmptyUserPlanningContextSnapshotV1(ownerId), extra: true })],
+    ['unknown record key', JSON.stringify({ ...createEmptyUserPlanningContextSnapshotV1(ownerId), records: [{ ...record(), extra: true }] })],
     ['duplicate record IDs', JSON.stringify({ ...createEmptyUserPlanningContextSnapshotV1(ownerId), records: [record(), record()] })],
     ['wrong record owner', JSON.stringify({ ...createEmptyUserPlanningContextSnapshotV1(ownerId), records: [record(), record({ id: 'other', ownerId: 'other-owner' })] })],
     ['oversized snapshot', ' '.repeat(256 * 1024 + 1)],
