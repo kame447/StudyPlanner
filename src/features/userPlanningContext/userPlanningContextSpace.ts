@@ -339,10 +339,14 @@ export function userPlanningContextRecordIdentityV1(params: {
   value: string | null;
   dateExpression: string | null;
 }): string {
-  return [
-    userPlanningContextDurableKeyV1(params),
-    recordIdentityValue(params),
-  ].join('|');
+  return recordIdentityFromDurableKey(userPlanningContextDurableKeyV1(params), params);
+}
+
+function recordIdentityFromDurableKey(
+  durableKey: string,
+  params: Parameters<typeof recordIdentityValue>[0],
+): string {
+  return [durableKey, recordIdentityValue(params)].join('|');
 }
 
 function retentionPriority(record: UserPlanningContextRecordV1): number {
@@ -355,16 +359,23 @@ function retentionPriority(record: UserPlanningContextRecordV1): number {
  * take the available slots before inferred records; within each authority
  * level the newest records win. The returned order remains newest first.
  */
-export function retainUserPlanningContextRecordsV1(
+function selectRetainedUserPlanningContextEntries(
   records: Iterable<UserPlanningContextRecordV1>,
-): UserPlanningContextRecordV1[] {
-  type RankedRecord = { record: UserPlanningContextRecordV1; priority: number; time: number };
+) {
+  type RankedRecord = {
+    record: UserPlanningContextRecordV1;
+    identity: string;
+    durableKey: string;
+    priority: number;
+    time: number;
+  };
   const compareRetention = (left: RankedRecord, right: RankedRecord) =>
     right.priority - left.priority || right.time - left.time;
   const byIdentity = new Map<string, RankedRecord>();
   for (const record of records) {
-    const identity = userPlanningContextRecordIdentityV1(record);
-    const ranked = { record, priority: retentionPriority(record), time: Date.parse(record.recordedAt) };
+    const durableKey = userPlanningContextDurableKeyV1(record);
+    const identity = recordIdentityFromDurableKey(durableKey, record);
+    const ranked = { record, identity, durableKey, priority: retentionPriority(record), time: Date.parse(record.recordedAt) };
     const previous = byIdentity.get(identity);
     if (!previous || compareRetention(previous, ranked) >= 0) {
       byIdentity.set(identity, ranked);
@@ -373,18 +384,23 @@ export function retainUserPlanningContextRecordsV1(
   return [...byIdentity.values()]
     .sort(compareRetention)
     .slice(0, MAX_CONTEXT_RECORDS)
-    .sort((left, right) => right.time - left.time)
-    .map(({ record }) => ({ ...record }));
+    .sort((left, right) => right.time - left.time);
+}
+
+export function retainUserPlanningContextRecordsV1(
+  records: Iterable<UserPlanningContextRecordV1>,
+): UserPlanningContextRecordV1[] {
+  return selectRetainedUserPlanningContextEntries(records).map(({ record }) => ({ ...record }));
 }
 
 /** Shared local/cloud admission index; confirmed records and tombstones protect their durable key. */
 export function indexRetainedUserPlanningContextRecordsV1(records: Iterable<UserPlanningContextRecordV1>) {
   const byIdentity = new Map<string, UserPlanningContextRecordV1>();
   const protectedDurableKeys = new Set<string>();
-  for (const record of retainUserPlanningContextRecordsV1(records)) {
-    byIdentity.set(userPlanningContextRecordIdentityV1(record), record);
+  for (const { record, identity, durableKey } of selectRetainedUserPlanningContextEntries(records)) {
+    byIdentity.set(identity, { ...record });
     if (record.status === 'revoked' || record.origin === 'user_confirmed') {
-      protectedDurableKeys.add(userPlanningContextDurableKeyV1(record));
+      protectedDurableKeys.add(durableKey);
     }
   }
   return { byIdentity, protectedDurableKeys };

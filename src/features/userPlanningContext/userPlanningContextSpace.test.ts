@@ -6,6 +6,7 @@ import {
   finalizeStagedUserPlanningContextV1,
   hasStagedUserPlanningContextV1,
   hydrateUserPlanningContextSnapshotV1,
+  indexRetainedUserPlanningContextRecordsV1,
   resetUserPlanningContextRuntimeForTestV1,
   rollbackFinalizedUserPlanningContextV1,
   stageUserPlanningContextFactsV1,
@@ -47,6 +48,22 @@ beforeEach(() => {
 });
 
 describe('UserPlanningContextSpace', () => {
+  it('indexes only the retained records with their canonical identity and independent copies', () => {
+    const confirmed = storedRecord({ id: 'confirmed', label: '数\u200B学', origin: 'user_confirmed' });
+    const inferred = storedRecord({ id: 'inferred', recordedAt: '2026-08-08T08:00:00.000Z' });
+    const revoked = storedRecord({ id: 'revoked', label: '英語', value: null, status: 'revoked',
+      recordedAt: '2026-08-09T08:00:00.000Z' });
+    const indexed = indexRetainedUserPlanningContextRecordsV1([confirmed, inferred, revoked]);
+
+    expect([...indexed.byIdentity.entries()]).toEqual([
+      ['concern|英語|', revoked],
+      ['concern|数学|苦手', confirmed],
+    ]);
+    expect([...indexed.protectedDurableKeys]).toEqual(['concern|英語', 'concern|数学']);
+    expect(indexed.byIdentity.get('concern|数学|苦手')).not.toBe(confirmed);
+    expect(indexed.byIdentity.get('concern|英語|')).not.toBe(revoked);
+  });
+
   it('stages goal events and concerns and commits them only on finalize', () => {
     stageUserPlanningContextFactsV1({
       ownerId: OWNER_A,
