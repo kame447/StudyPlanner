@@ -599,6 +599,7 @@ function rateLimitResponse(
   request: Request,
   env: Env,
   result: AiQuotaCheckResult,
+  extraHeaders: Record<string, string> = {},
 ): Response {
   const retryAfterSeconds = Math.max(1, Math.ceil(result.retryAfterSeconds));
   return jsonResponse(
@@ -606,7 +607,7 @@ function rateLimitResponse(
     env,
     429,
     { error: 'AI rate limit exceeded.', retryAfterSeconds },
-    { 'Retry-After': String(retryAfterSeconds) },
+    { 'Retry-After': String(retryAfterSeconds), ...extraHeaders },
   );
 }
 
@@ -622,17 +623,26 @@ export async function enforceQuota(
   return uidResult.allowed ? null : rateLimitResponse(request, env, uidResult);
 }
 
-/** Storage admission has its own counters; it never consumes the model-call budget. */
-export async function enforceDurableTurnAdmission(request: Request, env: Env, uid: string): Promise<Response | null> {
-  const minute = getMinuteWindow(Date.now());
-  const day = getDailyWindow(Date.now());
-  for (const [subject, key, rules] of [
-    ['ip', clientIp(request), [{ name: 'turn_acceptance:ip:minute', limit: IP_MINUTE_LIMIT, ...minute }]],
-    ['uid', uid, [{ name: 'turn_acceptance:uid:minute', limit: CHAT_UID_MINUTE_LIMIT, ...minute },
-      { name: 'turn_acceptance:uid:day', limit: CHAT_UID_DAY_LIMIT, ...day }]],
-  ] as const) {
+/** Storage budgets are independent of model calls and of one another. */
+export async function enforceDurableTurnQuota(
+  request: Request, env: Env, uid: string, operation: 'acceptance' | 'status' | 'cancel',
+): Promise<Response | null> {
+  const now = Date.now();
+  const minute = getMinuteWindow(now);
+  const day = getDailyWindow(now);
+  // A healthy 2 s poll needs at most 30 reads/min per tab. Leave room for concurrent clients.
+  const uidLimit = operation === 'status' ? 120 : CHAT_UID_MINUTE_LIMIT;
+  const ipLimit = operation === 'status' ? 600 : IP_MINUTE_LIMIT;
+  const checks = [
+    ['ip', clientIp(request), [{ name: `turn_${operation}:ip:minute`, limit: ipLimit, ...minute }]],
+    ['uid', uid, [{ name: `turn_${operation}:uid:minute`, limit: uidLimit, ...minute },
+      ...(operation === 'acceptance' ? [{ name: 'turn_acceptance:uid:day', limit: CHAT_UID_DAY_LIMIT, ...day }] : [])]],
+  ] as const;
+  // A caller already at their recovery limit should not use the shared allowance for their network.
+  const orderedChecks = operation === 'acceptance' ? checks : [checks[1], checks[0]];
+  for (const [subject, key, rules] of orderedChecks) {
     const result = await env.AI_QUOTA.getByName(quotaSubjectName(subject, key)).checkAndConsume({ rules: [...rules] });
-    if (!result.allowed) return rateLimitResponse(request, env, result);
+    if (!result.allowed) return rateLimitResponse(request, env, result, { 'Access-Control-Expose-Headers': 'Retry-After' });
   }
   return null;
 }

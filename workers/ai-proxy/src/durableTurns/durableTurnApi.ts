@@ -1,4 +1,4 @@
-import { requireFirebaseSession, enforceDurableTurnAdmission, type AiProxyWorkerEnv } from '../worker';
+import { requireFirebaseSession, enforceDurableTurnQuota, type AiProxyWorkerEnv } from '../worker';
 import { DURABLE_TURN_LIMITS } from './durableTurnJob';
 import { decodeDurableTurnInput } from './durableTurnInput';
 import type { WeeklyPlanningTurnDurableObject } from './weeklyPlanningTurnDurableObject';
@@ -34,7 +34,7 @@ export async function handleDurableTurnApi(request: Request, env: DurableTurnApi
       if (!conversationId || conversationId.length > 256 || !requestId || requestId.length > 256
         || !query.has('baseRevision') || !query.has('startedAt') || !Number.isSafeInteger(baseRevision) || baseRevision < 0
         || !Number.isSafeInteger(startedAt)) return respond(400, { error: 'invalid_input' });
-      const quota = await enforceDurableTurnAdmission(request, env, session.uid); if (quota) return quota;
+      const quota = await enforceDurableTurnQuota(request, env, session.uid, 'cancel'); if (quota) return quota;
       const result = await env.AI_TURNS.getByName(JSON.stringify([session.uid, conversationId]))
         .cancel({ ownerId: session.uid, conversationId, requestId, baseRevision, startedAt });
       return result ? respond(200, result) : respond(404, { error: 'turn_not_found' });
@@ -53,8 +53,8 @@ export async function handleDurableTurnApi(request: Request, env: DurableTurnApi
       input.sourceIp = request.headers.get('CF-Connecting-IP')?.trim()
         || request.headers.get('True-Client-IP')?.trim()
         || request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() || 'unknown';
-      // Bound new acceptance/storage load with independent spam counters. GET never consumes quota.
-      const quota = await enforceDurableTurnAdmission(request, env, session.uid); if (quota) return quota;
+      // Bound acceptance before accessing storage without charging polling or model calls.
+      const quota = await enforceDurableTurnQuota(request, env, session.uid, 'acceptance'); if (quota) return quota;
       const stub = env.AI_TURNS.getByName(JSON.stringify([session.uid, input.conversationId]));
       const accepted = await stub.accept(input);
       return accepted.accepted ? respond(202, accepted.value) : respond(409, { error: accepted.error });
@@ -62,6 +62,7 @@ export async function handleDurableTurnApi(request: Request, env: DurableTurnApi
     const query = new URL(request.url).searchParams;
     const conversationId = query.get('conversationId'); const requestId = query.get('requestId');
     if (!conversationId || conversationId.length > 256 || !requestId || requestId.length > 256) return respond(400, { error: 'invalid_input' });
+    const quota = await enforceDurableTurnQuota(request, env, session.uid, 'status'); if (quota) return quota;
     const stub = env.AI_TURNS.getByName(JSON.stringify([session.uid, conversationId]));
     const result = await stub.status({ ownerId: session.uid, conversationId, requestId });
     return result ? respond(200, result) : respond(404, { error: 'turn_not_found' });
