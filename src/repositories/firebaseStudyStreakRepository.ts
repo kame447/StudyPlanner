@@ -73,7 +73,7 @@ export function createFirebaseStudyStreakRepository(db: Firestore, receipt?: Con
       const sequence = ++requestSequence;
       pendingRead = null;
       const confirmation = (async () => {
-        const shared = failedGeneration !== generation && !options?.refresh && options?.hint ? receipt?.read(userId, options.hint, day) : null;
+        const shared = failedGeneration !== generation && !options?.refresh && hint !== null ? receipt?.read(userId, hint, day) : null;
         const reusable = shared ?? (cache?.userId === userId && hint !== null && cache.hint === hint
           && cache.day === day && cache.generation === generation && !options?.refresh ? cache.history : null);
         const epoch = reusable ? historyEpoch : ++historyEpoch;
