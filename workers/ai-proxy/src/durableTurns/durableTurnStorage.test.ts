@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { DURABLE_TURN_LIMITS, type DurableTurnRecord } from './durableTurnJob';
+import { describe, expect, it, vi } from 'vitest';
+import { DURABLE_TURN_LIMITS, DurableTurnJob, type DurableTurnRecord } from './durableTurnJob';
 import { encodeDurableTurnRecord, MAX_DURABLE_TURN_VALUE_BYTES, createDurableTurnStorage } from './durableTurnStorage';
 
 const base: DurableTurnRecord = {
@@ -42,6 +42,21 @@ describe('SQLite Durable Object turn field storage', () => {
     await adapter.write(final, 10); expect(await adapter.read()).toEqual(final);
     expect([...data.keys()].sort()).toEqual(['turn:meta', 'turn:output']); expect(alarm).toBe(10);
     await adapter.write({ ...base, status: 'expired' }); expect([...data.keys()]).toEqual(['turn:meta']);
+  });
+  it('polls the committed status and result without fetching the original input or provider journal', async () => {
+    let data = new Map<string, string>(Object.entries(encodeDurableTurnRecord({ ...base, expiresAt: 100,
+      payload: 'synthetic input', journal: [{ fingerprint: 'f', status: 'completed', response: 'synthetic intermediate output' }],
+    })));
+    const get = vi.fn(async (keys: string[]) => new Map(keys.filter((key) => data.has(key)).map((key) => [key, data.get(key)!])));
+    const job = new DurableTurnJob(createDurableTurnStorage({ get } as unknown as DurableObjectStorage), () => 10);
+
+    expect(await job.status(base.identity)).toStrictEqual({ identity: base.identity, expiresAt: 100, status: 'running' });
+    expect(get.mock.calls).toEqual([[['turn:meta', 'turn:output']]]);
+
+    get.mockClear();
+    data = new Map(Object.entries(encodeDurableTurnRecord({ ...base, expiresAt: 100, status: 'completed', result: '完成した返信' })));
+    expect(await job.status(base.identity)).toStrictEqual({ identity: base.identity, expiresAt: 100, status: 'completed', result: '完成した返信' });
+    expect(get.mock.calls).toEqual([[['turn:meta', 'turn:output']]]);
   });
   it('removes only its own turn keys', async () => {
     const data = new Map<string, string>([['turn:meta', '{}'], ['turn:input', 'x'], ['turn:dispatch:0', '{}'], ['other', 'keep']]);
