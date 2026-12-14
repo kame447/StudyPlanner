@@ -1,0 +1,59 @@
+/*
+ * Only the route body participates in primary-tab navigation. The root
+ * snapshot would also capture the persistent header, navigation and overlays.
+ */
+html[data-primary-page-slide] {
+  view-transition-name: none;
+}
+
+html[data-primary-page-slide]
+  .app-shell:not([hidden]) > main:not([data-primary-slide-live]) {
+  view-transition-name: laplans-primary-page;
+}
+
+/* Keep the stationary body window between the actual header and bottom nav. */
+html[data-primary-page-slide]::view-transition {
+  pointer-events: none;
+  overflow: clip;
+  clip-path: inset(var(--primary-page-slide-top) 0 var(--primary-page-slide-bottom) 0);
+}
+
+html[data-primary-page-slide]::view-transition-group(laplans-primary-page) {
+  animation: none;
+  overflow: clip;
+}
+
+/* Contain the arriving, interactive page rather than extend the scroll area. */
+html[data-primary-page-slide] .app-shell {
+  overflow-x: clip;
+}
+
+html[data-primary-page-slide]::view-transition-old(laplans-primary-page) {
+  mix-blend-mode: normal;
+  opacity: 1;
+  animation: var(--primary-page-slide-duration) cubic-bezier(.34, .08, .32, 1) both;
+}
+html[data-primary-page-slide='right']::view-transition-old(laplans-primary-page) {
+  animation-name: laplans-primary-page-out-left;
+}
+html[data-primary-page-slide='left']::view-transition-old(laplans-primary-page) {
+  animation-name: laplans-primary-page-out-right;
+}
+@keyframes laplans-primary-page-out-left {
+  from { translate: 0; }
+  to { translate: -100%; }
+}
+@keyframes laplans-primary-page-out-right {
+  from { translate: 0; }
+  to { translate: 100%; }
+}
+
+/* A primary navigation already supplies its own handoff. Do not let the
+ * nested entry fade blend in a transparent body snapshot. Leave the initial
+ * Home, secondary schedule views, skeletons and overlays on their old paths.
+ */
+.app-shell:not([hidden]) > main.home-main[data-primary-route-opaque] > .home-dashboard:not([data-initial-layout-pending]),
+.app-shell:not([hidden]) > main.home-main[data-primary-route-opaque] > .ai-planning-view-shell-v2:not([hidden]) > .ai-planning-view:not([hidden]),
+.app-shell:not([hidden]) > main[data-primary-route-opaque] > :is(.schedule-month-view, .bookshelf-view, .timetable-view) {
+  animation-name: none;
+}

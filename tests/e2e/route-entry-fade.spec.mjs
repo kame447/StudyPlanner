@@ -16,7 +16,7 @@ const nav = (page, name) => page.getByRole('navigation', { name: '主要ナビ�
 for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280, level: 'standard' },
   { width: 390, level: 'reduced' }, { width: 390, level: 'off' }]) {
   for (const scenario of ['route entries and retained state', 'rapid navigation and overlays']) {
-  test(`primary body fade ${width}px ${level}: ${scenario}`, async ({ page }, testInfo) => {
+  test(`route body entry ${width}px ${level}: ${scenario}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     await page.emulateMedia({ reducedMotion: level === 'reduced' ? 'reduce' : 'no-preference' });
     await page.addInitScript(({ today, level, roots }) => {
@@ -59,6 +59,16 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           const node = document.querySelector(selector);
           if (!node?.getClientRects().length) continue;
           const style = getComputedStyle(node), rect = node.getBoundingClientRect();
+          // The real primary route can slide now. Verify that its local
+          // layout is still stable by removing only the ancestor's measured
+          // horizontal motion. Keep the screen coordinate as evidence.
+          const live = node.closest('main[data-primary-slide-live]');
+          // Sample the live ancestor and body in the same coordinate space.
+          // WebKit can report computed animation values from a different
+          // compositor tick; use layout offsets for the unmoved ancestor.
+          const parentX = live ? live.getBoundingClientRect().x - (live.offsetLeft
+            + (live.offsetParent?.getBoundingClientRect().x ?? -window.scrollX)
+            + (live.offsetParent?.clientLeft ?? 0)) : 0;
           const chrome = ['.app-shell', '.primary-app-header', '.primary-bottom-nav'].map(selector => {
             const el = document.querySelector(selector); if (!el) return null;
             const s = getComputedStyle(el), r = el.getBoundingClientRect(), matrix = new DOMMatrixReadOnly(s.transform);
@@ -66,7 +76,7 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           });
           samples.push({ phase, route, id: id(node), t: performance.now(), opacity: Number(style.opacity), transform: style.transform,
             overlayOpen: Boolean(node.querySelector('.ai-chat-drawer-layer')), visible: node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }), pending: node.hasAttribute('data-initial-layout-pending'),
-            x: rect.x, y: rect.y, width: rect.width, chrome,
+            x: rect.x - parentX, screenX: rect.x, parentX, y: rect.y, width: rect.width, chrome,
             // Root stability does not imply stationary descendants. Keep these
             // observations separate: schedule CRUD/period motion is unchanged.
             descendants: ['month', 'week', 'day'].includes(route) ? [...node.querySelectorAll('[data-motion-key]')].map(child => {
@@ -87,14 +97,23 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       await expect(body).toBeVisible();
       await expect(body).not.toHaveAttribute('data-initial-layout-pending');
       const css = await body.evaluate(node => { const s = getComputedStyle(node); return { name: s.animationName, duration: s.animationDuration, delay: s.animationDelay, fill: s.animationFillMode }; });
-      expect(css).toEqual({ name: 'ui-surface-fade', duration: level === 'off' ? '0s' : level === 'reduced' ? '0.12s' : '0.3s', delay: '0s', fill: 'backwards' });
+      const opaque = phase !== 'initial' && ['home', 'month', 'bookshelf', 'timetable', 'ai'].includes(route);
+      if (opaque) {
+        await expect(body.locator('xpath=ancestor::main')).toHaveAttribute('data-primary-route-opaque', '');
+        expect(css.name).toBe('none');
+      } else {
+        expect(css).toEqual({ name: 'ui-surface-fade', duration: level === 'off' ? '0s' : level === 'reduced' ? '0.12s' : '0.3s', delay: '0s', fill: 'backwards' });
+      }
       // Only completion is awaited here; the recorder has already captured from
       // before the click, including transparent/partial-opacity entry frames.
       await expect.poll(() => body.evaluate(node => node.getAnimations().filter(a => a.animationName === 'ui-surface-fade').length)).toBe(0);
       await expect(body).toHaveCSS('opacity', '1');
       await expect.poll(() => page.evaluate(({ route, phase }) => window.__entryFade.samples.filter(s => s.route === route && s.phase === phase && s.visible && !s.pending).length, { route, phase })).toBeGreaterThan(0);
       const data = await page.evaluate(({ route, phase }) => ({ samples: window.__entryFade.samples.filter(s => s.route === route && s.phase === phase), entries: window.__entryFade.entries.filter(e => e.route === route && e.phase === phase) }), { route, phase });
-      if (level !== 'off') {
+      if (opaque) {
+        expect(data.entries).toHaveLength(0);
+        expect(data.samples.filter(s => !s.pending).every(s => s.opacity === 1)).toBe(true);
+      } else if (level !== 'off') {
         expect(data.entries).toHaveLength(1);
         expect(data.entries[0].declaredKeyframes.length).toBeGreaterThan(0);
         for (const rule of data.entries[0].declaredKeyframes) {
@@ -151,7 +170,9 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       await page.evaluate(() => window.__entryFade.arm('rapid'));
       await nav(page, '時間割').click();
       await nav(page, 'AI計画').click();
-      await nav(page, 'ホーム').click();
+      // WebKit may not focus buttons on pointer clicks. Test focus retention
+      // through native keyboard activation without dropping the rapid clicks.
+      await nav(page, 'ホーム').press('Enter');
       await expect(nav(page, 'ホーム')).toHaveAttribute('aria-current', 'page');
       await expect(nav(page, 'ホーム')).toBeFocused();
       await expect(page.getByRole('navigation', { name: '主要ナビゲーション' }).locator('[aria-current="page"]')).toHaveCount(1);

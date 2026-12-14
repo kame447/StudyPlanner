@@ -198,7 +198,6 @@
 }
 
 .primary-bottom-nav button.active .primary-nav-accent-plate {
-  transform: translate(-50%, calc(-50% + var(--primary-nav-selected-glyph-lift) * var(--motion-spatial)));
   /* The white outline needs an opaque background on the very first frame.
      Expand the incoming plate at full contrast; only the departing plate fades. */
   opacity: 1;

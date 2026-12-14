@@ -94,6 +94,9 @@ async function openDaySchedule(browser) {
   if ((await dayTab.getAttribute('aria-selected')) !== 'true') {
     await dayTab.click();
   }
+  // CDP below sends single physical coordinates and does not track an
+  // element as it slides. Finish page entry before driving a hold gesture.
+  await expect(page.locator('html')).not.toHaveAttribute('data-primary-page-slide', /.+/);
   const session = await enableTouch(page);
   return { context, page, session };
 }

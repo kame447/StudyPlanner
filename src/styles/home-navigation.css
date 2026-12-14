@@ -40,17 +40,6 @@
   font-size: var(--home-nav-label-size);
 }
 
-.home-nav-active-circle {
-  width: var(--home-nav-active-size);
-  height: var(--home-nav-active-size);
-  margin-top: -16px;
-}
-
-.home-nav-active-circle svg {
-  width: var(--home-nav-active-icon-size);
-  height: var(--home-nav-active-icon-size);
-}
-
 @media (max-height: 760px) {
   .app-shell.home-app-shell {
     --home-nav-height: 68px;
@@ -68,10 +57,6 @@
   .home-bottom-nav,
   .home-dashboard-default .home-bottom-nav {
     padding-top: 6px;
-  }
-
-  .home-nav-active-circle {
-    margin-top: -14px;
   }
 }
 

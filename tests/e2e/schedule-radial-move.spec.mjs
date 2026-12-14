@@ -1,4 +1,5 @@
 import { E2E_TODAY, expect, newFixedClockContext, test } from './support/fixed-clock.mjs';
+import { waitForPrimaryPageSlideToSettle } from './support/primary-page-layout.mjs';
 
 // Radial 移動 lifts the event into a direct drag mode, long-press timing is
 // quick (~170ms); the held finger selects before release. Edit/Complete enter
@@ -44,6 +45,7 @@ async function openSchedule(browser, { mobile, tab }) {
   await expect(page.locator('.schedule-workspace-shell')).toBeVisible();
   const tabButton = page.getByRole('tab', { name: tab, exact: true });
   if ((await tabButton.getAttribute('aria-selected')) !== 'true') await tabButton.click();
+  await waitForPrimaryPageSlideToSettle(page);
   let session = null;
   if (mobile) {
     session = await context.newCDPSession(page);
