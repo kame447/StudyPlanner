@@ -57,6 +57,8 @@ async function openPrimarySurface(page, label) {
 }
 
 async function readChromeMetrics(page) {
+  await expect.poll(() => page.locator('.primary-bottom-nav button.active .primary-nav-accent-plate')
+    .evaluate(plate => plate.closest('nav').getAnimations({ subtree: true }).length)).toBe(0);
   return page.evaluate(() => {
     const wrapper = document.querySelector('.primary-app-header');
     const header = wrapper?.querySelector('.home-topbar');
@@ -73,7 +75,8 @@ async function readChromeMetrics(page) {
     const date = header.querySelector('.home-date-display');
     const actions = header.querySelector('.home-top-actions');
     const iconButton = header.querySelector('.home-icon-button');
-    const activeCircle = nav.querySelector('.home-nav-active-circle');
+    const activeButton = nav.querySelector('button.active');
+    const activePlate = activeButton?.querySelector('.primary-nav-accent-plate');
     const navButton = [...nav.querySelectorAll('button')]
       .find((button) => !button.classList.contains('active')) ?? null;
     const navIcon = navButton?.querySelector('svg');
@@ -107,7 +110,7 @@ async function readChromeMetrics(page) {
     const headerStyle = getComputedStyle(header);
     const navStyle = getComputedStyle(nav);
     const iconStyle = iconButton instanceof Element ? getComputedStyle(iconButton) : null;
-    const activeStyle = activeCircle instanceof Element ? getComputedStyle(activeCircle) : null;
+    const activeStyle = activePlate instanceof Element ? getComputedStyle(activePlate) : null;
     const navIconStyle = navIcon instanceof Element ? getComputedStyle(navIcon) : null;
     const navLabelStyle = navLabel instanceof Element ? getComputedStyle(navLabel) : null;
 
@@ -119,8 +122,11 @@ async function readChromeMetrics(page) {
       actions: rect(actions),
       iconButton: rect(iconButton),
       nav: rect(nav),
-      navButtonWidths: [...nav.querySelectorAll('button')].map(button => button.getBoundingClientRect().width),
-      activeCircle: rect(activeCircle),
+      navButtons: [...nav.querySelectorAll('button')].map(button => ({
+        box: rect(button), label: rect(button.querySelector('.primary-nav-label')),
+      })),
+      activePlate: rect(activePlate),
+      activeButton: rect(activeButton),
       headerGrid: headerStyle.gridTemplateColumns,
       headerGap: px(headerStyle.columnGap),
       navPaddingTop: px(navStyle.paddingTop),
@@ -181,10 +187,27 @@ function expectChromeToMatchHome(actual, home) {
   expectRectToMatch(actual.actions, home.actions, ['width', 'height']);
   expectRectToMatch(actual.iconButton, home.iconButton, ['width', 'height']);
   expectRectToMatch(actual.nav, home.nav, ['x', 'y', 'width', 'height']);
-  actual.navButtonWidths.forEach((width, index) => {
-    expect(Math.abs(width - home.navButtonWidths[index]), `nav button ${index} width`).toBeLessThanOrEqual(1);
-  });
-  expectRectToMatch(actual.activeCircle, home.activeCircle, ['width', 'height']);
+  // Selection deliberately reallocates the grid inside fixed outer chrome.
+  // Labels and full real hit areas remain inside every cell on every page.
+  for (const { nav, navButtons } of [actual, home]) for (const [i, { box, label }] of navButtons.entries()) {
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(label.x).toBeGreaterThanOrEqual(box.x - 1);
+    expect(label.right).toBeLessThanOrEqual(box.right + 1);
+    expect(box.x).toBeGreaterThanOrEqual(nav.x - 1);
+    expect(box.right).toBeLessThanOrEqual(nav.right + 1);
+    if (i > 0) expect(Math.abs(box.x - navButtons[i - 1].box.right)).toBeLessThanOrEqual(1);
+  }
+  expectRectToMatch(actual.activePlate, home.activePlate, ['height']);
+  // The new accent occupies a constant share of its own tap target. With
+  // enlarged text, Japanese labels can make different buttons unequal.
+  for (const metrics of [actual, home]) {
+    const { activePlate, activeButton } = metrics;
+    expect(activeButton).not.toBeNull();
+    expect(activePlate).not.toBeNull();
+    expect(Math.abs(activePlate.width - activeButton.width * (metrics.viewportWidth >= 700 ? 0.62 : 0.94))).toBeLessThanOrEqual(1);
+    expect(Math.abs(activePlate.x + activePlate.width / 2 - activeButton.x - activeButton.width / 2)).toBeLessThanOrEqual(1);
+  }
 
   expect(actual.headerGrid).toBe(home.headerGrid);
   expect(Math.abs(actual.headerGap - home.headerGap)).toBeLessThanOrEqual(0.25);
