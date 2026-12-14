@@ -17,7 +17,27 @@ async function signIn(page) {
   await page.locator('.primary-bottom-nav').getByRole('button', { name: 'AI計画', exact: true }).click();
   await expect(page.locator('.ai-planning-view')).toBeVisible();
 }
-const sync = page => page.locator('.ai-planning-sync');
+// Visible controls live only in Settings; route-independent controller
+// assertions read the nonvisual state marker on the mounted planner.
+const sync = page => page.locator('.ai-planning-view-shell-v2');
+const stateAttribute = 'data-conversation-sync-state';
+const settings = page => page.getByRole('main', { name: 'アプリ設定' });
+async function openSyncSettings(page) {
+  if (!await settings(page).isVisible()) await page.getByRole('button', { name: 'メニューを開く', exact: true }).click();
+  const card = settings(page).getByRole('region', { name: 'AI会話の同期' });
+  await expect(card).toBeVisible();
+  return card;
+}
+async function closeSyncSettings(page) {
+  await settings(page).getByRole('button', { name: '戻る', exact: true }).click();
+  await expect(settings(page)).toBeHidden();
+  await expect(page.locator('.ai-planning-view')).toBeVisible();
+}
+async function useSyncAction(page, name, options) {
+  const card = await openSyncSettings(page);
+  try { await card.getByRole('button', { name }).click(options); }
+  finally { await closeSyncSettings(page); }
+}
 async function message(page, text) {
   await page.locator('.ai-planning-composer textarea').fill(text);
   await page.getByRole('button', { name: '送信', exact: true }).click();
@@ -68,16 +88,18 @@ async function inspect(page) {
 test('default-on UI restores across independent devices and reloads without implicit Plan/Actual save', async ({ page, browser, request }, testInfo) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await signIn(page);
-  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+  await expect(sync(page)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
+  await expect(page.locator('.ai-planning-composer').getByText('同期済み', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '会話を更新', exact: true })).toHaveCount(0);
   // An empty synced chat intentionally has no persisted week. Select a future day
   // through the actual UI instead of requiring a saved conversation before its first turn.
   const tomorrow = await page.evaluate(() => new Date(Date.now() + 33 * 3600_000).toISOString().slice(0, 10));
   await openScheduleDay(page, tomorrow);
   await openAiPlanning(page);
-  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+  await expect(sync(page)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
   await message(page, '数学を60分、この条件で予定を作ってください。'); await completePlan(request);
   await expect(page.locator('.ai-planning-plan-card')).toBeVisible();
-  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+  await expect(sync(page)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
   const a = await inspect(page);
   expect(a.rows).toHaveLength(1); expect(a.rows[0].pending).toBeNull();
   expect(JSON.parse(a.rows[0].working.core).vnext.state.graph.tasks[0].title).toBe('数学');
@@ -90,7 +112,7 @@ test('default-on UI restores across independent devices and reloads without impl
   try {
     const other = await second.newPage(); other.on('pageerror', error => errors.push(error.message));
     await signIn(other);
-    await expect(sync(other)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+    await expect(sync(other)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
     await expect(other.locator('.ai-planning-message-row.user .ai-planning-bubble')).toContainText('数学を60分');
     await expect(other.locator('.ai-planning-plan-card')).toBeVisible();
     const b = await inspect(other);
@@ -101,21 +123,21 @@ test('default-on UI restores across independent devices and reloads without impl
     // The account bootstrap may remount the older tab, so either tab can hold the lease.
     // The invariant is exactly one writable replica, not that the newest tab must lose.
     await other.locator('.primary-bottom-nav').getByRole('button', { name: 'AI計画', exact: true }).click();
-    await expect.poll(async () => (await Promise.all([sync(tab).getAttribute('data-sync-state'),
-      sync(other).getAttribute('data-sync-state')])).sort()).toEqual(['locked', 'synced']);
+    await expect.poll(async () => (await Promise.all([sync(tab).getAttribute(stateAttribute),
+      sync(other).getAttribute(stateAttribute)])).sort()).toEqual(['locked', 'synced']);
     const locks = await tab.evaluate(() => navigator.locks.query());
     expect(locks.held.filter(lock => lock.name.startsWith('laplance-conversation-sync:'))).toHaveLength(1);
     await tab.close();
-    if (await sync(other).getAttribute('data-sync-state') === 'locked') await other.getByRole('button', { name: '同期を再試行' }).click();
-    await expect(sync(other)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+    if (await sync(other).getAttribute(stateAttribute) === 'locked') await useSyncAction(other, '同期を再試行');
+    await expect(sync(other)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
     // A synced replica remains available when offline and reloaded, then reconnects idempotently.
     await second.setOffline(true);
     await expect(other.locator('.ai-planning-message-row.user .ai-planning-bubble')).toContainText('数学を60分');
     await second.setOffline(false);
     await other.reload();
     await other.locator('.primary-bottom-nav').getByRole('button', { name: 'AI計画', exact: true }).click();
-    await other.getByRole('button', { name: /会話を更新|同期を再試行/ }).click();
-    await expect(sync(other)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+    await useSyncAction(other, /会話を更新|同期を再試行/);
+    await expect(sync(other)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
     const after = await inspect(other); expect(after.rows[0].working.core).toBe(sourceCore);
     for (const collection of ['plans', 'schedule_events', 'actuals']) {
       const response = await request.post('http://127.0.0.1:8180/v1/projects/demo-studyplanner/databases/(default)/documents:runQuery', {
@@ -133,8 +155,8 @@ test('default-on UI restores across independent devices and reloads without impl
     await message(other, '化学も30分あります。');
     await answerAddedTask(request, await nextCall(request), '化学');
     await expect.poll(async () => (await inspect(other)).rows[0].working.core).toContain('化学');
-    await page.getByRole('button', { name: /会話を更新|同期を再試行/ }).click();
-    await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+    await useSyncAction(page, /会話を更新|同期を再試行/);
+    await expect(sync(page)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
     await message(page, '英語も30分あります。');
     await answerAddedTask(request, await nextCall(request), '英語');
     await expect.poll(async () => (await inspect(page)).rows[0].confirmed?.payload?.core).toContain('英語');
@@ -142,36 +164,38 @@ test('default-on UI restores across independent devices and reloads without impl
     await second.unroute('http://127.0.0.1:8180/**');
     // The Firestore watch may detect the conflict before a manual refresh can be clicked.
     // Accept only that same conflict state if the refresh button disappears mid-click.
-    if (await sync(other).getAttribute('data-sync-state') !== 'conflict') {
+    if (await sync(other).getAttribute(stateAttribute) !== 'conflict') {
       try {
-        await other.getByRole('button', { name: /会話を更新|同期を再試行/ }).click({ timeout: 5_000 });
+        await useSyncAction(other, /会話を更新|同期を再試行/, { timeout: 5_000 });
       } catch (error) {
-        if (error.name !== 'TimeoutError' || await sync(other).getAttribute('data-sync-state') !== 'conflict') throw error;
+        if (error.name !== 'TimeoutError' || await sync(other).getAttribute(stateAttribute) !== 'conflict') throw error;
       }
     }
-    await expect(sync(other)).toHaveAttribute('data-sync-state', 'conflict', { timeout: 20_000 });
+    await expect(sync(other)).toHaveAttribute(stateAttribute, 'conflict', { timeout: 20_000 });
     const conflict = await inspect(other);
     expect(JSON.parse(conflict.rows[0].working.core).vnext.state.graph.tasks.map(task => task.title)).toContain('化学');
     expect(JSON.parse(conflict.rows[0].conflict.payload.core).vnext.state.graph.tasks.map(task => task.title)).toContain('英語');
-    await other.getByText('両方の内容を確認', { exact: true }).click();
+    const conflictControls = await openSyncSettings(other);
+    await conflictControls.getByText('両方の内容を確認', { exact: true }).click();
     await other.screenshot({ path: testInfo.outputPath('mobile-conflict.png'), fullPage: true });
     other.once('dialog', dialog => dialog.accept());
-    await other.getByRole('button', { name: '別端末の内容で続ける', exact: true }).click();
-    await expect(sync(other)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+    await conflictControls.getByRole('button', { name: '別端末の内容で続ける', exact: true }).click();
+    await expect(sync(other)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
     expect((await inspect(other)).rows[0].working.core).toBe(acceptedA.rows[0].working.core);
     await other.screenshot({ path: testInfo.outputPath('mobile-sync.png'), fullPage: true });
   } finally { await second.close(); }
-  await page.getByRole('button', { name: 'この端末の同期を停止' }).click();
-  await expect(sync(page)).toHaveAttribute('data-sync-state', 'paused');
+  await useSyncAction(page, 'この端末の同期を停止');
+  await expect(sync(page)).toHaveAttribute(stateAttribute, 'paused');
   await page.reload();
   await page.locator('.primary-bottom-nav').getByRole('button', { name: 'AI計画', exact: true }).click();
-  await expect(sync(page)).toHaveAttribute('data-sync-state', 'paused');
+  await expect(sync(page)).toHaveAttribute(stateAttribute, 'paused');
   // Both accepted turns must survive the paused-device reload, in their original order.
   await expect(page.locator('.ai-planning-message-row.user .ai-planning-bubble')).toHaveText([
     '数学を60分、この条件で予定を作ってください。', '英語も30分あります。',
   ]);
-  await page.getByRole('button', { name: 'この端末の同期を再開' }).click();
-  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+  const pausedControls = await openSyncSettings(page);
+  await pausedControls.getByRole('button', { name: 'この端末の同期を再開', exact: true }).click();
+  await expect(sync(page)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
   await page.screenshot({ path: testInfo.outputPath('desktop-sync.png'), fullPage: true });
   expect(errors).toEqual([]);
 });
@@ -180,7 +204,7 @@ test('pending edits reach the other device exactly once after reconnect without 
   const firstMessage = '再接続確認の数学を60分予定にしてください。';
   const edit = '地理も30分あります。';
   await signIn(page);
-  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+  await expect(sync(page)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
   // A separate chat keeps this case independent of the preceding conflict case.
   await page.getByLabel('チャット一覧を開く').click();
   await page.getByRole('button', { name: '新しいチャット', exact: true }).click();
@@ -188,10 +212,10 @@ test('pending edits reach the other device exactly once after reconnect without 
   // A blank chat follows the selected calendar, not the previous chat's week.
   // Read its rendered week and select a future day after creating it.
   await goToTargetPlannerWeek(page);
-  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+  await expect(sync(page)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
   await message(page, firstMessage); await completePlan(request);
   await expect(page.locator('.ai-planning-plan-card')).toBeVisible();
-  await expect(sync(page)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+  await expect(sync(page)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
   await expect.poll(async () => {
     const current = await inspect(page);
     const row = current.rows.find(item => item.scope.chatId === current.index.activeChatId);
@@ -210,7 +234,7 @@ test('pending edits reach the other device exactly once after reconnect without 
   try {
     const other = await second.newPage();
     await signIn(other);
-    await expect(sync(other)).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+    await expect(sync(other)).toHaveAttribute(stateAttribute, 'synced', { timeout: 20_000 });
     await other.getByLabel('チャット一覧を開く').click();
     await other.locator('.ai-chat-list').getByText(firstMessage, { exact: true }).click();
     await expect(other.locator('.ai-planning-message-row.user .ai-planning-bubble')).toHaveText([firstMessage]);
@@ -240,17 +264,17 @@ test('pending edits reach the other device exactly once after reconnect without 
     await expect(page.locator('.ai-planning-message-row.user .ai-planning-bubble').filter({ hasText: edit })).toHaveCount(0);
 
     await second.unroute(firestore);
-    await other.getByRole('button', { name: /会話を更新|同期を再試行/ }).click();
+    await useSyncAction(other, /会話を更新|同期を再試行/);
     await expect.poll(async () => {
       const row = await record(other);
       return Boolean(row && !row.pending && !row.dirty && row.confirmed?.payload?.core?.includes('地理'));
     }, { timeout: 20_000 }).toBe(true);
-    await expect(sync(other)).toHaveAttribute('data-sync-state', 'synced');
+    await expect(sync(other)).toHaveAttribute(stateAttribute, 'synced');
     const delivered = await record(other);
     expect(delivered.blocked).toBeNull();
     expect(delivered.confirmed.revision).toBeGreaterThan(baseline.confirmed.revision);
 
-    await page.getByRole('button', { name: /会話を更新|同期を再試行/ }).click();
+    await useSyncAction(page, /会話を更新|同期を再試行/);
     await expect.poll(async () => (await record(page))?.confirmed?.revision, { timeout: 20_000 })
       .toBe(delivered.confirmed.revision);
     await expect(page.locator('.ai-planning-message-row.user .ai-planning-bubble').filter({ hasText: edit })).toHaveCount(1);

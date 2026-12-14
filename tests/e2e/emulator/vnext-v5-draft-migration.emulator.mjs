@@ -98,7 +98,7 @@ test('C1 migration: an edited V5 draft stays visible and editable without regain
       const isolated = await context.newPage();
       const rejectedWrites = attachWriteLedger(isolated);
       await openWithV5Source(isolated, key, rejectedRaw);
-      await expect(isolated.locator('.ai-planning-sync')).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+      await expect(isolated.locator('.ai-planning-view-shell-v2')).toHaveAttribute('data-conversation-sync-state', 'synced', { timeout: 20_000 });
       await expect(isolated.locator('.ai-planning-plan-card')).toHaveCount(0);
       const rejectedStore = await inspectVNextConversationStore(isolated, { replicaMode: true });
       expect(rejectedStore.ownerId).toBe(ownerId);
@@ -112,7 +112,7 @@ test('C1 migration: an edited V5 draft stays visible and editable without regain
   }
 
   await openWithV5Source(page, key, raw);
-  await expect(page.locator('.ai-planning-sync')).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+  await expect(page.locator('.ai-planning-view-shell-v2')).toHaveAttribute('data-conversation-sync-state', 'synced', { timeout: 20_000 });
   await expect(page.locator('.ai-planning-plan-card')).toContainText('1件');
   await expect.poll(() => activeDraft(page, ownerId)).toMatchObject({
     id: 'c1-edited-draft', memo: '利用者が変更した未保存の仮予定', userEdited: true,
@@ -129,7 +129,7 @@ test('C1 migration: an edited V5 draft stays visible and editable without regain
 
   await page.reload();
   await page.locator('.primary-bottom-nav').getByRole('button', { name: 'AI計画' }).click();
-  await expect(page.locator('.ai-planning-sync')).toHaveAttribute('data-sync-state', 'synced', { timeout: 20_000 });
+  await expect(page.locator('.ai-planning-view-shell-v2')).toHaveAttribute('data-conversation-sync-state', 'synced', { timeout: 20_000 });
   await expect(page.locator('.ai-planning-plan-card')).toContainText('1件');
   await expect.poll(() => activeDraft(page, ownerId)).toMatchObject({
     id: 'c1-edited-draft', memo: '利用者が変更した未保存の仮予定', userEdited: true,

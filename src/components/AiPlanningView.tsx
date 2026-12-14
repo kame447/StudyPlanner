@@ -1,4 +1,3 @@
-import { AiPlanningConversationSync } from './AiPlanningConversationSync';
 import {
   useLayoutEffect,
   useMemo,
@@ -36,6 +35,7 @@ interface AiPlanningViewProps {
   active?: boolean;
   starterCatalog?: AiPlanningStarterCatalog;
   starterSuggestionsEnabled?: boolean;
+  onOpenConversationSyncSettings?: () => void;
 }
 
 const EMPTY_ACTUAL_RECORDS: NonNullable<AiPlanningViewProps['application']['pendingActualRecords']> = [];
@@ -310,9 +310,31 @@ function OwnerScopedAiPlanningView(props: AiPlanningViewProps) {
     </div>
   ) : null;
 
-  const checkpointNotice = application.conversationSync
-    ? <><AiPlanningConversationSync sync={application.conversationSync} />{localCheckpointNotice}</>
-    : localCheckpointNotice;
+  const sync = application.conversationSync;
+  // Keep ordinary sync status and management out of the composer. Only
+  // explain a blocked action or a risk to the current conversation here.
+  const syncAttention = sync?.unpersisted
+    ? '会話の変更を保存できていません。画面を閉じずに同期の設定を確認してください。'
+    : sync?.status === 'conflict' ? '別の端末で会話が変更されました。同期の設定で続ける内容を選んでください。'
+    : sync?.status === 'locked' ? '別のタブでこの会話を開いています。そのタブを閉じて、同期の設定から再試行してください。'
+    : sync?.status === 'error' ? (sync.message || '会話を同期できませんでした。同期の設定から再試行してください。')
+    : null;
+  const syncAttentionNotice = syncAttention ? (
+    <div className="ai-planning-error ai-planning-checkpoint-notice" role="alert">
+      {syncAttention}
+      {props.onOpenConversationSyncSettings ? (
+        <button type="button" onClick={event => {
+          // Safari does not focus pointer-activated buttons; settings Back
+          // should restore this specific shortcut when it is still present.
+          event.currentTarget.focus({ preventScroll: true });
+          props.onOpenConversationSyncSettings?.();
+        }}>同期の設定を開く</button>
+      ) : null}
+    </div>
+  ) : null;
+  const checkpointNotice = localCheckpointNotice || syncAttentionNotice
+    ? <>{localCheckpointNotice}{syncAttentionNotice}</>
+    : null;
   const adviceReview = application.pendingAdvice && application.reviewAdvice ? (
     <AiPlanningAdviceReview advice={application.pendingAdvice} disabled={isBusy}
       onReview={(action, optionIndex) => { if (presentationActive.current && !isBusy) void application.reviewAdvice?.(action, optionIndex); }} />
@@ -323,6 +345,7 @@ function OwnerScopedAiPlanningView(props: AiPlanningViewProps) {
       ref={shellRef}
       hidden={!active}
       data-planner-week-start={state.weekStartDate}
+      data-conversation-sync-state={sync?.status}
       className={`ai-planning-view-shell-v2 ${[showingPreview && 'is-preview-open', entrySuppressed && 'is-entry-suppressed'].filter(Boolean).join(' ')}`}
       onClickCapture={handleLegacySurfaceClickCapture}
     >

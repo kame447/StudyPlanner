@@ -19,6 +19,7 @@ interface AppSettingsDialogProps extends AppSettingsGeneralProps {
   onDeleteAccount?: () => void;
   onClose: () => void;
   onShowTutorial?: () => void;
+  focusConversationSync?: boolean;
 }
 
 function memoryOriginLabel(record: UserPlanningContextRecordV1): string {
@@ -29,13 +30,15 @@ function memoryOriginLabel(record: UserPlanningContextRecordV1): string {
 }
 
 // The entry point is retained; settings is now a standalone page, not a modal.
-export function AppSettingsDialog({ open, onClose, onShowTutorial, onDeleteAccount, ...generalProps }: AppSettingsDialogProps) {
+export function AppSettingsDialog({ open, onClose, onShowTutorial, onDeleteAccount, focusConversationSync, ...generalProps }: AppSettingsDialogProps) {
   const [activeTab, setActiveTab] = useState<AppSettingsTab>('settings');
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
   const [editorText, setEditorText] = useState('');
   const [editorError, setEditorError] = useState<string | null>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const syncFocusApplied = useRef(false);
+  const hasConversationSync = Boolean(generalProps.conversationSync);
   const panelRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Partial<Record<AppSettingsTab, HTMLButtonElement | null>>>({});
   const memory = useOptionalUserPlanningContextV1();
@@ -62,7 +65,21 @@ export function AppSettingsDialog({ open, onClose, onShowTutorial, onDeleteAccou
     resetEditor();
     titleRef.current?.focus({ preventScroll: true });
   }, [open]);
-  useEffect(() => { if (panelRef.current) panelRef.current.scrollTop = 0; }, [activeTab, open]);
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!open) syncFocusApplied.current = false;
+    if (!panel) return;
+    if (open && activeTab === 'settings' && focusConversationSync && !syncFocusApplied.current) {
+      const title = panel.querySelector<HTMLElement>('#settings-conversation-sync-heading');
+      if (title) {
+        syncFocusApplied.current = true;
+        title.focus({ preventScroll: true });
+        title.scrollIntoView({ block: 'nearest' });
+        return;
+      }
+    }
+    panel.scrollTop = 0;
+  }, [activeTab, open, focusConversationSync, hasConversationSync]);
 
   function handleTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     let next: number;
