@@ -216,6 +216,50 @@ for (const height of [664, 844]) {
   });
 }
 
+for (const [mode, appearance] of [['light', 'standard'], ['dark', 'standard'], ['light', 'pixel']]) {
+  test(`Timetable uses the same surrounding canvas as Schedule in ${mode} ${appearance}`, async ({ page }) => {
+    await page.addInitScript(({ mode, appearance }) => {
+      localStorage.setItem('study-planner-theme-mode', mode);
+      localStorage.setItem('study-planner-theme-palette', 'sakura');
+      localStorage.setItem('study-planner-appearance', appearance);
+    }, { mode, appearance });
+    await boot(page);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', mode);
+    await expect(page.locator('html')).toHaveAttribute('data-appearance', appearance);
+    const canvas = () => page.locator('.app-shell:not([hidden])').evaluate(element => {
+      const style = getComputedStyle(element);
+      return { layers: style.backgroundImage, color: style.backgroundColor };
+    });
+
+    await tab(page, 'schedule').tap();
+    await assertFinal(page, 'schedule');
+    await expect(page.locator('html')).not.toHaveAttribute('data-primary-page-slide', /.+/);
+    if (appearance === 'pixel') {
+      await expect.poll(async () => (await canvas()).layers).toContain('repeating-conic-gradient');
+    }
+    const schedule = await canvas();
+    expect(schedule.layers).not.toBe('none');
+
+    await tab(page, 'timetable').tap();
+    await assertFinal(page, 'timetable');
+    await expect(page.locator('html')).not.toHaveAttribute('data-primary-page-slide', /.+/);
+    if (mode === 'dark') {
+      // Dark displays the same opaque gradient in both routes. The calendar
+      // retains its legacy solid fallback under that gradient; do not copy it.
+      await expect.poll(canvas).toEqual({ ...schedule, color: 'rgba(0, 0, 0, 0)' });
+    } else {
+      await expect.poll(canvas).toEqual(schedule);
+    }
+    const grid = page.locator('.timetable-grid-shell');
+    await expect(grid).toBeVisible();
+    await expect(page.getByLabel('6限 終了時刻', { exact: true })).toBeVisible();
+    expect(await grid.evaluate(element => {
+      const nav = document.querySelector('.primary-bottom-nav');
+      return element.getBoundingClientRect().bottom - nav.getBoundingClientRect().top;
+    })).toBeLessThanOrEqual(1);
+  });
+}
+
 test('a held cold Timetable displays loading and does not start a second handoff', async ({ page }, testInfo) => {
   await page.addInitScript(() => {
     // Make this route truly cold, rather than racing the idle view prefetch.
