@@ -59,6 +59,13 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           const node = document.querySelector(selector);
           if (!node?.getClientRects().length) continue;
           const style = getComputedStyle(node), rect = node.getBoundingClientRect();
+          // The real primary route can slide now. Verify that its local
+          // layout is still stable by removing only the ancestor's measured
+          // horizontal motion. Keep the screen coordinate as evidence.
+          const live = node.closest('main[data-primary-slide-live]');
+          const translate = live ? getComputedStyle(live).translate.split(' ')[0] : 'none';
+          const parentX = translate === 'none' ? 0 : Number.parseFloat(translate)
+            * (translate.endsWith('%') ? live.getBoundingClientRect().width / 100 : 1);
           const chrome = ['.app-shell', '.primary-app-header', '.primary-bottom-nav'].map(selector => {
             const el = document.querySelector(selector); if (!el) return null;
             const s = getComputedStyle(el), r = el.getBoundingClientRect(), matrix = new DOMMatrixReadOnly(s.transform);
@@ -66,7 +73,7 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           });
           samples.push({ phase, route, id: id(node), t: performance.now(), opacity: Number(style.opacity), transform: style.transform,
             overlayOpen: Boolean(node.querySelector('.ai-chat-drawer-layer')), visible: node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }), pending: node.hasAttribute('data-initial-layout-pending'),
-            x: rect.x, y: rect.y, width: rect.width, chrome,
+            x: rect.x - parentX, screenX: rect.x, parentX, y: rect.y, width: rect.width, chrome,
             // Root stability does not imply stationary descendants. Keep these
             // observations separate: schedule CRUD/period motion is unchanged.
             descendants: ['month', 'week', 'day'].includes(route) ? [...node.querySelectorAll('[data-motion-key]')].map(child => {

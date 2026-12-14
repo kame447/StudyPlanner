@@ -71,6 +71,8 @@ beforeEach(() => {
   } };
   doc = { documentElement: root, visibilityState: 'visible', querySelector: () => main, querySelectorAll: () => [], activeElement: null };
   vi.stubGlobal('window', { scrollX: 0, scrollY: 0, setTimeout, clearTimeout,
+    requestAnimationFrame: (callback: () => void) => setTimeout(callback, 16),
+    cancelAnimationFrame: clearTimeout,
     getComputedStyle: () => ({ visibility: 'visible' }),
     addEventListener: (event: string, callback: () => void) => { if (event === 'resize') viewportResized.add(callback); },
     removeEventListener: (event: string, callback: () => void) => { if (event === 'resize') viewportResized.delete(callback); },
@@ -211,6 +213,7 @@ it('gives a mounted loading view a direct handoff and never animates the later r
   const pending = flights[0].fn();
   main.showSkeleton = true;
   arrive('timetable', false);
+  await vi.advanceTimersByTimeAsync(16);
   await pending;
   expect(flights[0].skipTransition).toHaveBeenCalledOnce();
   expect(root.dataset.primaryPageSlide).toBeUndefined();
@@ -221,4 +224,20 @@ it('gives a mounted loading view a direct handoff and never animates the later r
   await vi.advanceTimersByTimeAsync(0);
   expect(main.animate).not.toHaveBeenCalled();
   expect(navigate).toHaveBeenCalledOnce();
+});
+
+
+it('still slides if a cached destination is ready before a loading frame', async () => {
+  const flights = createFlight();
+  run('home', 'timetable', () => arrive('timetable', false));
+  const pending = flights[0].fn();
+  main.showSkeleton = true;
+  arrive('timetable', false);
+  main.showSkeleton = false;
+  arrive('timetable');
+  await pending;
+  flights[0].ready.resolve();
+  await vi.advanceTimersByTimeAsync(16);
+  expect(flights[0].skipTransition).not.toHaveBeenCalled();
+  expect(main.animate).toHaveBeenCalledOnce();
 });

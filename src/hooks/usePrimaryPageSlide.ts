@@ -184,24 +184,32 @@ export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem
       if (!stopped && generation.current === id) main.dataset.primarySlideLive = '';
       commit();
       if (stopped || generation.current !== id || targetReady(main, to)) return;
-      // A mounted loading view is itself a valid handoff. Do not start a new
-      // slide after that view has appeared and its final content arrives.
-      if (targetLoading(main, to)) { stop(); return; }
       return new Promise<void>(resolve => {
         const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(check);
+        let loadingFrame: number | null = null;
         const timer = window.setTimeout(() => {
           finish();
           stop(); // Let the existing cold-route skeleton / error present normally.
         }, MAX_READY_WAIT_MS);
         function finish() {
           window.clearTimeout(timer);
+          if (loadingFrame !== null) window.cancelAnimationFrame(loadingFrame);
           observer?.disconnect();
           cancelWait = null;
           resolve();
         }
         function check() {
-          if (targetReady(main, to)) finish();
-          else if (targetLoading(main, to)) { finish(); stop(); }
+          if (targetReady(main, to)) { finish(); return; }
+          // React may mount its fallback for a very short cached import. Give
+          // it until the next frame; a loading view that persists then owns
+          // the handoff, and its eventual real content must not slide again.
+          if (loadingFrame === null && targetLoading(main, to)) {
+            loadingFrame = window.requestAnimationFrame(() => {
+              loadingFrame = null;
+              if (targetReady(main, to)) finish();
+              else if (targetLoading(main, to)) { finish(); stop(); }
+            });
+          }
         }
         cancelWait = finish;
         observer?.observe(main, { attributes: true, childList: true, subtree: true });
