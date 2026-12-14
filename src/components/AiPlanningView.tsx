@@ -313,7 +313,11 @@ function OwnerScopedAiPlanningView(props: AiPlanningViewProps) {
   const sync = application.conversationSync;
   // Keep ordinary sync status and management out of the composer. Only
   // explain a blocked action or a risk to the current conversation here.
-  const syncAttention = sync?.unpersisted
+  // Dirty memory also marks a normal in-progress local write. A warning
+  // should only claim a save problem once the controller reports a failure.
+  const syncSaveFailed = sync?.unpersisted && (sync.status === 'error' || sync.status === 'offline'
+    || (sync.status === 'paused' && Boolean(sync.message)));
+  const syncAttention = syncSaveFailed
     ? '会話の変更を保存できていません。画面を閉じずに同期の設定を確認してください。'
     : sync?.status === 'conflict' ? '別の端末で会話が変更されました。同期の設定で続ける内容を選んでください。'
     : sync?.status === 'locked' ? '別のタブでこの会話を開いています。そのタブを閉じて、同期の設定から再試行してください。'

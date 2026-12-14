@@ -41,6 +41,14 @@ it.each(['synced', 'pending', 'offline', 'paused', 'checking', 'loading'] as con
   },
 );
 
+it.each(['synced', 'pending', 'paused'] as const)(
+  'does not show a false save failure for an ordinary staged write (%s)', state => {
+    mount(state, { unpersisted: true });
+    expect(renderer!.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+    expect(renderer!.root.findAllByType('button')).toHaveLength(0);
+  },
+);
+
 it('keeps separate actionable sync and local-save errors without doing either action on mount', () => {
   const { retryLocal, openSettings, sync } = mount('offline', { unpersisted: true, blockedLocalSave: true });
   const alerts = renderer!.root.findAllByProps({ role: 'alert' });
