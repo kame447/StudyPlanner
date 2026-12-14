@@ -24,6 +24,7 @@ describe('PrimaryBottomNav', () => {
     expect(html).toContain('aria-current="page"');
     expect(html).toContain('primary-bottom-nav');
     expect(html.match(/class="primary-nav-icon-slot"/g)).toHaveLength(5);
-    expect(html).toMatch(/class="primary-nav-icon-slot"[^>]*><span class="home-nav-active-circle"><\/span><svg\b/);
+    expect(html.match(/class="primary-nav-accent-plate"/g)).toHaveLength(5);
+    expect(html).not.toContain('home-nav-active-circle');
   });
 });
