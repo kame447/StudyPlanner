@@ -4,13 +4,22 @@
  */
 html {
   scrollbar-gutter: stable;
+  --primary-calendar-canvas:
+    radial-gradient(circle at 8% 0%, rgba(255, 244, 218, 0.44), transparent 24%),
+    linear-gradient(180deg, #fbfdff 0%, #f5faf7 100%);
 }
 
 .schedule-workspace-shell {
-  background:
-    radial-gradient(circle at 8% 0%, rgba(255, 244, 218, 0.44), transparent 24%),
-    linear-gradient(180deg, #fbfdff 0%, #f5faf7 100%);
+  background: var(--primary-calendar-canvas);
   grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+/* The timetable uses the calendar's surrounding paint, not its layout.
+ * Keep the timetable card, theme overrides, and its print surface separate. */
+@media screen {
+  :root:not([data-theme='dark']):not([data-appearance='pixel']) .timetable-workspace-shell {
+    background: var(--primary-calendar-canvas);
+  }
 }
 
 /* The HomeTopbar is the shared primary header. A second schedule-only title
