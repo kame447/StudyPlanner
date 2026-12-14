@@ -2,29 +2,29 @@
  * Only the route body participates in primary-tab navigation. The root
  * snapshot would also capture the persistent header, navigation and overlays.
  */
-html:is([data-primary-page-slide='left'], [data-primary-page-slide='right']) {
+html[data-primary-page-slide] {
   view-transition-name: none;
 }
 
-html:is([data-primary-page-slide='left'], [data-primary-page-slide='right'])
+html[data-primary-page-slide]
   .app-shell:not([hidden]) > main {
   view-transition-name: laplans-primary-page;
 }
 
 /* Keep the stationary body window between the actual header and bottom nav. */
-html:is([data-primary-page-slide='left'], [data-primary-page-slide='right'])::view-transition {
+html[data-primary-page-slide]::view-transition {
   pointer-events: none;
   overflow: clip;
   clip-path: inset(var(--primary-page-slide-top) 0 var(--primary-page-slide-bottom) 0);
 }
 
-html:is([data-primary-page-slide='left'], [data-primary-page-slide='right'])::view-transition-group(laplans-primary-page) {
+html[data-primary-page-slide]::view-transition-group(laplans-primary-page) {
   animation: none;
   overflow: clip;
 }
 
-html:is([data-primary-page-slide='left'], [data-primary-page-slide='right'])::view-transition-old(laplans-primary-page),
-html:is([data-primary-page-slide='left'], [data-primary-page-slide='right'])::view-transition-new(laplans-primary-page) {
+html[data-primary-page-slide]::view-transition-old(laplans-primary-page),
+html[data-primary-page-slide]::view-transition-new(laplans-primary-page) {
   mix-blend-mode: normal;
   opacity: 1;
   animation-duration: var(--primary-page-slide-duration, 300ms);
