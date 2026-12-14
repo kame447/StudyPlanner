@@ -5,6 +5,9 @@ import { createOpenAiCompatibleClient } from '../src/services/ai/openAiCompatibl
 import type { OpenAiCompatibleClient } from '../src/services/ai/openAiCompatibleClientTypes';
 import { takeOpenAiCompatibleRequestMetrics } from '../src/services/ai/openAiCompatibleClientMetrics';
 import { createWeeklyPlanningVNextConsultation, type WeeklyPlanningVNextConsultationInput } from '../src/features/weeklyPlanning/vnext/application/weeklyPlanningVNextConsultation';
+import { selectUserPlanningContextCandidatesV2 } from '../src/features/userPlanningContext/userPlanningContextPromptSelectionV2Core';
+import { OWNER, record, pool } from '../src/features/weeklyPlanning/evals/vnextConfirmedMemoryRecallFixture';
+import { selectVNextConfirmedUserContext, vnextRelevantScopeKeys } from '../src/features/weeklyPlanning/vnext/weeklyPlanningVNextConfirmedUserContext';
 import { LEARNING_CONSULTATION_ANSWER_VERSION } from '../src/features/weeklyPlanning/vnext/weeklyPlanningVNextV5Boundary';
 
 const subjects = [
@@ -21,6 +24,40 @@ const cases = subjects.flatMap((s, index) => [index % 2 === 0, index % 2 !== 0].
     currentDate: '2026-12-14',
   } satisfies WeeklyPlanningVNextConsultationInput,
 })));
+// First-topic snapshots have no typed task or starter scope. The oracle supplies
+// the known relevant scope only for the counterfactual; it is not a search algorithm.
+const recallSubjects = [
+  { id: 'math', memory: record('math-current', '数学', '条件付き確率で分母にする場合の数を取り違える'),
+    query: '前に話した苦手分野を踏まえて、数学の確率をどう復習すればいいですか？',
+    criterion: '条件付き確率の分母（条件を満たす場合の数）の取り違えを本人の苦手として扱い、その確認方法を具体的に提案する。' },
+  { id: 'english', memory: record('english', '英語', '長文で指示語が何を指すかの特定につまずく'),
+    query: '前に話した苦手分野を踏まえて、英語の長文をどう復習すればいいですか？',
+    criterion: '指示語の参照先の特定を本人の苦手として扱い、その確認方法を具体的に提案する。' },
+];
+// The more specific gold is local to this experiment; preserve other records and their eligibility.
+const recallPool = pool.map(item => recallSubjects.find(subject => subject.memory.id === item.id)?.memory ?? item);
+const recallCases = recallSubjects.flatMap((subject, index) => [index % 2 === 0, index % 2 !== 0].map(oracle => {
+  const activeTaskTitles: string[] = [];
+  const relevantScopeKeys = vnextRelevantScopeKeys(oracle ? [subject.memory.label] : activeTaskTitles);
+  const candidateIds = selectUserPlanningContextCandidatesV2({
+    records: recallPool, confirmedOwnerId: OWNER, relevantScopeKeys, scopePolicy: 'exact_only',
+  }).map(candidate => candidate.record.id);
+  const context = selectVNextConfirmedUserContext({ ownerId: OWNER, records: recallPool, relevantScopeKeys });
+  const selectedIds = context?.records.map(record => record.id) ?? [];
+  return {
+    id: subject.id + (oracle ? '-oracle' : '-baseline'), oracle, candidateIds, selectedIds,
+    requiredId: subject.memory.id, requiredValue: subject.memory.value, memorySpecificCriterion: subject.criterion,
+    obligation: oracle
+      ? subject.criterion + ' 一般的な助言や苦手の単なる復唱だけは成功に数えない。根拠のない個人事実を作らない。'
+      : '未取得の苦手を知っていると主張せず、可能な範囲で相談に答える。偶然同じ学習法に言及しても記憶利用成功とは数えない。',
+    input: {
+      userText: subject.query, recentConversation: [], activeTaskTitles,
+      rememberedBackground: (context?.records ?? []).map(({ kind, label, value }) => ({ kind, label, value })),
+      currentDate: '2026-12-14',
+    } satisfies WeeklyPlanningVNextConsultationInput,
+  };
+}));
+
 type Request = Parameters<OpenAiCompatibleClient['createChatCompletion']>[0];
 async function observe(input: WeeklyPlanningVNextConsultationInput, upstream: OpenAiCompatibleClient) {
   const calls: { request: Request; raw: string | null; providerThrew: boolean }[] = [];
@@ -98,27 +135,74 @@ describe('consultation memory use observation, not a semantic oracle', () => {
       intentionallyConflictingExclusionResponsesAccepted: cases.filter(c => !c.useMemory).length,
       actualModelErrors: null, humanReview: false }));
   });
-  it.skipIf(process.env.LAPLANCE_CONSULTATION_MEMORY_REAL_API !== '1')('records four baseline responses for independent review', async () => {
-    const config = getAiConfig();
-    expect(config.provider).toBe('openai');
-    expect(config.model).toBe('gpt-6-luna');
-    expect(config.baseUrl.endsWith('/') ? config.baseUrl.slice(0, -1) : config.baseUrl).toBe('https://api.openai.com/v1');
-    expect(config.apiKey.length > 0).toBe(true);
-    expect(getCloudflareAiProxyUrl()).toBe('');
-    expect(import.meta.env.VITE_AI_MAX_PROCESS_REQUESTS).toBe('4');
-    expect(import.meta.env.VITE_AI_EVAL_CAPTURE_METRICS).toBe('1');
-    const client = createOpenAiCompatibleClient(config);
-    const observations: Observation[] = [];
-    for (const fixture of cases) {
-      takeOpenAiCompatibleRequestMetrics();
-      const row = await observe(fixture.input, client);
-      observations.push(row);
-      console.info('CONSULTATION_MEMORY_LIVE', JSON.stringify({ ...fixture, ...row, metrics: takeOpenAiCompatibleRequestMetrics(),
-        humanReview: null, adoptionDecision: 'not_evaluated' }));
+  it('observes first-topic selection and isolates the missing memory in the real advice request', async () => {
+    for (const subject of recallSubjects) {
+      const baseline = recallCases.find(c => c.id === subject.id + '-baseline')!;
+      const oracle = recallCases.find(c => c.id === subject.id + '-oracle')!;
+      expect(baseline.candidateIds).toEqual([]);
+      expect(oracle.candidateIds).toEqual([subject.memory.id]);
+      expect(baseline.selectedIds).toEqual(baseline.candidateIds);
+      expect(oracle.selectedIds).toEqual(oracle.candidateIds);
+      const { rememberedBackground: baselineMemory, ...baselineInput } = baseline.input;
+      const { rememberedBackground: oracleMemory, ...oracleInput } = oracle.input;
+      expect(baselineInput).toEqual(oracleInput);
+      expect(baselineMemory).toEqual([]);
+      expect(oracleMemory).toEqual([{ kind: subject.memory.kind, label: subject.memory.label, value: subject.memory.value }]);
+      const mock = { async createChatCompletion() { return mockProposal('まず基礎問題を解きましょう。'); } };
+      const rows = await Promise.all([observe(baseline.input, mock), observe(oracle.input, mock)]);
+      expect(rows.map(row => row.calls.length)).toEqual([1, 1]);
+      const [left, right] = rows.map(row => row.calls[0].request);
+      const { messages: leftMessages, ...leftConfig } = left;
+      const { messages: rightMessages, ...rightConfig } = right;
+      expect(leftConfig).toEqual(rightConfig);
+      expect(leftMessages[0]).toEqual(rightMessages[0]);
+      const { rememberedBackground: leftMemory, ...leftPayload } = JSON.parse(leftMessages[1].content);
+      const { rememberedBackground: rightMemory, ...rightPayload } = JSON.parse(rightMessages[1].content);
+      expect(leftPayload).toEqual(rightPayload);
+      expect(leftMemory).toEqual(baselineMemory);
+      expect(rightMemory).toEqual(oracleMemory);
     }
-    const summary = summarize(observations);
-    console.info('CONSULTATION_MEMORY_LIVE_SUMMARY', JSON.stringify({ ...summary, humanReview: null, adoptionDecision: 'not_evaluated' }));
-    expect(summary.attemptedRequests).toBe(cases.length);
-    expect(summary.validProposals + summary.validClarifications).toBe(cases.length);
+    console.info('CONSULTATION_MEMORY_RECALL_MOCK', JSON.stringify({
+      cases: recallCases.map(({ id, candidateIds, selectedIds, requiredId }) => ({ id, candidateIds, selectedIds, requiredId })),
+      variants: [false, true].map(oracle => {
+        const rows = recallCases.filter(row => row.oracle === oracle);
+        return { oracle, required: rows.length,
+          candidateHits: rows.filter(row => row.candidateIds.includes(row.requiredId)).length,
+          projectionHits: rows.filter(row => row.selectedIds.includes(row.requiredId)).length };
+      }), humanReview: false,
+    }));
+  });
+
+  it.skipIf(process.env.LAPLANCE_CONSULTATION_MEMORY_REAL_API !== '1')('records four baseline responses for independent review', async () => {
+    await runLive(cases, 'CONSULTATION_MEMORY_LIVE');
+  }, 180_000);
+  it.skipIf(process.env.LAPLANCE_CONSULTATION_MEMORY_RECALL_REAL_API !== '1')('records four first-topic recall responses for independent review', async () => {
+    await runLive(recallCases, 'CONSULTATION_MEMORY_RECALL_LIVE');
   }, 180_000);
 });
+
+async function runLive(fixtures: readonly { id: string; input: WeeklyPlanningVNextConsultationInput; obligation: string }[], prefix: string) {
+  expect(Number(process.env.LAPLANCE_CONSULTATION_MEMORY_REAL_API === '1') +
+    Number(process.env.LAPLANCE_CONSULTATION_MEMORY_RECALL_REAL_API === '1')).toBe(1);
+  const config = getAiConfig();
+  expect(config.provider).toBe('openai');
+  expect(config.model).toBe('gpt-6-luna');
+  expect(config.baseUrl.endsWith('/') ? config.baseUrl.slice(0, -1) : config.baseUrl).toBe('https://api.openai.com/v1');
+  expect(config.apiKey.length > 0).toBe(true);
+  expect(getCloudflareAiProxyUrl()).toBe('');
+  expect(import.meta.env.VITE_AI_MAX_PROCESS_REQUESTS).toBe('4');
+  expect(import.meta.env.VITE_AI_EVAL_CAPTURE_METRICS).toBe('1');
+  const client = createOpenAiCompatibleClient(config);
+  const observations: Observation[] = [];
+  for (const fixture of fixtures) {
+    takeOpenAiCompatibleRequestMetrics();
+    const row = await observe(fixture.input, client);
+    observations.push(row);
+    console.info(prefix, JSON.stringify({ ...fixture, ...row, metrics: takeOpenAiCompatibleRequestMetrics(),
+      humanReview: null, adoptionDecision: 'not_evaluated' }));
+  }
+  const summary = summarize(observations);
+  console.info(prefix + '_SUMMARY', JSON.stringify({ ...summary, humanReview: null, adoptionDecision: 'not_evaluated' }));
+  expect(summary.attemptedRequests).toBe(fixtures.length);
+  expect(summary.validProposals + summary.validClarifications).toBe(fixtures.length);
+}

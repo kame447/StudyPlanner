@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'checkpoint = focused stochastic checks; merge-gate = full repeated audit; vnext = #926 native VNext provider and V5/VNext comparison; vnext-worker = #926 real model through the real Worker on the emulator stack (paid, owner-only, one run); renderer-history / renderer-output / renderer-current-turn-history = paired renderer-only experiments; renderer-conversation = paired VNext sessions, owner dispatch only; consultation-memory = four synthetic baseline answers, owner dispatch only; repetitions=1'
+        description: 'checkpoint = focused stochastic checks; merge-gate = full repeated audit; vnext = #926 native VNext provider and V5/VNext comparison; vnext-worker = #926 real model through the real Worker on the emulator stack (paid, owner-only, one run); renderer-history / renderer-output / renderer-current-turn-history = paired renderer-only experiments; renderer-conversation = paired VNext sessions, owner dispatch only; consultation-memory / consultation-memory-recall = four synthetic answers per profile, owner dispatch only; repetitions=1'
         required: true
         default: checkpoint
         type: choice
@@ -22,6 +22,7 @@ on:
           - renderer-current-turn-history
           - renderer-conversation
           - consultation-memory
+          - consultation-memory-recall
       repetitions:
         description: 'Run 1-10 independent repetitions in parallel'
         required: true
@@ -67,7 +68,7 @@ jobs:
             fi
           fi
           case "$profile" in
-            checkpoint|merge-gate|smoke|vnext|vnext-worker|renderer-history|renderer-output|renderer-current-turn-history|renderer-conversation|consultation-memory) ;;
+            checkpoint|merge-gate|smoke|vnext|vnext-worker|renderer-history|renderer-output|renderer-current-turn-history|renderer-conversation|consultation-memory|consultation-memory-recall) ;;
             *) echo "unsupported profile: $profile" >&2; exit 1 ;;
           esac
           case "$repetitions" in
@@ -77,11 +78,11 @@ jobs:
             echo "repetitions must be between 1 and 10" >&2
             exit 1
           fi
-          if { [ "$profile" = "renderer-history" ] || [ "$profile" = "renderer-output" ] || [ "$profile" = "renderer-current-turn-history" ] || [ "$profile" = "renderer-conversation" ] || [ "$profile" = "consultation-memory" ]; } && [ "$repetitions" -ne 1 ]; then
+          if { [ "$profile" = "renderer-history" ] || [ "$profile" = "renderer-output" ] || [ "$profile" = "renderer-current-turn-history" ] || [ "$profile" = "renderer-conversation" ] || [ "$profile" = "consultation-memory" ] || [ "$profile" = "consultation-memory-recall" ]; } && [ "$repetitions" -ne 1 ]; then
             echo "paired evaluation requires repetitions=1; it already contains internal cases" >&2
             exit 1
           fi
-          if { [ "$profile" = "renderer-conversation" ] || [ "$profile" = "renderer-current-turn-history" ] || [ "$profile" = "consultation-memory" ]; } && { [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] || [ "$GITHUB_ACTOR" != "${{ github.repository_owner }}" ]; }; then
+          if { [ "$profile" = "renderer-conversation" ] || [ "$profile" = "renderer-current-turn-history" ] || [ "$profile" = "consultation-memory" ] || [ "$profile" = "consultation-memory-recall" ]; } && { [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] || [ "$GITHUB_ACTOR" != "${{ github.repository_owner }}" ]; }; then
             echo "$profile requires repository owner workflow dispatch" >&2
             exit 1
           fi
@@ -135,7 +136,7 @@ jobs:
         run: npm run typecheck
 
       - name: Provider smoke
-        if: ${{ env.REAL_API_PROFILE != 'renderer-history' && env.REAL_API_PROFILE != 'renderer-output' && env.REAL_API_PROFILE != 'renderer-current-turn-history' && env.REAL_API_PROFILE != 'renderer-conversation' && env.REAL_API_PROFILE != 'consultation-memory' }}
+        if: ${{ env.REAL_API_PROFILE != 'renderer-history' && env.REAL_API_PROFILE != 'renderer-output' && env.REAL_API_PROFILE != 'renderer-current-turn-history' && env.REAL_API_PROFILE != 'renderer-conversation' && env.REAL_API_PROFILE != 'consultation-memory' && env.REAL_API_PROFILE != 'consultation-memory-recall' }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
@@ -247,11 +248,12 @@ jobs:
 
       # #294/#246: fixed synthetic inputs only; no extra smoke or retry calls.
       - name: Observe consultation memory use
-        if: ${{ env.REAL_API_PROFILE == 'consultation-memory' && github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner }}
+        if: ${{ (env.REAL_API_PROFILE == 'consultation-memory' || env.REAL_API_PROFILE == 'consultation-memory-recall') && github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner }}
         shell: bash
         env:
           WEEKLY_PLANNING_ISSUE156_REAL_API: '0'
-          LAPLANCE_CONSULTATION_MEMORY_REAL_API: '1'
+          LAPLANCE_CONSULTATION_MEMORY_REAL_API: ${{ env.REAL_API_PROFILE == 'consultation-memory' && '1' || '0' }}
+          LAPLANCE_CONSULTATION_MEMORY_RECALL_REAL_API: ${{ env.REAL_API_PROFILE == 'consultation-memory-recall' && '1' || '0' }}
           VITE_AI_MAX_PROCESS_REQUESTS: '4'
         run: |
           set -euo pipefail
@@ -260,7 +262,11 @@ jobs:
           node ./node_modules/vitest/vitest.mjs --config vite.config.mjs --maxWorkers=1 run \
             scripts/vnext-consultation-memory-use.eval.test.ts \
             2>&1 | tee "$WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR/run.log"
-          grep -Fq CONSULTATION_MEMORY_LIVE_SUMMARY "$WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR/run.log"
+          if [ "$REAL_API_PROFILE" = "consultation-memory-recall" ]; then
+            grep -Fq CONSULTATION_MEMORY_RECALL_LIVE_SUMMARY "$WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR/run.log"
+          else
+            grep -Fq CONSULTATION_MEMORY_LIVE_SUMMARY "$WEEKLY_PLANNING_ISSUE156_OUTPUT_DIR/run.log"
+          fi
 
       # #926: the experimental VNext provider (unwired) and the same synthetic
       # conversations through Stable V5 and VNext. No user records are used.
