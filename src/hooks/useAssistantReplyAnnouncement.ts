@@ -7,7 +7,14 @@ interface ChatMessage { id: string; role: string; content: string }
  * and not a re-render. An identical consecutive reply (a fixed message) still changes the text so it is announced again.
  */
 export function useAssistantReplyAnnouncement(chatId: string | null | undefined, messages: readonly ChatMessage[]): string {
-  const latest = [...messages].reverse().find((message) => message.role === 'assistant');
+  let latest: ChatMessage | undefined;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'assistant') {
+      latest = message;
+      break;
+    }
+  }
   const latestId = latest?.id ?? null;
   const latestText = latest?.content ?? '';
   const announced = useRef({ chatId, messageId: latestId });
