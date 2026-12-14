@@ -16,7 +16,7 @@ async function boot(page, motion = 'standard', reducedMotion = 'no-preference') 
   await page.emulateMedia({ reducedMotion });
   const offsite = [];
   await page.route('**/*', route => {
-    if (['127.0.0.1', 'localhost', '[::1]'].includes(new URL(route.request().url()).hostname)) return route.continue();
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(new URL(route.request().url()).hostname)) return route.fallback();
     offsite.push(new URL(route.request().url()).hostname);
     return route.abort();
   });
@@ -183,10 +183,73 @@ async function transition(page, testInfo, from, to, direction, { keyboard = fals
 test('primary page slider moves adjacent and far routes once with stable chrome', async ({ page }, testInfo) => {
   const offsite = await boot(page);
   const supportsTransitions = await page.evaluate(() => typeof document.startViewTransition === 'function');
+  // A fetched chunk is not a mounted React route. Exercise the far keyboard
+  // slide with a real, already visited Timetable; a separate test holds the
+  // cold route and asserts the loading handoff below.
+  await tab(page, 'timetable').tap();
+  await assertFinal(page, 'timetable');
+  await expect(page.locator('html[data-primary-page-slide]')).toHaveCount(0);
+  await tab(page, 'home').tap();
+  await assertFinal(page, 'home');
+  await expect(page.locator('html[data-primary-page-slide]')).toHaveCount(0);
   await transition(page, testInfo, 'home', 'bookshelf', 'right', { spatial: supportsTransitions });
   await transition(page, testInfo, 'bookshelf', 'ai-planning', 'left', { spatial: supportsTransitions });
   await transition(page, testInfo, 'ai-planning', 'timetable', 'right', { keyboard: true, spatial: supportsTransitions });
   expect(offsite).toEqual([]);
+});
+
+test('a held cold Timetable displays loading and does not start a second handoff', async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    // Make this route truly cold, rather than racing the idle view prefetch.
+    window.requestIdleCallback = () => 1;
+    window.cancelIdleCallback = () => {};
+  });
+  let requested = false, release;
+  const delivery = new Promise(resolve => { release = resolve; });
+  await page.route('**/TimetableView-*.js', async route => {
+    requested = true;
+    await delivery;
+    await route.continue();
+  });
+  const offsite = await boot(page);
+  const skeleton = page.locator('.route-skeleton--timetable');
+  await arm(page, 'home', 'timetable');
+  try {
+    await tab(page, 'timetable').tap();
+    await expect.poll(() => requested).toBe(true);
+    await expect(skeleton).toBeVisible();
+    await expect(skeleton).toHaveAttribute('aria-busy', 'true');
+    await expect(page.locator(targets.timetable)).toHaveCount(0);
+    await expect(page.locator('html[data-primary-page-slide]')).toHaveCount(0);
+    await expect(tab(page, 'timetable')).toHaveAttribute('aria-current', 'page');
+    const framesBeforeDelivery = await page.evaluate(() => window.__primarySlideProbe.state.frames.length);
+    release();
+    await assertFinal(page, 'timetable');
+    await expect(skeleton).toHaveCount(0);
+    // Sample the next actual frames to catch a delayed second animation.
+    await page.evaluate(async () => {
+      for (let i = 0; i < 8; i++) await new Promise(requestAnimationFrame);
+    });
+    await expect(page.locator('html[data-primary-page-slide]')).toHaveCount(0);
+    const evidence = await page.evaluate(() => window.__primarySlideProbe.state);
+    expect(evidence.input).toEqual([{ id: 'timetable', trusted: true }]);
+    expect(evidence.departures).toEqual(['home']);
+    expect(evidence.routes.flat().every(id => id === 'home' || id === 'timetable')).toBe(true);
+    // An inactive pseudo-element can report its declared animation name
+    // before the browser has captured any pixels. Require zero actual motion,
+    // then make sure even the handoff marker never returns on delivery.
+    expect(evidence.frames.some(frame => frame.newLive || Math.abs(frame.oldX) > 1)).toBe(false);
+    const deliveredFrames = evidence.frames.slice(framesBeforeDelivery);
+    expect(deliveredFrames.length).toBeGreaterThanOrEqual(8);
+    expect(deliveredFrames.every(frame => frame.direction === null)).toBe(true);
+    expect(offsite).toEqual([]);
+  } finally {
+    release();
+    const evidence = await page.evaluate(() => window.__primarySlideProbe.stop());
+    await testInfo.attach('held-timetable-frames.json', {
+      body: Buffer.from(JSON.stringify(evidence)), contentType: 'application/json',
+    });
+  }
 });
 
 for (const level of ['reduced', 'off']) {
