@@ -1,10 +1,12 @@
-import { expect, test } from './support/fixed-clock.mjs';
+import { E2E_TIMEZONE } from './support/fixed-clock.mjs';
+import { expect, test } from './support/startup-ready.mjs';
 import { expectSettled, nav, seed, tab } from './support/primary-nav-motion.mjs';
 
 // On touch, only the decoration may travel. The selected glyph stays with its
 // own button even while the decoration is over the previously selected button.
 test.describe('primary navigation on touch', () => {
-  test.use({ hasTouch: true, skipStartupVideo: false, skipFirstRunTutorial: false, reducedMotion: 'no-preference' });
+  // Sample actual CSS and Web Animations frames; this case has no date-dependent assertions.
+  test.use({ timezoneId: E2E_TIMEZONE, hasTouch: true, skipStartupVideo: false, skipFirstRunTutorial: false, reducedMotion: 'no-preference' });
 
   test('Home and Schedule glyphs stay on their own buttons during indicator travel', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
