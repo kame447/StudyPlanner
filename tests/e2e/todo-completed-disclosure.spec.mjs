@@ -1,4 +1,5 @@
 import { expect, test } from './support/startup-ready.mjs';
+import { waitForPrimaryPageSlideToSettle } from './support/primary-page-layout.mjs';
 
 async function openTodo(page) {
   await page.locator('.primary-bottom-nav button').filter({ hasText: '予定' }).click();
@@ -51,6 +52,7 @@ for (const [name, viewport, touch] of [
         const rows = section.locator('.todo-view-item');
         await expect(button).toHaveAttribute('aria-expanded', 'false');
         await expect(button.locator('.todo-completed-label + svg')).toHaveClass(/chevron-right/);
+        await waitForPrimaryPageSlideToSettle(page);
         const labelBounds = await button.locator('.todo-completed-label').boundingBox();
         const chevronBounds = await button.locator('svg').boundingBox();
         expect(chevronBounds.x - (labelBounds.x + labelBounds.width)).toBeGreaterThanOrEqual(0);

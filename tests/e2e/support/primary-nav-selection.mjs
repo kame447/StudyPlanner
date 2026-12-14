@@ -37,9 +37,30 @@ export async function captureSelection(page, target, holdAt = null) {
         && event.target.closest('button') === intended;
     }, { once: true, passive: true });
 
-    const change = new MutationObserver(() => {
+    // Actual View Transitions suppress hit testing while the DOM callback
+    // updates the route. Observe the native handle so hit checks run on the
+    // first painted frame, never on the document-only suppression phase.
+    const previousDescriptor = Object.getOwnPropertyDescriptor(document, 'startViewTransition');
+    const originalStart = document.startViewTransition;
+    let pageTransition;
+    function startAndObserve(...args) {
+      const result = Reflect.apply(originalStart, this, args);
+      if (document.documentElement.hasAttribute('data-primary-page-slide')) {
+        pageTransition = result;
+        restoreStart();
+      }
+      return result;
+    }
+    const restoreStart = () => {
+      if (document.startViewTransition !== startAndObserve) return;
+      if (previousDescriptor) Object.defineProperty(document, 'startViewTransition', previousDescriptor);
+      else delete document.startViewTransition;
+    };
+    if (typeof originalStart === 'function') document.startViewTransition = startAndObserve;
+    const change = new MutationObserver(async () => {
       if (intended.ariaCurrent !== 'page') return;
       change.disconnect();
+      restoreStart();
       const index = buttons.indexOf(intended);
       const [glyph, plate] = pieces[index];
       const [previousGlyph, previousPlate] = pieces[buttons.indexOf(previous)];
@@ -50,6 +71,25 @@ export async function captureSelection(page, target, holdAt = null) {
       const animationsWithTiming = animations.map(animation => ({
         animation, time: animation.currentTime, duration: animation.effect.getComputedTiming().duration,
       }));
+      if (pageTransition) {
+        for (const { animation } of animationsWithTiming) animation.pause();
+        const beforePaint = measure(glyph);
+        probe.beforePagePaint = document.elementFromPoint(beforePaint.x, beforePaint.y)?.tagName;
+        let started = true;
+        try {
+          await pageTransition.ready;
+        } catch {
+          // Cancelled native snapshots leave a genuine direct route change.
+          started = false;
+          await pageTransition.updateCallbackDone.catch(() => {});
+        }
+        await new Promise(requestAnimationFrame);
+        probe.pagePaint = started ? 'moving' : 'cancelled';
+        probe.pageAnimationNames = document.getAnimations().map(animation => animation.animationName)
+          .filter(name => name?.startsWith('laplans-primary-page-'));
+        probe.livePageAnimation = Boolean(document.querySelector('main[data-primary-slide-live]')?.getAnimations()
+          .some(animation => animation.effect?.getKeyframes().some(frame => frame.translate)));
+      }
       const positionAt = ratio => {
         for (const { animation, duration } of animationsWithTiming) {
           animation.pause();
@@ -105,6 +145,12 @@ export async function expectInlineMotion(page, touch = false) {
   expect(p.nativeClock).toBe(true);
   expect(p.active).toBe(1);
   expect(p.sameGlyphs).toBe(true);
+  if (p.pagePaint === 'moving') {
+    // Check during the visible page transition, not after it settles.
+    expect(p.pageAnimationNames).toHaveLength(1);
+    expect(p.pageAnimationNames[0]).toMatch(/^laplans-primary-page-out-/);
+    expect(p.livePageAnimation).toBe(true);
+  }
   expect(p.hit).toEqual(p.ids);
   for (const [i, box] of p.before.entries()) {
     expect(Math.abs(box.x - p.start.boxes[i].x)).toBeLessThan(1);

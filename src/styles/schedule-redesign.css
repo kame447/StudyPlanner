@@ -191,33 +191,18 @@
 /* Bottom nav + add button --------------------------------------------------- */
 .schedule-bottom-nav.home-bottom-nav {
   position: fixed;
-  z-index: 40;
   left: 50%;
   right: auto;
   bottom: 0;
   transform: translateX(-50%);
-  width: min(100%, 900px);
-  height: calc(var(--schedule-nav-height) + env(safe-area-inset-bottom, 0px));
-  padding: 7px 16px env(safe-area-inset-bottom, 0px);
-  border-top: 1px solid var(--border);
-  border-radius: 0;
-  background: color-mix(in srgb, var(--surface) 96%, transparent);
-  box-shadow: 0 -8px 24px rgba(17, 35, 66, 0.06);
-  backdrop-filter: blur(20px);
 }
 
 .schedule-bottom-nav.home-bottom-nav button {
-  min-width: 0;
   color: var(--text-muted);
 }
 
 .schedule-bottom-nav.home-bottom-nav button.active {
   color: var(--accent);
-}
-
-.schedule-bottom-nav.home-bottom-nav svg {
-  width: 23px;
-  height: 23px;
 }
 
 .schedule-bottom-nav.home-bottom-nav span {
