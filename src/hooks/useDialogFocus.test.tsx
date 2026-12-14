@@ -5,7 +5,8 @@ import { useDialogFocus } from './useDialogFocus';
 let renderer: ReactTestRenderer | undefined;
 afterEach(() => { act(() => renderer?.unmount()); renderer = undefined; vi.unstubAllGlobals(); });
 
-function fixture(withControls = false, initiallyVisible = true) {
+function fixture(withControls = false, initiallyVisible = true, initiallyMounted = true) {
+  let mounted = initiallyMounted;
   const listeners = new Set<(event: KeyboardEvent) => void>();
   const frames = new Map<number, () => void>();
   let frame = 0;
@@ -31,9 +32,10 @@ function fixture(withControls = false, initiallyVisible = true) {
     addEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => listeners.add(listener),
     removeEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => listeners.delete(listener),
   });
-  function Probe({ open = true }: { open?: boolean }) { const { dialogRef } = useDialogFocus<HTMLDivElement>(open, close); return <div ref={dialogRef} />; }
+  function Probe({ open = true }: { open?: boolean }) { const { dialogRef } = useDialogFocus<HTMLDivElement>(open, close); return mounted ? <div ref={dialogRef} /> : null; }
   act(() => { renderer = create(<Probe />, { createNodeMock: () => dialog }); });
   return { dialog, previous, newerDialog, close, listeners, first, last, active: () => activeElement,
+    mountHost() { mounted = true; act(() => renderer!.update(<Probe />)); },
     open(value: boolean) { act(() => renderer!.update(<Probe open={value} />)); },
     frame() { const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback()); },
     key(key: string, shiftKey = false) { const preventDefault = vi.fn(); listeners.forEach(listener => listener({ key, shiftKey, preventDefault } as unknown as KeyboardEvent)); return preventDefault; },
@@ -105,4 +107,31 @@ it('does not let an unmounted dialog restore focus over a newly focused dialog',
   f.frame();
   expect(f.active() === f.newerDialog).toBe(true);
   expect(f.previous.focus).not.toHaveBeenCalled();
+});
+
+it('continues tracking a late-mounted host with the default contract', () => {
+  const f = fixture(true, true, false);
+  expect(f.active()).toBe(f.previous);
+  expect(f.key('Escape')).not.toHaveBeenCalled();
+  f.mountHost();
+  expect(f.key('Tab')).toHaveBeenCalledOnce();
+  expect(f.active()).toBe(f.first);
+  expect(f.key('Escape')).toHaveBeenCalledOnce();
+  expect(f.close).toHaveBeenCalledOnce();
+});
+
+it('does not take or restore focus for an opted-in missing host', () => {
+  const addEventListener = vi.fn();
+  const requestAnimationFrame = vi.fn();
+  const onClose = vi.fn();
+  vi.stubGlobal('window', { addEventListener, requestAnimationFrame });
+  function PendingDialog() {
+    useDialogFocus<HTMLDivElement>(true, onClose, { requireHostOnOpen: true });
+    return null;
+  }
+  act(() => { renderer = create(<PendingDialog />); });
+  expect(addEventListener).not.toHaveBeenCalled();
+  act(() => { renderer?.unmount(); renderer = undefined; });
+  expect(requestAnimationFrame).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
 });

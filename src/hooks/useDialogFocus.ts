@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 const FOCUSABLE_SELECTOR = [
   'button:not([disabled])',
@@ -13,7 +13,11 @@ function isVisible(element: HTMLElement): boolean {
   return element.getClientRects().length > 0 && element.getAttribute('aria-hidden') !== 'true';
 }
 
-export function useDialogFocus<T extends HTMLElement>(open: boolean, onClose: () => void) {
+export function useDialogFocus<T extends HTMLElement>(
+  open: boolean,
+  onClose: () => void,
+  { requireHostOnOpen = false }: { requireHostOnOpen?: boolean } = {},
+) {
   const dialogRef = useRef<T | null>(null);
   const initialFocusRef = useRef<HTMLElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -26,6 +30,9 @@ export function useDialogFocus<T extends HTMLElement>(open: boolean, onClose: ()
 
   useLayoutEffect(() => {
     if (!open || typeof window === 'undefined') return undefined;
+    // Retain late-host behavior by default. A dialog which guarantees that
+    // its open state and host commit together can require that host.
+    if (requireHostOnOpen && !dialogRef.current) return undefined;
 
     if (returnFocusFrameRef.current !== null) {
       window.cancelAnimationFrame(returnFocusFrameRef.current);
@@ -87,7 +94,25 @@ export function useDialogFocus<T extends HTMLElement>(open: boolean, onClose: ()
         if (previousFocus?.isConnected && isVisible(previousFocus)) previousFocus.focus();
       });
     };
-  }, [open]);
+  }, [open, requireHostOnOpen]);
 
   return { dialogRef, initialFocusRef };
+}
+
+// Opt in only on dialogs that must include their enabled controls even when
+// the browser's native Tab order skips buttons. Escape/restoration still use
+// the shared dialog-focus lifecycle.
+export function handleExplicitDialogTab(event: ReactKeyboardEvent<HTMLElement>) {
+  if (event.key !== 'Tab' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+
+  const dialog = event.currentTarget;
+  const controls = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(isVisible);
+  const index = controls.findIndex((control) => control === document.activeElement);
+  const direction = event.shiftKey ? -1 : 1;
+  const next = index < 0 ? (event.shiftKey ? controls.length - 1 : 0) :
+    (index + direction + controls.length) % controls.length;
+
+  event.preventDefault();
+  event.stopPropagation();
+  (controls[next] ?? dialog).focus();
 }

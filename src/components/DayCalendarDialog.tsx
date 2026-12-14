@@ -17,9 +17,11 @@ import {
   todayIsoDate,
 } from '../lib/date';
 import { allowsSpatialMotion } from '../lib/motionPreference';
+import { handleExplicitDialogTab, useDialogFocus } from '../hooks/useDialogFocus';
 
 interface DayCalendarDialogProps {
   open: boolean;
+  manageKeyboardFocus?: boolean;
   selectedDate: string;
   onSelectDate: (date: string) => void;
   onClose: () => void;
@@ -59,6 +61,7 @@ function getSelectionStyle(geometry: SelectionGeometry | null): CSSProperties | 
 
 export function DayCalendarDialog({
   open,
+  manageKeyboardFocus = false,
   selectedDate,
   onSelectDate,
   onClose,
@@ -76,6 +79,9 @@ export function DayCalendarDialog({
   const motionReadyFrameRef = useRef<number | null>(null);
   const weekdayLabels = getWeekdayLabels();
   const days = useMemo(() => getMonthGrid(calendarMonth), [calendarMonth]);
+  const { dialogRef } = useDialogFocus<HTMLDivElement>(open && manageKeyboardFocus, handleClose, {
+    requireHostOnOpen: true,
+  });
 
   useEffect(() => {
     if (!open) {
@@ -147,6 +153,15 @@ export function DayCalendarDialog({
     onClose();
   }
 
+  function navigateMonth(offset: -1 | 1) {
+    if (pendingCommitTimerRef.current !== null) {
+      // A newer navigation gesture supersedes the still-uncommitted date.
+      cancelPendingSelection();
+      setVisualSelectedDate(safeSelectedDate);
+    }
+    setCalendarMonth(current => addMonths(current, offset));
+  }
+
   function handleSelectDate(date: string) {
     cancelPendingSelection();
 
@@ -175,12 +190,26 @@ export function DayCalendarDialog({
     <div className="overlay modal-overlay date-picker-overlay" onClick={handleClose}>
       <div
         className="modal-card compact-date-picker-modal day-calendar-modal"
+        role="dialog"
+        aria-label="日付を選択"
+        aria-modal={manageKeyboardFocus || undefined}
+        tabIndex={manageKeyboardFocus ? -1 : undefined}
+        ref={dialogRef}
         onClick={(event) => event.stopPropagation()}
+        onKeyDown={manageKeyboardFocus ? (event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            handleClose();
+            return;
+          }
+          handleExplicitDialogTab(event);
+        } : undefined}
       >
         <div className="mini-calendar-header">
           <button
             className="ghost-button nav-icon-button"
-            onClick={() => setCalendarMonth(addMonths(calendarMonth, -1))}
+            onClick={() => navigateMonth(-1)}
             type="button"
             aria-label="前月"
           >
@@ -189,7 +218,7 @@ export function DayCalendarDialog({
           <strong>{formatMonthLabel(calendarMonth)}</strong>
           <button
             className="ghost-button nav-icon-button"
-            onClick={() => setCalendarMonth(addMonths(calendarMonth, 1))}
+            onClick={() => navigateMonth(1)}
             type="button"
             aria-label="翌月"
           >

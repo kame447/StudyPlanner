@@ -29,11 +29,13 @@ function Harness() {
 const byLabel = (label: string) => renderer.root.findByProps({ 'aria-label': label });
 const button = (label: string) => renderer.root.findAllByType('button').find(n => n.children.includes(label))!;
 const click = async (node: ReturnType<typeof byLabel>) => { await act(async () => { node.props.onClick(); }); };
-async function cell(day: number) {
-  const node = renderer.root.findAllByProps({ role: 'gridcell' }).find(n =>
+function cellButton(day: number, root = renderer.root) {
+  return root.findAllByProps({ role: 'gridcell' }).find(n =>
     !n.props.className.includes('is-muted') && n.findAllByType('strong').some(c =>
       c.props.className?.includes('month-date-number') && c.children.join('') === String(day)))!;
-  await click(node);
+}
+async function cell(day: number) {
+  await click(cellButton(day));
   await act(async () => { vi.advanceTimersByTime(240); });
 }
 async function title(text: string) {
@@ -168,4 +170,51 @@ it('closes the month editor without navigation or persistence', async () => {
   expect(renderer.root.findAllByType(MonthEventDialog)).toHaveLength(0);
   expect(state.monthDate).toBe('2026-10-01');
   expect(repo.upsertMonthEvent).not.toHaveBeenCalled();
+});
+
+it('keeps the toolbar month when a cell click was still waiting', async () => {
+  await october();
+  await click(cellButton(17));
+  expect(state.selectedDate).toBe('2026-10-01');
+  expect(renderer.root.findAllByProps({ className: 'month-day-sheet' })).toHaveLength(0);
+
+  await click(byLabel('次の期間へ'));
+  expect(state.monthDate).toBe('2026-11-01');
+  expect(state.selectedDate).toBe('2026-11-01');
+  await act(async () => { vi.advanceTimersByTime(240); });
+  expect(state.monthDate).toBe('2026-11-01');
+  expect(state.selectedDate).toBe('2026-11-01');
+  expect(renderer.root.findAllByProps({ className: 'month-day-sheet' })).toHaveLength(0);
+
+  await cell(15);
+  expect(state.selectedDate).toBe('2026-11-15');
+  expect(renderer.root.findByProps({ className: 'month-day-sheet' }).props['aria-label']).toContain('11月15日');
+  expect(repo.upsertMonthEvent).not.toHaveBeenCalled();
+});
+
+it('still opens the same-month event editor on a double click without leaving the single-click sheet', async () => {
+  await october();
+  await click(cellButton(17));
+  await click(cellButton(17));
+  expect(renderer.root.findAllByType(MonthEventDialog)).toHaveLength(1);
+  expect(byLabel('開始日').children.join('')).toContain('2026年10月17日');
+  await act(async () => { vi.advanceTimersByTime(240); });
+  expect(state.selectedDate).toBe('2026-10-17');
+  expect(renderer.root.findAllByType(MonthEventDialog)).toHaveLength(1);
+  expect(renderer.root.findAllByProps({ className: 'month-day-sheet' })).toHaveLength(0);
+});
+
+it('clears a pending cell click when the month view unmounts', async () => {
+  const select = vi.fn();
+  let isolated!: ReactTestRenderer;
+  await act(async () => {
+    isolated = create(<MonthView monthDate="2026-10-01" selectedDate="2026-10-01" userId="owner"
+      plans={[]} actuals={[]} monthEvents={[]} onSelectDate={select} onChangeMonth={vi.fn()}
+      onOpenWeek={vi.fn()} onSaveMonthEvent={vi.fn()} onDeleteMonthEvent={vi.fn()} />);
+  });
+  await click(cellButton(17, isolated.root));
+  expect(select).not.toHaveBeenCalled();
+  await act(async () => { isolated.unmount(); });
+  await act(async () => { vi.advanceTimersByTime(240); });
+  expect(select).not.toHaveBeenCalled();
 });

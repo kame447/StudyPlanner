@@ -38,6 +38,45 @@ afterEach(() => {
 });
 
 describe('MonthDaySheet', () => {
+  it('takes the first forward Tab to Add and the reverse Tab to Close only while open', () => {
+    let renderer!: ReactTestRenderer;
+    let active: unknown;
+    const makeControl = () => ({
+      getClientRects: () => [{}], getAttribute: () => null,
+      focus() { active = this; },
+    });
+    const close = makeControl();
+    const add = makeControl();
+    const empty = makeControl();
+    const dialog = { querySelectorAll: () => [close, add, empty] };
+    try {
+      act(() => {
+        renderer = create(<MonthDaySheet openDate="2026-08-22" monthEvents={[]} {...callbacks} />);
+      });
+      vi.stubGlobal('document', { get activeElement() { return active; } });
+      const press = (key: string, shiftKey = false) => {
+        const event = { key, shiftKey, currentTarget: dialog, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+        renderer.root.findByProps({ role: 'dialog' }).props.onKeyDown?.(event);
+        return event;
+      };
+      close.focus();
+      const forward = press('Tab');
+      expect(forward.preventDefault).toHaveBeenCalledOnce();
+      expect(forward.stopPropagation).toHaveBeenCalledOnce();
+      expect(active).toBe(add);
+      expect(press('Tab', true).preventDefault).toHaveBeenCalledOnce();
+      expect(active).toBe(close);
+      expect(press('Escape').preventDefault).not.toHaveBeenCalled();
+      act(() => { renderer.update(<MonthDaySheet openDate={null} monthEvents={[]} {...callbacks} />); });
+      expect(renderer.root.findByProps({ role: 'dialog' }).props.onKeyDown).toBeUndefined();
+      expect(callbacks.onCreate).not.toHaveBeenCalled();
+      expect(callbacks.onEdit).not.toHaveBeenCalled();
+    } finally {
+      act(() => renderer?.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps the sheet mounted while the closing animation finishes', () => {
     vi.useFakeTimers();
     let renderer!: ReactTestRenderer;
