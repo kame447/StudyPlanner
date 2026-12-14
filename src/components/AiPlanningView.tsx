@@ -15,6 +15,7 @@ import {
   createWeeklyPlanningPreviewDisplayBlock,
 } from '../features/weeklyPlanning/preview/weeklyPlanningPreviewBlocks';
 import type { WeeklyPlanDraftBlock } from '../features/weeklyPlanning/types';
+import { handleExplicitDialogTab, useDialogFocus } from '../hooks/useDialogFocus';
 import { useExitMotion } from '../hooks/useExitMotion';
 import type { Plan } from '../types/domain';
 import { normalizeAiPlanningPreviewBlocks } from './aiPlanningPreviewPeriod';
@@ -81,6 +82,10 @@ function OwnerScopedAiPlanningView(props: AiPlanningViewProps) {
   );
   const isBusy = Boolean(state.pendingTurn || state.pendingApproval || application.chat.requiresInitialization);
   const showingPreview = active && isPreviewOpen && (allPreviewBlocks.length > 0 || actualRecords.length > 0);
+  const { dialogRef: actualConfirmationRef } = useDialogFocus<HTMLElement>(
+    showingPreview && allPreviewBlocks.length === 0,
+    requestClosePreview,
+  );
 
   useLayoutEffect(() => {
     if (!active) {
@@ -335,9 +340,12 @@ function OwnerScopedAiPlanningView(props: AiPlanningViewProps) {
             <div className="ai-planning-preview-overlay ai-planning-preview-overlay-v2" onClick={() => requestClosePreview()}>
               <section
                 className="ai-planning-preview-modal ai-planning-preview-dialog-v2"
+                ref={actualConfirmationRef}
                 role="dialog"
                 aria-modal="true"
                 aria-label="仮実績の確認"
+                tabIndex={-1}
+                onKeyDown={handleExplicitDialogTab}
                 onClick={(event) => event.stopPropagation()}
               >
                 <header className="ai-planning-preview-header">

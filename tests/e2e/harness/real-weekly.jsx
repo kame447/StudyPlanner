@@ -89,6 +89,12 @@ function RealWeeklyApplicationHarness() {
     saveWeeklyApprovedPlan: saveApprovedPlan,
   });
   const { state } = application;
+  const applicationForView = queryParams().get('actualFocus') === '1'
+    ? {
+      ...application,
+      pendingActualRecords: [{ id: 'focus-record-1', occurrenceDate: '2026-08-13', subject: '数学', minutes: 35 }],
+      approveActualRecords: async () => record('unexpected-actual-save'),
+    } : application;
 
   useEffect(() => {
     window.__realWeeklyState = state;
@@ -134,7 +140,7 @@ function RealWeeklyApplicationHarness() {
         テスト用に閉じる
       </button>
       <AiPlanningView
-        application={application}
+        application={applicationForView}
         userId={REAL_WEEKLY_USER_ID}
         selectedDate="2026-08-13"
         plans={[]}

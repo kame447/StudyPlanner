@@ -177,7 +177,7 @@ interface MonthGridPanelProps {
   timetableTerm?: TimetableTerm | null;
   timetableTerms?: TimetableTerm[];
   registerCellRef: (date: string, node: HTMLButtonElement | null) => void;
-  onCellClick: (date: string) => void;
+  onCellClick: (date: string, keyboardLauncher?: HTMLButtonElement) => void;
   onMoveSelection: (date: string, offset: number) => void;
   onOpenMonthEventEditor: (date: string) => void;
 }
@@ -310,7 +310,10 @@ export function MonthGridPanel({
                     role="gridcell"
                     className={cellClassName}
                     ref={isCurrent ? (node) => registerCellRef(cell.date, node) : undefined}
-                    onClick={isCurrent ? () => onCellClick(cell.date) : undefined}
+                    onClick={isCurrent ? (event) => {
+                      if (event?.detail === 0) onCellClick(cell.date, event.currentTarget);
+                      else onCellClick(cell.date);
+                    } : undefined}
                     onKeyDown={
                       isCurrent
                         ? (event) => {
