@@ -18,11 +18,15 @@
 /* Lucide icons are outline icons. Legacy home styles set fill: currentColor,
  * which turns House, BookOpen and CalendarRange into filled white silhouettes.
  * The selected glyph should instead be a white outline on the green circle. */
-.primary-bottom-nav .home-nav-active-circle svg,
-.primary-bottom-nav .home-nav-active-circle svg * {
+.primary-bottom-nav button.active .primary-nav-icon-slot > svg,
+.primary-bottom-nav button.active .primary-nav-icon-slot > svg * {
   color: #fff;
   stroke: currentColor !important;
   fill: none !important;
+}
+
+.primary-bottom-nav .primary-nav-icon-slot[data-indicator-traveling] > svg {
+  filter: drop-shadow(0 0 1px #182337) drop-shadow(0 0 1px #182337);
 }
 
 .primary-bottom-nav button.active > span:last-child {
