@@ -37,19 +37,27 @@ export function StartupVideo({ src, poster, canSkip = false, onComplete, childre
     clearWait();
     setOutcome(reason);
   }, [clearWait]);
-  const allowMediaWait = useCallback(() => {
+  const progressed = useCallback(() => {
+    const time = videoRef.current?.currentTime ?? 0;
+    if (!(time > lastProgress.current)) return false;
+    lastProgress.current = time;
+    return true;
+  }, []);
+  const allowMediaWait = useCallback(function scheduleWait() {
     if (!watching.current || waitTimer.current !== null) return;
-    waitTimer.current = setTimeout(() => finish('stalled'), MEDIA_WAIT_LIMIT_MS);
-  }, [finish]);
+    waitTimer.current = setTimeout(() => {
+      waitTimer.current = null;
+      if (!watching.current || isHidden()) return;
+      // A timer can run before a queued timeupdate. Trust the media clock.
+      if (progressed()) scheduleWait();
+      else finish('stalled');
+    }, MEDIA_WAIT_LIMIT_MS);
+  }, [finish, progressed]);
   const observeProgress = useCallback(() => {
     if (!watching.current) return;
-    const time = videoRef.current?.currentTime ?? 0;
-    if (time > lastProgress.current) {
-      lastProgress.current = time;
-      clearWait();
-    }
+    if (progressed()) clearWait();
     allowMediaWait();
-  }, [allowMediaWait, clearWait]);
+  }, [allowMediaWait, clearWait, progressed]);
   const skip = useCallback(() => { if (skipAllowed.current) finish('skipped'); }, [finish]);
 
   useEffect(() => { if (initialReducedMotion) reportOutcome.current?.('reduced-motion'); }, [initialReducedMotion]);
