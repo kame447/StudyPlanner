@@ -1,0 +1,178 @@
+import { useCallback, useEffect, useRef } from 'react';
+import type { PrimaryNavItem } from '../components/PrimaryBottomNav';
+import { getMotionLevel, subscribeMotion } from '../lib/motionPreference';
+
+const PAGE_ORDER: readonly PrimaryNavItem[] = ['ai-planning', 'schedule', 'home', 'bookshelf', 'timetable'];
+const PRIMARY_MAIN = '.app-shell:not([hidden]) > main';
+const ROOT: Record<PrimaryNavItem, string> = {
+  'ai-planning': '.ai-planning-view-shell-v2:not([hidden]) .ai-planning-view:not([hidden])',
+  'schedule': '.schedule-month-view',
+  'home': '.home-dashboard:not([data-initial-layout-pending])',
+  'bookshelf': '.bookshelf-view',
+  'timetable': '.timetable-view',
+};
+const OUTSIDE_ROUTE = '[hidden], [inert], [aria-hidden="true"], .route-skeleton';
+const UNSAFE_OVERLAY = '.overlay, [aria-modal="true"], [role="alertdialog"], .ai-chat-drawer-layer, .ai-planning-preview-overlay';
+const CSS_TOP = '--primary-page-slide-top';
+const CSS_BOTTOM = '--primary-page-slide-bottom';
+const MAX_READY_WAIT_MS = 75;
+
+type Transition = {
+  ready: Promise<unknown>;
+  finished: Promise<unknown>;
+  updateCallbackDone: Promise<unknown>;
+  skipTransition: () => void;
+};
+type TransitionDocument = Omit<Document, 'startViewTransition'> & {
+  startViewTransition?: (update: () => void | Promise<void>) => Transition;
+};
+
+function paintedBox(node: Element | null | undefined): DOMRect | null {
+  if (!node || !node.isConnected || node.closest(OUTSIDE_ROUTE)) return null;
+  const box = node.getBoundingClientRect();
+  return box.width > 0 && box.height > 0 && window.getComputedStyle(node).visibility === 'visible' ? box : null;
+}
+
+function targetReady(main: HTMLElement, target: PrimaryNavItem): boolean {
+  return main.dataset.primaryPage === target &&
+    [...main.querySelectorAll(ROOT[target])].some(route => Boolean(paintedBox(route)));
+}
+
+function slideBounds(main: HTMLElement, source: PrimaryNavItem) {
+  if (document.visibilityState === 'hidden' || getMotionLevel() !== 'standard' || !targetReady(main, source)) return null;
+  if (Math.abs(window.scrollY) > 1 || Math.abs(main.scrollTop) > 1 || window.scrollX !== 0) return null;
+  const focus = document.activeElement;
+  if (focus instanceof HTMLElement && (focus.isContentEditable || focus.matches('input, textarea, select'))) return null;
+  const viewport = window.visualViewport;
+  const height = document.documentElement.clientHeight;
+  if (viewport && (Math.abs(viewport.scale - 1) > 0.01 || Math.abs(viewport.offsetTop) > 1 ||
+      Math.abs(viewport.offsetLeft) > 1 || height - viewport.height > 24)) return null;
+  const shell = main.parentElement;
+  if ([...document.querySelectorAll(UNSAFE_OVERLAY)].some(node => Boolean(paintedBox(node)))) return null;
+  const header = paintedBox(shell?.querySelector(':scope > .primary-app-header'));
+  const footer = paintedBox(shell?.querySelector(':scope > .primary-bottom-nav'));
+  if (!header || !footer || header.bottom < 0 || footer.top <= header.bottom || footer.top > height) return null;
+  return { top: Math.ceil(header.bottom), bottom: Math.ceil(height - footer.top) };
+}
+
+/** Stop suppressing the old route fade when this primary route is left. */
+function markOpaque(main: HTMLElement, target: PrimaryNavItem): () => void {
+  main.dataset.primaryRouteOpaque = '';
+  let arrived = main.dataset.primaryPage === target;
+  const check = () => {
+    const current = main.dataset.primaryPage === target;
+    if (arrived && !current) clear();
+    else arrived ||= current;
+  };
+  const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(check);
+  const clear = () => { observer?.disconnect(); delete main.dataset.primaryRouteOpaque; };
+  observer?.observe(main, { attributes: true, attributeFilter: ['data-primary-page'] });
+  return clear;
+}
+
+export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem, navigate: () => void) => void {
+  const generation = useRef(0);
+  const flight = useRef<{ stop: () => void; navigate: () => void } | null>(null);
+  const clearOpacity = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const stopMotion = subscribeMotion(() => {
+      if (getMotionLevel() !== 'standard') {
+        const active = flight.current;
+        active?.stop();
+        active?.navigate(); // The browser may not have called the update yet.
+      }
+    });
+    return () => {
+      ++generation.current;
+      flight.current?.stop();
+      clearOpacity.current?.();
+      stopMotion();
+    };
+  }, []);
+
+  return useCallback((from, to, navigate) => {
+    if (from === to || typeof document === 'undefined' || typeof window === 'undefined') {
+      navigate();
+      return;
+    }
+    const id = ++generation.current;
+    flight.current?.stop();
+    clearOpacity.current?.();
+    clearOpacity.current = null;
+
+    let navigated = false;
+    const commit = () => {
+      if (navigated || generation.current !== id) return;
+      navigated = true;
+      navigate();
+    };
+    const doc = document as TransitionDocument;
+    const mainElement = doc.querySelector<HTMLElement>(PRIMARY_MAIN);
+    if (!mainElement) { commit(); return; }
+    const main: HTMLElement = mainElement;
+    clearOpacity.current = markOpaque(main, to);
+    const native = doc.startViewTransition;
+    const bounds = typeof native === 'function' ? slideBounds(main, from) : null;
+    if (!native || !bounds) { commit(); return; }
+
+    const root = doc.documentElement;
+    root.dataset.primaryPageSlide = PAGE_ORDER.indexOf(to) > PAGE_ORDER.indexOf(from) ? 'right' : 'left';
+    root.style.setProperty(CSS_TOP, `${bounds.top}px`);
+    root.style.setProperty(CSS_BOTTOM, `${bounds.bottom}px`);
+
+    let transition: Transition | null = null;
+    let cancelWait: (() => void) | null = null;
+    let stopped = false;
+    const clearDirection = () => {
+      if (flight.current !== active) return;
+      flight.current = null;
+      delete root.dataset.primaryPageSlide;
+      root.style.removeProperty(CSS_TOP);
+      root.style.removeProperty(CSS_BOTTOM);
+    };
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      cancelWait?.();
+      transition?.skipTransition();
+      clearDirection();
+    };
+    const active = { stop, navigate: commit };
+    flight.current = active;
+    const update = () => {
+      commit();
+      if (stopped || generation.current !== id || targetReady(main, to)) return;
+      return new Promise<void>(resolve => {
+        const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(check);
+        const timer = window.setTimeout(() => {
+          finish();
+          stop(); // Let the existing cold-route skeleton / error present normally.
+        }, MAX_READY_WAIT_MS);
+        function finish() {
+          window.clearTimeout(timer);
+          observer?.disconnect();
+          cancelWait = null;
+          resolve();
+        }
+        function check() {
+          if (targetReady(main, to)) finish();
+        }
+        cancelWait = finish;
+        observer?.observe(main, { attributes: true, childList: true, subtree: true });
+        check();
+      });
+    };
+
+    try {
+      transition = native.call(doc, update);
+      if (stopped) transition.skipTransition();
+      // Native readiness may reject even when the app update is valid.
+      void transition.ready.catch(() => { stop(); commit(); });
+      void transition.updateCallbackDone.catch(() => { stop(); });
+      void transition.finished.then(clearDirection, () => { stop(); commit(); });
+    } catch {
+      stop();
+      commit();
+    }
+  }, []);
+}
