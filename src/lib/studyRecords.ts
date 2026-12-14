@@ -131,7 +131,16 @@ function getExpandedPlansForActuals({
     return [];
   }
 
-  return expandPlansForDateRange(plans, range.startDate, range.endDate);
+  // Only linked records can look up an expanded occurrence. Keep the existing
+  // calendar traversal and original plan order for duplicate occurrence keys.
+  // Nonstandard dates retain the complete traversal and projection behavior.
+  const linkedDates = actuals.filter((actual) => actual.planId).map((actual) => actual.occurrenceDate);
+  const isoDateShape = /^\d{4}-\d{2}-\d{2}$/;
+  const occurrenceDates = isoDateShape.test(range.startDate) && isoDateShape.test(range.endDate)
+    && linkedDates.every((date) => isoDateShape.test(date))
+    ? new Set(linkedDates)
+    : undefined;
+  return expandPlansForDateRange(plans, range.startDate, range.endDate, occurrenceDates);
 }
 
 function resolveActualPlan(
