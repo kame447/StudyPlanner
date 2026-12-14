@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type RefObject } from 'react';
 import { handleExplicitDialogTab, useDialogFocus } from '../hooks/useDialogFocus';
 import { getMonthEventColor, getScheduleOccurrenceColor, scheduleEventColorStyle } from '../lib/scheduleEventColor';
 import { Plus, X } from 'lucide-react';
@@ -33,6 +33,7 @@ function formatHeading(dateString: string): string {
 interface MonthDaySheetProps {
   openDate: string | null;
   keyboardLauncher?: HTMLButtonElement | null;
+  skipKeyboardRestoreRef?: RefObject<boolean>;
   userId?: string;
   plans?: Plan[];
   monthEvents: MonthEvent[];
@@ -159,6 +160,7 @@ function buildEntries(params: {
 export function MonthDaySheet({
   openDate,
   keyboardLauncher = null,
+  skipKeyboardRestoreRef,
   userId,
   plans = [],
   monthEvents,
@@ -232,7 +234,7 @@ export function MonthDaySheet({
   // opened editor or deliberate focus must take precedence over its controls.
   const { dialogRef, initialFocusRef } = useDialogFocus<HTMLElement>(
     Boolean(openDate && renderedDate), onClose,
-    { requireHostOnOpen: true, keyboardLauncher },
+    { requireHostOnOpen: true, keyboardLauncher, skipKeyboardRestoreRef },
   );
 
   if (!renderedDate) return null;

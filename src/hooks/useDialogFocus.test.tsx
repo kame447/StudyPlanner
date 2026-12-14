@@ -9,6 +9,8 @@ function fixture(withControls = false, initiallyVisible = true, initiallyMounted
   let mounted = initiallyMounted;
   const listeners = new Set<(event: KeyboardEvent) => void>();
   const frames = new Map<number, () => void>();
+  const microtasks: Array<() => void> = [];
+  const skipKeyboardRestoreRef = { current: false };
   let frame = 0;
   let activeElement: Element | null = null;
   class Element {
@@ -28,6 +30,7 @@ function fixture(withControls = false, initiallyVisible = true, initiallyMounted
   activeElement = explicitKeyboard ? body : previous;
   vi.stubGlobal('HTMLElement', Element); vi.stubGlobal('document', { body, documentElement, get activeElement() { return activeElement; } });
   vi.stubGlobal('window', {
+    queueMicrotask: (callback: () => void) => microtasks.push(callback),
     requestAnimationFrame: (callback: () => void) => { frames.set(++frame, callback); return frame; },
     cancelAnimationFrame: (id: number) => frames.delete(id),
     addEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => listeners.add(listener),
@@ -37,6 +40,7 @@ function fixture(withControls = false, initiallyVisible = true, initiallyMounted
     const { dialogRef } = useDialogFocus<HTMLDivElement>(open, close, explicitKeyboard ? {
       keyboardLauncher: previous as unknown as HTMLButtonElement,
       returnViaParentHost: parentHost as unknown as HTMLElement,
+      skipKeyboardRestoreRef,
     } : {});
     return mounted ? <div ref={dialogRef} /> : null;
   }
@@ -44,6 +48,8 @@ function fixture(withControls = false, initiallyVisible = true, initiallyMounted
   return { dialog, previous, newerDialog, documentElement, parentHost, close, listeners, first, last, active: () => activeElement,
     mountHost() { mounted = true; act(() => renderer!.update(<Probe />)); },
     open(value: boolean) { act(() => renderer!.update(<Probe open={value} />)); },
+    skipKeyboardRestoreRef,
+    microtasks() { microtasks.splice(0).forEach(callback => callback()); },
     frame() { const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback()); },
     key(key: string, shiftKey = false) { const preventDefault = vi.fn(); listeners.forEach(listener => listener({ key, shiftKey, preventDefault } as unknown as KeyboardEvent)); return preventDefault; },
   };
@@ -147,7 +153,7 @@ it('restores the actual keyboard launcher after the browser briefly focuses the 
   const f = fixture(true, true, true, true);
   f.open(false);
   f.documentElement.focus();
-  f.frame();
+  f.microtasks();
   expect(f.active()).toBe(f.previous);
   expect(f.previous.focus).toHaveBeenCalledWith({ preventScroll: true });
 });
@@ -156,7 +162,7 @@ it('restores the actual picker trigger after temporary focus on its exact parent
   const f = fixture(true, true, true, true);
   f.open(false);
   f.parentHost.focus();
-  f.frame();
+  f.microtasks();
   expect(f.active()).toBe(f.previous);
 });
 
@@ -165,7 +171,27 @@ it.each([false, true])('never overrides deliberate newer focus for an explicit k
   if (beforeClose) f.newerDialog.focus();
   f.open(false);
   if (!beforeClose) f.newerDialog.focus();
-  f.frame();
+  f.microtasks();
   expect(f.active()).toBe(f.newerDialog);
+  expect(f.previous.focus).not.toHaveBeenCalled();
+});
+
+it('cancels queued keyboard restoration if the dialog opens again before the commit settles', () => {
+  const f = fixture(true, true, true, true);
+  f.open(false);
+  f.open(true);
+  f.microtasks();
+  expect(f.active()).toBe(f.dialog);
+  expect(f.previous.focus).not.toHaveBeenCalled();
+});
+
+it('does not return to the grid when the closing sheet intentionally opens another screen', () => {
+  const f = fixture(true, true, true, true);
+  f.skipKeyboardRestoreRef.current = true;
+  f.open(false);
+  f.documentElement.focus();
+  f.microtasks();
+  f.frame();
+  expect(f.active()).toBe(f.documentElement);
   expect(f.previous.focus).not.toHaveBeenCalled();
 });

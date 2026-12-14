@@ -66,6 +66,7 @@ export function MonthView({
   const [eventModalInitialEventId, setEventModalInitialEventId] = useState<string | null>(null);
   const [daySheetDate, setDaySheetDate] = useState<string | null>(null);
   const daySheetKeyboardLauncher = useRef<HTMLButtonElement | null>(null);
+  const skipDaySheetKeyboardRestore = useRef(false);
   const keyboardEditorDay = useRef<string | null>(null);
   const pendingEditorFocusReturn = useRef<string | null>(null);
   const { isExiting: isEventModalClosing, requestExit: requestCloseMonthEventEditor } =
@@ -158,6 +159,7 @@ export function MonthView({
   }, [eventModalDate]);
 
   function openMonthEventEditor(date: string, initialEventId: string | null = null, fromKeyboard = false) {
+    skipDaySheetKeyboardRestore.current = true;
     keyboardEditorDay.current = fromKeyboard ? date : null;
     onSelectDate(date);
     setDaySheetDate(null);
@@ -201,6 +203,7 @@ export function MonthView({
     }
 
     pendingCellClickTimeout.current = window.setTimeout(() => {
+      skipDaySheetKeyboardRestore.current = false;
       daySheetKeyboardLauncher.current = keyboardLauncher ?? null;
       onSelectDate(date);
       setDaySheetDate(date);
@@ -305,6 +308,7 @@ export function MonthView({
       <MonthDaySheet
         openDate={daySheetDate}
         keyboardLauncher={daySheetDate ? daySheetKeyboardLauncher.current : null}
+        skipKeyboardRestoreRef={skipDaySheetKeyboardRestore}
         userId={userId}
         plans={plans}
         monthEvents={monthEvents}
@@ -317,6 +321,7 @@ export function MonthView({
         onCreateFromKeyboard={(date) => openMonthEventEditor(date, null, true)}
         onEdit={(event) => openMonthEventEditor(daySheetDate ?? event.date, event.id)}
         onOpenDay={(date) => {
+          skipDaySheetKeyboardRestore.current = true;
           setDaySheetDate(null);
           (onOpenDay ?? onOpenWeek)(date);
         }}

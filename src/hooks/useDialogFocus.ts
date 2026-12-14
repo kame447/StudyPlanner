@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 
 const FOCUSABLE_SELECTOR = [
   'button:not([disabled])',
@@ -28,10 +28,12 @@ export function useDialogFocus<T extends HTMLElement>(
     requireHostOnOpen = false,
     keyboardLauncher = null,
     returnViaParentHost = null,
+    skipKeyboardRestoreRef,
   }: {
     requireHostOnOpen?: boolean;
     keyboardLauncher?: HTMLButtonElement | null;
     returnViaParentHost?: HTMLElement | null;
+    skipKeyboardRestoreRef?: RefObject<boolean>;
   } = {},
 ) {
   const dialogRef = useRef<T | null>(null);
@@ -39,6 +41,7 @@ export function useDialogFocus<T extends HTMLElement>(
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   const returnFocusFrameRef = useRef<number | null>(null);
+  const keyboardFocusGeneration = useRef(0);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -50,6 +53,7 @@ export function useDialogFocus<T extends HTMLElement>(
     // its open state and host commit together can require that host.
     const hostAtOpen = dialogRef.current;
     if (requireHostOnOpen && !hostAtOpen) return undefined;
+    const openedGeneration = ++keyboardFocusGeneration.current;
 
     if (returnFocusFrameRef.current !== null) {
       window.cancelAnimationFrame(returnFocusFrameRef.current);
@@ -107,13 +111,13 @@ export function useDialogFocus<T extends HTMLElement>(
       window.removeEventListener('keydown', handleKeyDown);
       const previousFocus = previousFocusRef.current;
       const focusAtClose = document.activeElement;
-      returnFocusFrameRef.current = window.requestAnimationFrame(() => {
-        returnFocusFrameRef.current = null;
-        // A newer dialog or deliberate user focus wins over an old cleanup.
-        const active = document.activeElement;
-        // WebKit can move focus while the old host disappears. Only explicit
-        // keyboard dialogs may recognize their own outgoing host or parent shell.
-        if (keyboardLauncher) {
+      if (keyboardLauncher) {
+        // Restore after this DOM commit, without depending on a paint callback.
+        // WebKit may postpone one long enough for a newer dialog to have closed.
+        if (skipKeyboardRestoreRef?.current) return;
+        window.queueMicrotask(() => {
+          if (keyboardFocusGeneration.current !== openedGeneration || skipKeyboardRestoreRef?.current) return;
+          const active = document.activeElement;
           const inClosingContext = (element: Element | null) =>
             element === null || element === document.body || element === document.documentElement ||
             element === keyboardLauncher || element === returnViaParentHost ||
@@ -121,13 +125,18 @@ export function useDialogFocus<T extends HTMLElement>(
           if (!inClosingContext(focusAtClose) || !inClosingContext(active)) return;
           if (active !== keyboardLauncher && keyboardLauncher.isConnected && !keyboardLauncher.disabled &&
               isVisible(keyboardLauncher)) keyboardLauncher.focus({ preventScroll: true });
-          return;
-        }
+        });
+        return;
+      }
+      returnFocusFrameRef.current = window.requestAnimationFrame(() => {
+        returnFocusFrameRef.current = null;
+        // A newer dialog or deliberate user focus wins over an old cleanup.
+        const active = document.activeElement;
         if (active !== focusAtClose && active !== document.body) return;
         if (previousFocus?.isConnected && isVisible(previousFocus)) previousFocus.focus();
       });
     };
-  }, [open, requireHostOnOpen, keyboardLauncher, returnViaParentHost]);
+  }, [open, requireHostOnOpen, keyboardLauncher, returnViaParentHost, skipKeyboardRestoreRef]);
 
   return { dialogRef, initialFocusRef };
 }
