@@ -35,3 +35,16 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+
+/* Suppress the browser's vertical boundary effect for the visible planner.
+ * Keep the viewport and inner regions scrollable, leave horizontal gestures
+ * alone, and let the more specific modal policies retain their precedence. */
+html:has(:where(.app-shell > .primary-bottom-nav)) {
+  overscroll-behavior-y: var(--planner-viewport-overscroll-y, none);
+}
+
+/* Settings and streak screens keep the planner mounted but hidden. A positive
+ * hidden match also invalidates the root style on WebKit when toggled. */
+html:has(.app-shell[hidden]) {
+  --planner-viewport-overscroll-y: auto;
+}
