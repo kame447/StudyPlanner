@@ -1,4 +1,5 @@
 import { expect, test } from './support/fixed-clock.mjs';
+import { waitForPrimaryPageSlideToSettle } from './support/primary-page-layout.mjs';
 
 function seedBookshelfMobileState(page) {
   return page.addInitScript(() => {
@@ -68,6 +69,7 @@ async function waitForAnimations(locator) {
 }
 
 async function readFabGeometry(fab) {
+  await waitForPrimaryPageSlideToSettle(fab.page());
   return fab.evaluate((button) => {
     const rect = button.getBoundingClientRect();
     const style = getComputedStyle(button);
