@@ -1,59 +1,24 @@
+"""Apply the evidence-led candidate only in the disposable diagnostic CI checkout."""
+import hashlib
+import json
+import subprocess
 from pathlib import Path
-hook=Path('src/hooks/useDialogFocus.ts')
-spec=Path('tests/e2e/month-day-sheet.focus-regression.mjs')
-def rewrite(path, changes):
-    s=path.read_text()
-    for old,new in changes:
-        if s.count(old)!=1:
-            raise RuntimeError((str(path),s.count(old),old))
-        s=s.replace(old,new)
-    path.write_text(s)
-rewrite(hook,[
-("const FOCUSABLE_SELECTOR = [", """// Disposable diagnostic code: only executed in isolated CI synthetic previews.
-function diag(stage: string, ...nodes: Array<Element | null | undefined>): void {
-  if (typeof window === 'undefined') return;
-  (window as Window & { __lpMonthFocus?: (stage: string, ...nodes: Array<Element | null | undefined>) => void })
-    .__lpMonthFocus?.(stage, ...nodes);
-}
 
-const FOCUSABLE_SELECTOR = ["""),
-("  host.focus({ preventScroll: true });","  diag('editor-host-before', host, document.activeElement);\n  host.focus({ preventScroll: true });\n  diag('editor-host-after', host, document.activeElement);"),
-("    const hostAtOpen = dialogRef.current;","    const hostAtOpen = dialogRef.current;\n    diag('hook-open', hostAtOpen, document.activeElement, keyboardLauncher, returnViaParentHost);"),
-("      const focusAtClose = document.activeElement;","      const focusAtClose = document.activeElement;\n      diag('hook-cleanup', hostAtOpen, focusAtClose, previousFocus, keyboardLauncher, returnViaParentHost);"),
-("        const active = document.activeElement;\n        // WebKit can move", "        const active = document.activeElement;\n        diag('restore-frame', hostAtOpen, focusAtClose, active, previousFocus, keyboardLauncher);\n        // WebKit can move"),
-("          if (!inClosingContext(focusAtClose) || !inClosingContext(active)) return;", "          if (!inClosingContext(focusAtClose) || !inClosingContext(active)) {\n            diag('restore-guard-stopped', focusAtClose, active, keyboardLauncher);\n            return;\n          }\n          diag('restore-before-attempt', active, keyboardLauncher);"),
-("              isVisible(keyboardLauncher)) keyboardLauncher.focus({ preventScroll: true });","              isVisible(keyboardLauncher)) keyboardLauncher.focus({ preventScroll: true });\n          diag('restore-after-attempt', document.activeElement, keyboardLauncher);\n          window.requestAnimationFrame(() => diag('restore-next-frame', document.activeElement, keyboardLauncher));"),
-("        if (previousFocus?.isConnected && isVisible(previousFocus)) previousFocus.focus();","        if (previousFocus?.isConnected && isVisible(previousFocus)) previousFocus.focus();\n        diag('implicit-after-attempt', document.activeElement, previousFocus);"),
-])
-rewrite(spec,[
-("  await page.addInitScript(() => {", """  await page.addInitScript(() => {
-    const ids = new WeakMap(), events = [];
-    let serial = 0;
-    const snap = node => {
-      if (!(node instanceof Element)) return null;
-      if (!ids.has(node)) ids.set(node, ++serial);
-      return [ids.get(node), node.tagName, node.getAttribute('class')?.slice(0,130),
-        node.getAttribute('role'), node.getAttribute('aria-selected'),
-        node.isConnected, node instanceof HTMLElement ? node.tabIndex : null,
-        Boolean(node.disabled), node.getClientRects().length,
-        !!node.closest('[inert]'), !!node.closest('[aria-hidden="true"]')];
-    };
-    window.__lpMonthFocus = (stage, ...nodes) => {
-      if (events.length<260) events.push([Math.round(performance.now()), stage, ...nodes.map(snap)]);
-    };
-    window.__lpMonthFocusRows = events;
-    for(const kind of ['focusin','focusout']){
-      document.addEventListener(kind,(event)=>window.__lpMonthFocus(kind,event.target,event.relatedTarget),true);
-    }
-    document.addEventListener('keydown',event=>{
-      if(['Escape','Tab','Enter',' '].includes(event.key))window.__lpMonthFocus('key:'+event.key,event.target,document.activeElement);
-    },true);"""),
-("test.use({viewport:", """test.afterEach(async ({page}, info) => {
-  const rows = await page.evaluate(() => window.__lpMonthFocusRows ?? []);
-  const text = JSON.stringify({ name: info.title, status: info.status, rows });
-  await info.attach('linux-webkit-focus-timeline', {contentType:'application/json',body:text});
-  console.log('LAPLANS_WEBKIT_FOCUS_DIAG ' + text);
-});
-
-test.use({viewport:"""),
-])
+CHANGES = json.loads("[{\"path\":\"src/hooks/useDialogFocus.ts\",\"blob\":\"efeb423f961c644faf9c49ca43c839c15a1fe72c\",\"changes\":[[\"type KeyboardEvent as ReactKeyboardEvent }\",\"type KeyboardEvent as ReactKeyboardEvent, type RefObject }\"],[\"    returnViaParentHost = null,\",\"    returnViaParentHost = null,\\n    skipKeyboardRestoreRef,\"],[\"    returnViaParentHost?: HTMLElement | null;\",\"    returnViaParentHost?: HTMLElement | null;\\n    skipKeyboardRestoreRef?: RefObject<boolean>;\"],[\"  const returnFocusFrameRef = useRef<number | null>(null);\",\"  const returnFocusFrameRef = useRef<number | null>(null);\\n  const keyboardFocusGeneration = useRef(0);\"],[\"    if (requireHostOnOpen && !hostAtOpen) return undefined;\",\"    if (requireHostOnOpen && !hostAtOpen) return undefined;\\n    const openedGeneration = ++keyboardFocusGeneration.current;\"],[\"      returnFocusFrameRef.current = window.requestAnimationFrame(() => {\\n        returnFocusFrameRef.current = null;\\n        // A newer dialog or deliberate user focus wins over an old cleanup.\\n        const active = document.activeElement;\\n        // WebKit can move focus while the old host disappears. Only explicit\\n        // keyboard dialogs may recognize their own outgoing host or parent shell.\\n        if (keyboardLauncher) {\\n          const inClosingContext = (element: Element | null) =>\\n            element === null || element === document.body || element === document.documentElement ||\\n            element === keyboardLauncher || element === returnViaParentHost ||\\n            hostAtOpen?.contains(element);\\n          if (!inClosingContext(focusAtClose) || !inClosingContext(active)) return;\\n          if (active !== keyboardLauncher && keyboardLauncher.isConnected && !keyboardLauncher.disabled &&\\n              isVisible(keyboardLauncher)) keyboardLauncher.focus({ preventScroll: true });\\n          return;\\n        }\\n        if (active !== focusAtClose && active !== document.body) return;\\n        if (previousFocus?.isConnected && isVisible(previousFocus)) previousFocus.focus();\\n      });\",\"      if (keyboardLauncher) {\\n        // Restore after this DOM commit, without depending on a paint callback.\\n        // WebKit may postpone one long enough for a newer dialog to have closed.\\n        if (skipKeyboardRestoreRef?.current) return;\\n        window.queueMicrotask(() => {\\n          if (keyboardFocusGeneration.current !== openedGeneration || skipKeyboardRestoreRef?.current) return;\\n          const active = document.activeElement;\\n          const inClosingContext = (element: Element | null) =>\\n            element === null || element === document.body || element === document.documentElement ||\\n            element === keyboardLauncher || element === returnViaParentHost ||\\n            hostAtOpen?.contains(element);\\n          if (!inClosingContext(focusAtClose) || !inClosingContext(active)) return;\\n          if (active !== keyboardLauncher && keyboardLauncher.isConnected && !keyboardLauncher.disabled &&\\n              isVisible(keyboardLauncher)) keyboardLauncher.focus({ preventScroll: true });\\n        });\\n        return;\\n      }\\n      returnFocusFrameRef.current = window.requestAnimationFrame(() => {\\n        returnFocusFrameRef.current = null;\\n        // A newer dialog or deliberate user focus wins over an old cleanup.\\n        const active = document.activeElement;\\n        if (active !== focusAtClose && active !== document.body) return;\\n        if (previousFocus?.isConnected && isVisible(previousFocus)) previousFocus.focus();\\n      });\"],[\"  }, [open, requireHostOnOpen, keyboardLauncher, returnViaParentHost]);\",\"  }, [open, requireHostOnOpen, keyboardLauncher, returnViaParentHost, skipKeyboardRestoreRef]);\"]],\"suffix\":\"\"},{\"path\":\"src/components/MonthDaySheet.tsx\",\"blob\":\"c59e950a314f842af37943fa339c5b6aa656a63b\",\"changes\":[[\"import { useEffect, useMemo, useState } from 'react';\",\"import { useEffect, useMemo, useState, type RefObject } from 'react';\"],[\"  keyboardLauncher?: HTMLButtonElement | null;\",\"  keyboardLauncher?: HTMLButtonElement | null;\\n  skipKeyboardRestoreRef?: RefObject<boolean>;\"],[\"  keyboardLauncher = null,\",\"  keyboardLauncher = null,\\n  skipKeyboardRestoreRef,\"],[\"    { requireHostOnOpen: true, keyboardLauncher },\",\"    { requireHostOnOpen: true, keyboardLauncher, skipKeyboardRestoreRef },\"]],\"suffix\":\"\"},{\"path\":\"src/components/MonthView.tsx\",\"blob\":\"8b8fcd4b810f41e3f7d699e2f7fe44f8c07c2b72\",\"changes\":[[\"  const daySheetKeyboardLauncher = useRef<HTMLButtonElement | null>(null);\",\"  const daySheetKeyboardLauncher = useRef<HTMLButtonElement | null>(null);\\n  const skipDaySheetKeyboardRestore = useRef(false);\"],[\"    keyboardEditorDay.current = fromKeyboard ? date : null;\",\"    skipDaySheetKeyboardRestore.current = true;\\n    keyboardEditorDay.current = fromKeyboard ? date : null;\"],[\"      daySheetKeyboardLauncher.current = keyboardLauncher ?? null;\",\"      skipDaySheetKeyboardRestore.current = false;\\n      daySheetKeyboardLauncher.current = keyboardLauncher ?? null;\"],[\"        keyboardLauncher={daySheetDate ? daySheetKeyboardLauncher.current : null}\",\"        keyboardLauncher={daySheetDate ? daySheetKeyboardLauncher.current : null}\\n        skipKeyboardRestoreRef={skipDaySheetKeyboardRestore}\"],[\"        onOpenDay={(date) => {\\n          setDaySheetDate(null);\",\"        onOpenDay={(date) => {\\n          skipDaySheetKeyboardRestore.current = true;\\n          setDaySheetDate(null);\"]],\"suffix\":\"\"},{\"path\":\"src/hooks/useDialogFocus.test.tsx\",\"blob\":\"945d65ac79189e1298bf4a87540d05c41b0c64da\",\"changes\":[[\"  const frames = new Map<number, () => void>();\",\"  const frames = new Map<number, () => void>();\\n  const microtasks: Array<() => void> = [];\\n  const skipKeyboardRestoreRef = { current: false };\"],[\"  vi.stubGlobal('window', {\\n    requestAnimationFrame: (callback:\",\"  vi.stubGlobal('window', {\\n    queueMicrotask: (callback: () => void) => microtasks.push(callback),\\n    requestAnimationFrame: (callback:\"],[\"      returnViaParentHost: parentHost as unknown as HTMLElement,\",\"      returnViaParentHost: parentHost as unknown as HTMLElement,\\n      skipKeyboardRestoreRef,\"],[\"    frame() { const pending = [...frames.values()];\",\"    skipKeyboardRestoreRef,\\n    microtasks() { microtasks.splice(0).forEach(callback => callback()); },\\n    frame() { const pending = [...frames.values()];\"],[\"  f.documentElement.focus();\\n  f.frame();\",\"  f.documentElement.focus();\\n  f.microtasks();\"],[\"  f.parentHost.focus();\\n  f.frame();\",\"  f.parentHost.focus();\\n  f.microtasks();\"],[\"  if (!beforeClose) f.newerDialog.focus();\\n  f.frame();\",\"  if (!beforeClose) f.newerDialog.focus();\\n  f.microtasks();\"]],\"suffix\":\"\\nit('cancels queued keyboard restoration if the dialog opens again before the commit settles', () => {\\n  const f = fixture(true, true, true, true);\\n  f.open(false);\\n  f.open(true);\\n  f.microtasks();\\n  expect(f.active()).toBe(f.dialog);\\n  expect(f.previous.focus).not.toHaveBeenCalled();\\n});\\n\\nit('does not return to the grid when the closing sheet intentionally opens another screen', () => {\\n  const f = fixture(true, true, true, true);\\n  f.skipKeyboardRestoreRef.current = true;\\n  f.open(false);\\n  f.documentElement.focus();\\n  f.microtasks();\\n  f.frame();\\n  expect(f.active()).toBe(f.documentElement);\\n  expect(f.previous.focus).not.toHaveBeenCalled();\\n});\\n\"}]")
+for change in CHANGES:
+    path = Path(change["path"])
+    raw = path.read_bytes()
+    git_blob = hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw).hexdigest()
+    if git_blob != change["blob"]:
+        raise RuntimeError(("Unexpected input blob for", path, git_blob))
+    text = raw.decode("utf-8")
+    for old, new in change["changes"]:
+        if text.count(old) != 1:
+            raise RuntimeError(("Unexpected replacement count for", path, old[:60]))
+        text = text.replace(old, new)
+    path.write_text(text + change["suffix"], encoding="utf-8")
+subprocess.run(["git", "diff", "--check"], check=True)
+subprocess.run(["npm", "run", "test:run", "--", "src/hooks/useDialogFocus.test.tsx",
+                "src/components/MonthDaySheet.test.tsx", "src/components/DayCalendarDialog.pendingSelection.test.tsx",
+                "src/components/MonthView.recurringNavigation.test.tsx"], check=True)
+print("Candidate applied only to this diagnostic runner; running the original focus regressions next.")
