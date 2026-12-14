@@ -146,6 +146,56 @@ describe('selectFrequentBookshelfMaterials', () => {
     })).toEqual([idLinked, nameLinked, unstudied]);
   });
 
+  it('counts trimmed legacy matches for both same-name materials after subject and alias filtering', () => {
+    const sharedA = material('shared-a', { name: '共通', aliases: ['Focus'] });
+    const sharedB = material('shared-b', { name: '共通', aliases: ['Focus'] });
+    const otherSubject = material('other-subject', {
+      name: '共通', aliases: ['Focus'], subjectId: 'math',
+    });
+    const noMatch = material('different', {
+      name: '別教材', aliases: ['Focus'], updatedAt: '2026-08-10T00:00:00.000Z',
+    });
+    const filtered = filterBookshelfMaterials({
+      materials: [noMatch, sharedA, otherSubject, sharedB],
+      activeSubjectId: 'english',
+      searchQuery: ' focus ',
+    });
+    expect(filtered).toEqual([noMatch, sharedA, sharedB]);
+    expect(selectFrequentBookshelfMaterials({
+      materials: filtered,
+      actuals: [
+        actual({ materialId: '', materialName: '　共通　' }),
+        actual({ materialId: 'unknown', materialName: noMatch.name }),
+      ],
+      preferencesByMaterialId: new Map(),
+    })).toEqual([sharedA, sharedB, noMatch]);
+  });
+
+  it('counts each occurrence when the same record is reused in the supplied list', () => {
+    const repeated = material('repeated');
+    const recent = material('recent', { updatedAt: '2026-08-10T00:00:00.000Z' });
+    const record = actual({ materialId: repeated.id });
+    const other = actual({ materialId: recent.id });
+    const options = { materials: [recent, repeated], preferencesByMaterialId: new Map() };
+
+    expect(selectFrequentBookshelfMaterials({ ...options, actuals: [record, other] }))
+      .toEqual([recent, repeated]);
+    expect(selectFrequentBookshelfMaterials({ ...options, actuals: [record, other, record] }))
+      .toEqual([repeated, recent]);
+    expect(selectFrequentBookshelfMaterials({ ...options, actuals: [other] }))
+      .toEqual([recent, repeated]);
+  });
+
+  it('does not read actuals when the list has at most one material', () => {
+    const unreadActuals: readonly TimedActual[] = new Proxy([actual({})], {
+      get() { throw new Error('sorting a single material must not need its study records'); },
+    });
+    const options = { actuals: unreadActuals, preferencesByMaterialId: new Map() };
+    expect(selectFrequentBookshelfMaterials({ ...options, materials: [] })).toEqual([]);
+    const only = material('only');
+    expect(selectFrequentBookshelfMaterials({ ...options, materials: [only] })).toEqual([only]);
+  });
+
   it('returns empty and short lists without inventing entries', () => {
     const options = { actuals: [], preferencesByMaterialId: new Map() };
     expect(selectFrequentBookshelfMaterials({ ...options, materials: [] })).toEqual([]);
