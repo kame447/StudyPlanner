@@ -53,6 +53,8 @@ class PrimaryBottomNavMotion extends Component<MotionProps> {
 
   componentDidMount() {
     this.unsubscribe = subscribeMotion(this.stopAnimations);
+    window.addEventListener('resize', this.stopAnimations);
+    document.fonts?.addEventListener('loadingdone', this.stopAnimations);
     const nav = this.props.navRef.current;
     if (nav && typeof ResizeObserver !== 'undefined') {
       let width = nav.clientWidth;
@@ -69,6 +71,8 @@ class PrimaryBottomNavMotion extends Component<MotionProps> {
 
   componentWillUnmount() {
     this.observer?.disconnect();
+    window.removeEventListener('resize', this.stopAnimations);
+    document.fonts?.removeEventListener('loadingdone', this.stopAnimations);
     this.unsubscribe?.();
     this.stopAnimations();
   }
@@ -88,9 +92,10 @@ class PrimaryBottomNavMotion extends Component<MotionProps> {
     this.stopAnimations();
     if (getMotionLevel() !== 'standard') return;
     const buttons = Array.from(nav.querySelectorAll<HTMLButtonElement>('button[data-nav-item]'));
+    if (!buttons.length) return;
     const destinations = buttons.map(measureCell);
     const easing = getComputedStyle(buttons[0]).getPropertyValue('--primary-nav-selection-ease').trim();
-    const start = document.timeline.currentTime;
+    const start = document.timeline?.currentTime ?? null;
     const options = { duration: MOTION_DURATION_MS.slow, easing };
     const play = (element: HTMLElement | SVGElement, frames: Keyframe[]) => {
       const animation = element.animate(frames, options);

@@ -205,7 +205,7 @@ function expectChromeToMatchHome(actual, home) {
     const { activePlate, activeButton } = metrics;
     expect(activeButton).not.toBeNull();
     expect(activePlate).not.toBeNull();
-    expect(Math.abs(activePlate.width - Math.min(activeButton.width * 0.94, 160))).toBeLessThanOrEqual(1);
+    expect(Math.abs(activePlate.width - activeButton.width * (metrics.viewportWidth >= 700 ? 0.62 : 0.94))).toBeLessThanOrEqual(1);
     expect(Math.abs(activePlate.x + activePlate.width / 2 - activeButton.x - activeButton.width / 2)).toBeLessThanOrEqual(1);
   }
 

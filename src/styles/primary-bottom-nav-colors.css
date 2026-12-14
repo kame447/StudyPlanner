@@ -10,17 +10,23 @@
   color: var(--primary-nav-active-accent, var(--accent));
 }
 
+/* The dark palettes use light accent fills. A dark outline on that filled
+   plate preserves the icon contrast without changing the theme or labels. */
+:root[data-theme='dark']:not([data-appearance='pixel']) .primary-bottom-nav {
+  --primary-nav-outline-ink: #14242a;
+}
+
 .primary-bottom-nav .primary-nav-accent-plate {
   background: var(--primary-nav-active-accent, var(--accent));
-  color: #fff;
+  color: var(--primary-nav-outline-ink, #fff);
 }
 
 /* Lucide icons are outline icons. Legacy home styles set fill: currentColor,
  * which turns House, BookOpen and CalendarRange into filled white silhouettes.
- * The selected glyph should instead be a white outline on the accent plate. */
+ * The selected glyph should instead be a contrasting outline on the accent plate. */
 .primary-bottom-nav button.active .primary-nav-icon-slot > svg,
 .primary-bottom-nav button.active .primary-nav-icon-slot > svg * {
-  color: #fff;
+  color: var(--primary-nav-outline-ink, #fff);
   stroke: currentColor !important;
   fill: none !important;
 }

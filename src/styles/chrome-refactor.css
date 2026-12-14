@@ -155,7 +155,7 @@
   display: grid;
   place-items: center;
   position: relative;
-  width: min(94%, 160px);
+  width: 94%;
   height: var(--home-nav-icon-size);
 }
 
@@ -219,6 +219,12 @@
 .primary-bottom-nav.schedule-bottom-nav.home-bottom-nav span:last-child {
   font-size: var(--home-nav-label-size);
   white-space: nowrap;
+}
+
+/* Narrower visual proportion on wide rows, still proportional to the
+   owning cell so reversing an interrupted resize has no cap-induced jump. */
+@media (min-width: 700px) {
+  .primary-bottom-nav .primary-nav-icon-slot { width: 62%; }
 }
 
 /* Keep the workspace chrome on the same viewport grid as Home. */

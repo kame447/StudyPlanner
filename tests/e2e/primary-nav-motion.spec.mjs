@@ -147,3 +147,31 @@ test('below standard a press does not animate its dip, even when the level chang
   expect(await state()).toEqual({ duration: '0s', transform: 'matrix(1, 0, 0, 1, 0, 0)', running: 0 });
   await page.mouse.up();
 });
+
+test('viewport and motion preference changes cancel a moving tile without changing selection', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await seed(page);
+  await page.goto('/');
+  await expect(tab(page, 'ホーム')).toHaveAttribute('aria-current', 'page');
+  const movingCells = () => nav(page).evaluate(bar => Array.from(bar.querySelectorAll('button'))
+    .flatMap(button => button.getAnimations()).filter(animation => !animation.transitionProperty).length);
+  const hold = async (id, label) => {
+    await captureSelection(page, id, 0.45);
+    await tab(page, label).press('Enter');
+    await expect.poll(() => movingCells()).toBeGreaterThan(0);
+  };
+  await hold('schedule', '予定');
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect.poll(() => movingCells()).toBe(0);
+  await expect(tab(page, '予定')).toHaveAttribute('aria-current', 'page');
+  const fitted = await nav(page).evaluate(bar => Array.from(bar.querySelectorAll('button')).every(button => {
+    const r = button.getBoundingClientRect();
+    return r.width >= 44 && r.left >= 0 && r.right <= window.innerWidth;
+  }));
+  expect(fitted).toBe(true);
+  await hold('home', 'ホーム');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(page.locator('html')).toHaveAttribute('data-motion', 'reduced');
+  await expect.poll(() => movingCells()).toBe(0);
+  await expect(tab(page, 'ホーム')).toHaveAttribute('aria-current', 'page');
+});

@@ -21,7 +21,7 @@ async function seedAuthenticatedUser(page) {
   });
 }
 
-async function expectActiveNavColorContract(page, label) {
+async function expectActiveNavColorContract(page, label, glyph = 'rgb(255, 255, 255)') {
   const metrics = await page.evaluate((expectedLabel) => {
     const nav = document.querySelector('.primary-bottom-nav');
     const buttons = Array.from(nav?.querySelectorAll('button') ?? []);
@@ -61,9 +61,9 @@ async function expectActiveNavColorContract(page, label) {
   expect(metrics.activeText).toBe(label);
   expect(metrics.activeColor).toBe(metrics.circleBackground);
   expect(metrics.labelColor).toBe(metrics.activeColor);
-  expect(metrics.circleColor).toBe('rgb(255, 255, 255)');
-  expect(metrics.iconColor).toBe('rgb(255, 255, 255)');
-  expect(metrics.iconStroke).toBe('rgb(255, 255, 255)');
+  expect(metrics.circleColor).toBe(glyph);
+  expect(metrics.iconColor).toBe(glyph);
+  expect(metrics.iconStroke).toBe(glyph);
   expect(metrics.iconFill).toBe('none');
   expect(metrics.inactiveColor).not.toBe(metrics.activeColor);
   expect(metrics.inactiveIconStroke).toBe(metrics.inactiveColor);
@@ -97,10 +97,10 @@ test('the plate follows a dark Sakura palette with the same active and inactive 
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect.poll(() => page.locator('html').evaluate(root => getComputedStyle(root).getPropertyValue('--accent').trim())).toBe('#ef94ba');
   await expect(page.locator('.primary-bottom-nav')).toBeVisible();
-  await expectActiveNavColorContract(page, 'ホーム');
+  await expectActiveNavColorContract(page, 'ホーム', 'rgb(20, 36, 42)');
   await page.getByRole('navigation', { name: '主要ナビゲーション' }).getByRole('button', { name: '予定', exact: true }).click();
   await expect(page.locator('.schedule-main')).toBeVisible();
-  await expectActiveNavColorContract(page, '予定');
+  await expectActiveNavColorContract(page, '予定', 'rgb(20, 36, 42)');
 });
 
 test('pixel appearance keeps the inline plate squared while the selected glyph remains outlined', async ({ page }) => {
