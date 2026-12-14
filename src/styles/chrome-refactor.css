@@ -109,7 +109,8 @@
   --home-nav-icon-size: 25px;
   --home-nav-label-size: 0.66rem;
   --home-nav-active-size: 40px;
-  --home-nav-active-icon-size: 22px;
+  --primary-nav-selected-glyph-scale: 0.88;
+  --primary-nav-selected-glyph-lift: -8px;
   width: min(508px, 100%);
   height: calc(var(--primary-nav-height) + env(safe-area-inset-bottom, 0px));
   padding: 7px 8px env(safe-area-inset-bottom, 0px);
@@ -149,10 +150,36 @@
   color: var(--accent);
 }
 
+.primary-bottom-nav .primary-nav-icon-slot {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: var(--home-nav-icon-size);
+  height: var(--home-nav-icon-size);
+}
+
+.primary-bottom-nav .primary-nav-icon-slot > svg {
+  position: relative;
+  z-index: 1;
+  translate: 0 0;
+  scale: 1;
+  transition:
+    translate calc(var(--motion-duration-fast) * var(--motion-spatial)) var(--motion-ease-standard),
+    scale calc(var(--motion-duration-fast) * var(--motion-spatial)) var(--motion-ease-standard);
+}
+
+.primary-bottom-nav button.active .primary-nav-icon-slot > svg {
+  translate: 0 var(--primary-nav-selected-glyph-lift);
+  scale: var(--primary-nav-selected-glyph-scale);
+}
+
 .primary-bottom-nav .home-nav-active-circle {
+  position: absolute;
   width: var(--home-nav-active-size);
   height: var(--home-nav-active-size);
-  margin-top: -16px;
+  top: calc(50% - var(--home-nav-active-size) / 2 + var(--primary-nav-selected-glyph-lift));
+  left: calc(50% - var(--home-nav-active-size) / 2);
+  margin-top: 0;
   background: var(--accent);
   color: #fff;
   box-shadow: 0 7px 18px var(--accent-shadow);
@@ -168,12 +195,6 @@
 .primary-bottom-nav.schedule-bottom-nav.home-bottom-nav span:last-child {
   font-size: var(--home-nav-label-size);
   white-space: nowrap;
-}
-
-.primary-bottom-nav .home-nav-active-circle svg,
-.primary-bottom-nav.schedule-bottom-nav.home-bottom-nav .home-nav-active-circle svg {
-  width: var(--home-nav-active-icon-size);
-  height: var(--home-nav-active-icon-size);
 }
 
 /* Keep the workspace chrome on the same viewport grid as Home. */
@@ -240,16 +261,13 @@
     --home-nav-icon-size: 23px;
     --home-nav-label-size: 0.62rem;
     --home-nav-active-size: 37px;
-    --home-nav-active-icon-size: 20px;
+    --primary-nav-selected-glyph-scale: 0.869565;
+    --primary-nav-selected-glyph-lift: -7px;
     padding-top: 6px;
   }
 
   .primary-bottom-nav.schedule-bottom-nav.home-bottom-nav {
     padding-top: 6px;
-  }
-
-  .primary-bottom-nav .home-nav-active-circle {
-    margin-top: -14px;
   }
 }
 
@@ -279,7 +297,8 @@
     --home-nav-icon-size: 31px;
     --home-nav-label-size: 0.78rem;
     --home-nav-active-size: 49px;
-    --home-nav-active-icon-size: 27px;
+    --primary-nav-selected-glyph-scale: 0.870968;
+    --primary-nav-selected-glyph-lift: -7px;
   }
 }
 

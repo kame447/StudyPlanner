@@ -88,7 +88,22 @@ export const PrimaryBottomNav = forwardRef<HTMLElement, PrimaryBottomNavProps>(
       const toX = visibleCenterX(circle);
       if (fromX === null || toX === null) return;
       const offset = Math.round(fromX - toX);
-      if (offset !== 0) playIndicatorTravel(circle, offset);
+      if (!circle || offset === 0) return;
+      const glyphHost = circle.parentElement;
+      const animation = playIndicatorTravel(circle, offset);
+      if (!glyphHost || !animation) return;
+      // The white glyph stays at its button; give it contrast while the
+      // selection decoration is moving or fading away from underneath it.
+      glyphHost.dataset.indicatorTraveling = '';
+      const clearContrast = () => { delete glyphHost.dataset.indicatorTraveling; };
+      animation.addEventListener('finish', clearContrast, { once: true });
+      animation.addEventListener('cancel', clearContrast, { once: true });
+      return () => {
+        animation.removeEventListener('finish', clearContrast);
+        animation.removeEventListener('cancel', clearContrast);
+        clearContrast();
+        animation.cancel();
+      };
     }, [active]);
 
     const items: PrimaryNavDefinition[] = [
@@ -121,11 +136,10 @@ export const PrimaryBottomNav = forwardRef<HTMLElement, PrimaryBottomNavProps>(
                 onSelect();
               }}
             >
-              {isActive ? (
-                <span className="home-nav-active-circle" aria-hidden="true"><Icon aria-hidden="true" /></span>
-              ) : (
-                <Icon aria-hidden="true" />
-              )}
+              <span className="primary-nav-icon-slot" aria-hidden="true">
+                {isActive && <span className="home-nav-active-circle" />}
+                <Icon key="glyph" aria-hidden="true" />
+              </span>
               <span>{label}</span>
             </button>
           );
