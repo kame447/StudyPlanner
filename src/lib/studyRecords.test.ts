@@ -254,3 +254,59 @@ it.each([
   const result = normalizeStudyRecordsForDisplay({ plans: [], actuals: rows, startDate, endDate });
   expect(result.map(row => row.id).sort()).toEqual([...expected].sort());
 });
+
+it('selects only queried days without changing record order, series fallback or stored source precedence', () => {
+  const day = '2026-05-04';
+  const selectRule = { id: 'special', kind: 'date' as const, startDate: day, until: null,
+    dates: [day], weekdays: [], dayType: null, isOverride: true, startTime: '07:00', endTime: '08:00',
+    title: '当日の特別授業' };
+  const first = plan({ id: 'duplicate', title: '展開できた予定' });
+  const last = plan({ id: 'duplicate', title: '除外した予定', excludedDates: [day] });
+  const override = plan({ id: 'cancelled', recurrenceRules: [selectRule], excludedDates: [day] });
+  const repeated = plan({ id: 'legacy', repeat: 'weekly', title: '繰り返し' });
+  const monthEvent: MonthEvent = { id: 'major', userId: 'user-1', date: day, title: '主要予定',
+    startTime: '15:00', endTime: '16:00', repeat: 'none', repeatUntil: null, excludedDates: [],
+    url: '', memo: '', checklist: [], locationTags: [], createdAt: timestamp, updatedAt: timestamp };
+  const records = [
+    actual({ id: 'standalone', occurrenceDate: '2026-12-01', title: '独立', planId: null }),
+    actual({ id: 'older', planId: first.id, title: '旧記録' }),
+    actual({ id: 'winner', planId: first.id, title: '', subject: '', updatedAt: '2026-05-05T00:00:00.000Z' }),
+    actual({ id: 'override', planId: override.id, title: '', subject: '', actualStartTime: '10:00', actualEndTime: '11:00' }),
+    actual({ id: 'major-record', planId: monthEvent.id, title: '', subject: '', actualStartTime: '15:00', actualEndTime: '16:00' }),
+    actual({ id: 'orphan', planId: 'unknown', title: '記録のみ', occurrenceDate: '2026-06-02' }),
+    actual({ id: 'legacy-record', planId: repeated.id, title: '', subject: '', occurrenceDate: '2026-08-03' }),
+  ];
+  const input = { plans: [first, last, override, repeated], actuals: records, monthEvents: [monthEvent] };
+  const snapshot = structuredClone(input);
+
+  const result = normalizeStudyRecordsForDisplay(input);
+
+  expect(result.map(({ id, title, linkKind }) => [id, title, linkKind])).toEqual([
+    ['winner', '展開できた予定', 'planned'], ['override', '当日の特別授業', 'planned'],
+    ['major-record', '主要予定', 'month-event'], ['orphan', '記録のみ', 'orphaned'],
+    ['legacy-record', '繰り返し', 'planned'], ['standalone', '独立', 'standalone'],
+  ]);
+  expect(result[2].monthEvent).toBe(monthEvent);
+  expect(input).toEqual(snapshot);
+
+  const [winner] = normalizeStudyRecordsForDisplay({
+    ...input, plans: [first, { ...last, excludedDates: [] }, override, repeated], startDate: day, endDate: day,
+  });
+  expect(winner.plan?.title).toBe('除外した予定'); // Last eligible projection wins.
+});
+
+it('does not change results on dense ranges or nonstandard stored day keys', () => {
+  const source = plan({ repeat: 'daily' });
+  const dates = ['2026-05-04', '2026-05-05', '2026-05-06', '2026-05-07'];
+  const rows = dates.map((occurrenceDate, index) =>
+    actual({ id: `dense-${index}`, occurrenceDate, planId: source.id, title: '' }));
+  const dense = normalizeStudyRecordsForDisplay({ plans: [source], actuals: rows });
+  expect(dense.map(({ actual, date, plan }) => [actual.id, date, plan?.occurrenceDate])).toEqual(
+    dates.map((date, index) => [`dense-${index}`, date, date]),
+  );
+
+  const nonstandardDate = '2026-05-04 extra';
+  const nonstandard = actual({ id: 'nonstandard', occurrenceDate: nonstandardDate, planId: source.id, title: '' });
+  expect(normalizeStudyRecordsForDisplay({ plans: [source], actuals: [nonstandard], startDate: nonstandardDate, endDate: nonstandardDate })[0])
+    .toMatchObject({ actual: nonstandard, date: nonstandardDate, plan: { occurrenceDate: nonstandardDate } });
+});
