@@ -34,9 +34,14 @@ function mockMain() {
     ...route(),
     dataset: { primaryPage: 'home' } as Record<string, string>,
     scrollTop: 0,
+    animate: vi.fn(() => ({ finished: Promise.resolve(), startTime: null, cancel: vi.fn() })),
     loaded: true,
+    showSkeleton: false,
     parentElement: { querySelector: (selector: string) => selector.includes('header') ? chrome(0, 58) : chrome(744, 820) },
-    querySelectorAll() { return [route(this.loaded)]; },
+    querySelectorAll(selector: string) {
+      if (selector === '.route-skeleton') return this.showSkeleton ? [{closest: () => null, getClientRects: () => [{}]}] : [];
+      return [route(this.loaded)];
+    },
   };
 }
 function createFlight() {
@@ -104,8 +109,12 @@ it('sets direction/chrome geometry only for real changes and waits for the paint
   expect(settled).toBe(false);
   arrive(to);
   await result;
-  f.finished.resolve();
+  f.ready.resolve();
   await Promise.resolve();
+  expect(main.animate).toHaveBeenCalledOnce();
+  expect(main.dataset).toHaveProperty('primarySlideLive');
+  f.finished.resolve();
+  await vi.advanceTimersByTimeAsync(0);
   expect(root.dataset).not.toHaveProperty('primaryPageSlide');
   expect(properties.size).toBe(0);
   expect(main.dataset).toHaveProperty('primaryRouteOpaque');
@@ -187,9 +196,29 @@ it('directs navigation once even when native capture fails before its callback',
   run('home', 'bookshelf', navigate);
   expect(navigate).not.toHaveBeenCalled();
   flights[0].ready.reject(new Error('Capture failed'));
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
   expect(navigate).toHaveBeenCalledOnce();
   await flights[0].fn();
   expect(navigate).toHaveBeenCalledOnce();
   expect(root.dataset).not.toHaveProperty('primaryPageSlide');
+});
+
+
+it('gives a mounted loading view a direct handoff and never animates the later ready view', async () => {
+  const flights = createFlight();
+  const navigate = vi.fn(() => arrive('timetable', false));
+  run('home', 'timetable', navigate);
+  const pending = flights[0].fn();
+  main.showSkeleton = true;
+  arrive('timetable', false);
+  await pending;
+  expect(flights[0].skipTransition).toHaveBeenCalledOnce();
+  expect(root.dataset.primaryPageSlide).toBeUndefined();
+  expect(main.dataset.primarySlideLive).toBeUndefined();
+  main.showSkeleton = false;
+  arrive('timetable', true);
+  flights[0].ready.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(main.animate).not.toHaveBeenCalled();
+  expect(navigate).toHaveBeenCalledOnce();
 });

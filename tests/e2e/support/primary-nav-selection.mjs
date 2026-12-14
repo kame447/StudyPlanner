@@ -87,6 +87,8 @@ export async function captureSelection(page, target, holdAt = null) {
         probe.pagePaint = started ? 'moving' : 'cancelled';
         probe.pageAnimationNames = document.getAnimations().map(animation => animation.animationName)
           .filter(name => name?.startsWith('laplans-primary-page-'));
+        probe.livePageAnimation = Boolean(document.querySelector('main[data-primary-slide-live]')?.getAnimations()
+          .some(animation => animation.effect?.getKeyframes().some(frame => frame.translate)));
       }
       const positionAt = ratio => {
         for (const { animation, duration } of animationsWithTiming) {
@@ -145,7 +147,9 @@ export async function expectInlineMotion(page, touch = false) {
   expect(p.sameGlyphs).toBe(true);
   if (p.pagePaint === 'moving') {
     // Check during the visible page transition, not after it settles.
-    expect(p.pageAnimationNames).toHaveLength(2);
+    expect(p.pageAnimationNames).toHaveLength(1);
+    expect(p.pageAnimationNames[0]).toMatch(/^laplans-primary-page-out-/);
+    expect(p.livePageAnimation).toBe(true);
   }
   expect(p.hit).toEqual(p.ids);
   for (const [i, box] of p.before.entries()) {

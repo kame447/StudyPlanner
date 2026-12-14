@@ -17,6 +17,7 @@ const CSS_TOP = '--primary-page-slide-top';
 const CSS_BOTTOM = '--primary-page-slide-bottom';
 const CSS_DURATION = '--primary-page-slide-duration';
 const MAX_READY_WAIT_MS = 75;
+const SLIDE_EASE = 'cubic-bezier(.34,.08,.32,1)';
 
 type Transition = {
   ready: Promise<unknown>;
@@ -32,6 +33,12 @@ function paintedBox(node: Element | null | undefined): DOMRect | null {
   if (!node || !node.isConnected || node.closest(OUTSIDE_ROUTE)) return null;
   const box = node.getBoundingClientRect();
   return box.width > 0 && box.height > 0 && window.getComputedStyle(node).visibility === 'visible' ? box : null;
+}
+
+function targetLoading(main: HTMLElement, target: PrimaryNavItem): boolean {
+  return main.dataset.primaryPage === target &&
+    [...main.querySelectorAll('.route-skeleton')].some(node =>
+      !node.closest('[hidden], [inert]') && node.getClientRects().length > 0);
 }
 
 function targetReady(main: HTMLElement, target: PrimaryNavItem): boolean {
@@ -125,17 +132,20 @@ export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem
     const main: HTMLElement = mainElement;
     clearOpacity.current = markOpaque(main, to);
     const native = doc.startViewTransition;
-    const bounds = typeof native === 'function' ? slideBounds(main, from) : null;
+    const bounds = typeof native === 'function' && typeof main.animate === 'function' ? slideBounds(main, from) : null;
     if (!native || !bounds) { commit(); return; }
 
     const root = doc.documentElement;
     const steps = PAGE_ORDER.indexOf(to) - PAGE_ORDER.indexOf(from);
-    root.dataset.primaryPageSlide = steps > 0 ? 'right' : 'left';
-    root.style.setProperty(CSS_DURATION, Math.abs(steps) > 1 ? '360ms' : '300ms');
+    const forwards = steps > 0;
+    const duration = Math.abs(steps) > 1 ? 360 : 300;
+    root.dataset.primaryPageSlide = forwards ? 'right' : 'left';
+    root.style.setProperty(CSS_DURATION, `${duration}ms`);
     root.style.setProperty(CSS_TOP, `${bounds.top}px`);
     root.style.setProperty(CSS_BOTTOM, `${bounds.bottom}px`);
 
     let transition: Transition | null = null;
+    let incoming: Animation | null = null;
     let cancelWait: (() => void) | null = null;
     let stopped = false;
     const viewport = window.visualViewport;
@@ -148,7 +158,9 @@ export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem
       flight.current = null;
       window.removeEventListener?.('resize', abandonOnResize);
       viewport?.removeEventListener?.('resize', abandonOnResize);
+      incoming?.cancel();
       delete root.dataset.primaryPageSlide;
+      delete main.dataset.primarySlideLive;
       root.style.removeProperty(CSS_TOP);
       root.style.removeProperty(CSS_BOTTOM);
       root.style.removeProperty(CSS_DURATION);
@@ -167,8 +179,14 @@ export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem
     window.addEventListener?.('resize', abandonOnResize);
     viewport?.addEventListener?.('resize', abandonOnResize);
     const update = () => {
+      // Retain only the departing pixels in the native transition. Capturing
+      // the incoming route would suppress hit testing throughout the slide.
+      if (!stopped && generation.current === id) main.dataset.primarySlideLive = '';
       commit();
       if (stopped || generation.current !== id || targetReady(main, to)) return;
+      // A mounted loading view is itself a valid handoff. Do not start a new
+      // slide after that view has appeared and its final content arrives.
+      if (targetLoading(main, to)) { stop(); return; }
       return new Promise<void>(resolve => {
         const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(check);
         const timer = window.setTimeout(() => {
@@ -183,6 +201,7 @@ export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem
         }
         function check() {
           if (targetReady(main, to)) finish();
+          else if (targetLoading(main, to)) { finish(); stop(); }
         }
         cancelWait = finish;
         observer?.observe(main, { attributes: true, childList: true, subtree: true });
@@ -194,9 +213,20 @@ export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem
       transition = native.call(doc, update);
       if (stopped) transition.skipTransition();
       // Native readiness may reject even when the app update is valid.
-      void transition.ready.catch(() => { stop(); commit(); });
+      const nativeFinished = transition.finished;
+      const liveFinished = transition.ready.then(() => {
+        if (stopped || flight.current !== active) return;
+        incoming = main.animate(
+          [{ translate: forwards ? '100%' : '-100%' }, { translate: '0px' }],
+          { duration, easing: SLIDE_EASE, fill: 'both' },
+        );
+        const outgoing = doc.getAnimations?.().find(animation =>
+          'animationName' in animation && animation.animationName === 'laplans-primary-page-out-' + (forwards ? 'left' : 'right'));
+        if (outgoing?.startTime != null) incoming.startTime = outgoing.startTime;
+        return incoming.finished;
+      });
       void transition.updateCallbackDone.catch(() => { stop(); });
-      void transition.finished.then(clearDirection, () => { stop(); commit(); });
+      void Promise.all([nativeFinished, liveFinished]).then(clearDirection, () => { stop(); commit(); });
     } catch {
       stop();
       commit();

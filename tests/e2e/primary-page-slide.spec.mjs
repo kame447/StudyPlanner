@@ -45,7 +45,13 @@ async function boot(page, motion = 'standard', reducedMotion = 'no-preference') 
     }, true);
   }, motion);
   await page.goto('/');
-  await expect(page.locator(targets.home)).toBeVisible({ timeout: 15_000 });
+  const home = page.locator(targets.home);
+  await expect(home).toBeVisible({ timeout: 15_000 });
+  // Visible is not yet fitted: Home may still be calculating the header's
+  // normal responsive height on its first layout frame. Require its actual
+  // readiness before recording a stationary-chrome baseline. Do not pin to
+  // one pixel height (that would be engine-dependent).
+  await expect(home).not.toHaveAttribute('data-initial-layout-pending');
   const media = await page.evaluate(() => window.__primarySlideMedia);
   expect(media?.trusted).toBe(true);
   expect(media.time).toBeCloseTo(5, 1);
@@ -93,11 +99,14 @@ async function arm(page, from, to) {
     function tick() {
       const direction = root.getAttribute('data-primary-page-slide');
       const old = getComputedStyle(root, '::view-transition-old(laplans-primary-page)');
-      const next = getComputedStyle(root, '::view-transition-new(laplans-primary-page)');
+      const live = document.querySelector('main[data-primary-slide-live]');
       const overlay = getComputedStyle(root, '::view-transition');
-      const x = css => css.transform === 'none' ? 0 : new DOMMatrixReadOnly(css.transform).m41;
-      state.frames.push({ direction, oldName: old.animationName, newName: next.animationName,
-        oldDuration: old.animationDuration, newDuration: next.animationDuration, oldX: x(old), newX: x(next), clip: overlay.clipPath, overlayInput: overlay.pointerEvents, nav: measure(navbar),
+      const measureX = (value, width) => value === 'none' ? 0 : Number.parseFloat(value) * (value.split(' ')[0].endsWith('%') ? width / 100 : 1);
+      const width = live?.getBoundingClientRect().width ?? 0;
+      const incoming = live?.getAnimations().find(animation => animation.effect?.getKeyframes().some(frame => frame.translate));
+      state.frames.push({ direction, oldName: old.animationName, newLive: Boolean(incoming),
+        oldDuration: old.animationDuration, newDuration: incoming?.effect?.getTiming().duration, oldX: measureX(old.translate, width),
+        newX: live ? measureX(getComputedStyle(live).translate, width) : 0, clip: overlay.clipPath, overlayInput: overlay.pointerEvents, nav: measure(navbar),
         header: measure(document.querySelector('.primary-app-header')), opaque: Boolean(document.querySelector('main[data-primary-route-opaque]')) });
       if (state.frames.length < 300) raf = requestAnimationFrame(tick);
     }
@@ -126,8 +135,8 @@ async function transition(page, testInfo, from, to, direction, { keyboard = fals
   if (spatial) {
     await expect.poll(() => page.evaluate(() => window.__primarySlideProbe.state.frames.some(frame =>
       frame.direction && frame.oldName.startsWith('laplans-primary-page-out-') &&
-      frame.newName.startsWith('laplans-primary-page-in-') && frame.oldX * frame.newX < -1
-    )), { message: 'The actual old and new route snapshots must move simultaneously in opposite offsets' }).toBe(true);
+      frame.newLive && frame.oldX * frame.newX < -1
+    )), { message: 'The old snapshot and live destination must move simultaneously in opposite offsets' }).toBe(true);
   }
   await expect(page.locator('html')).not.toHaveAttribute('data-primary-page-slide', /.+/);
   const evidence = await page.evaluate(() => window.__primarySlideProbe.stop());
@@ -141,12 +150,12 @@ async function transition(page, testInfo, from, to, direction, { keyboard = fals
   if (keyboard) await expect(tab(page, to)).toBeFocused();
   if (!spatial) {
     expect(evidence.directions).toEqual([]);
-    expect(evidence.frames.some(frame => frame.oldName.startsWith('laplans-primary-page-') || frame.newName.startsWith('laplans-primary-page-'))).toBe(false);
+    expect(evidence.frames.some(frame => frame.oldName.startsWith('laplans-primary-page-') || frame.newLive)).toBe(false);
     return;
   }
   expect(evidence.directions).toEqual([direction]);
   const frames = evidence.frames.filter(frame => frame.direction === direction &&
-    frame.oldName.startsWith('laplans-primary-page-out-') && frame.newName.startsWith('laplans-primary-page-in-'));
+    frame.oldName.startsWith('laplans-primary-page-out-') && frame.newLive);
   expect(frames.length).toBeGreaterThan(1);
   expect(frames.some(frame => frame.opaque)).toBe(true);
   expect(frames.some(frame => direction === 'right' ? frame.oldX < -1 && frame.newX > 1 : frame.oldX > 1 && frame.newX < -1)).toBe(true);
@@ -155,9 +164,8 @@ async function transition(page, testInfo, from, to, direction, { keyboard = fals
   const expectedDuration = Math.abs(positions.indexOf(to) - positions.indexOf(from)) > 1 ? '0.36s' : '0.3s';
   for (const frame of frames) {
     expect(frame.oldName).toBe(`laplans-primary-page-out-${outgoing}`);
-    expect(frame.newName).toBe(`laplans-primary-page-in-${direction}`);
     expect(frame.oldDuration).toBe(expectedDuration);
-    expect(frame.newDuration).toBe(expectedDuration);
+    expect(frame.newDuration).toBe(expectedDuration === '0.36s' ? 360 : 300);
     expect(frame.clip).toMatch(/^inset\(/);
     expect(frame.overlayInput).toBe('none');
     for (const piece of ['header', 'nav']) {
@@ -192,3 +200,43 @@ for (const level of ['reduced', 'off']) {
     expect(offsite).toEqual([]);
   });
 }
+
+
+test('the moving destination handles an immediate trusted tap on its visible control', async ({ page }, testInfo) => {
+  await boot(page);
+  if (!await page.evaluate(() => typeof document.startViewTransition === 'function')) {
+    // An unsupported engine is required to keep the real control operable.
+    await tab(page, 'bookshelf').tap();
+    await page.getByRole('button', { name: '教材を追加', exact: true }).tap();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    return;
+  }
+  await page.evaluate(() => {
+    window.__earlyBookClick = null;
+    document.addEventListener('click', event => {
+      const item = event.target.closest?.('.bookshelf-empty-dashboard button');
+      if (!item) return;
+      const live = item.closest('main');
+      window.__earlyBookClick = {
+        trusted: event.isTrusted, direction: document.documentElement.dataset.primaryPageSlide,
+        offset: Number.parseFloat(getComputedStyle(live).translate), received: item.textContent.trim(),
+      };
+    }, true);
+  });
+  await tab(page, 'bookshelf').tap();
+  const point = await page.waitForFunction(() => {
+    const button = document.querySelector('.bookshelf-empty-dashboard button');
+    const live = button?.closest('main[data-primary-slide-live]');
+    if (!live) return false;
+    const translate = getComputedStyle(live).translate;
+    const r = button.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+    if (!(Number.parseFloat(translate) > 7) || x >= innerWidth - 12 || y >= innerHeight - 74) return false;
+    return button.contains(document.elementFromPoint(x,y)) ? {x,y} : false;
+  }, null, { polling: 'raf', timeout: 1700 }).then(h => h.jsonValue());
+  await page.touchscreen.tap(point.x, point.y);
+  const click = await page.evaluate(() => window.__earlyBookClick);
+  await testInfo.attach('trusted-in-flight-tool.json', { body: Buffer.from(JSON.stringify(click)), contentType:'application/json' });
+  expect(click).toMatchObject({ trusted: true, direction: 'right', received: '教材を追加' });
+  expect(click.offset).toBeGreaterThan(0);
+  await expect(page.getByRole('dialog')).toBeVisible();
+});

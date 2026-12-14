@@ -7,7 +7,7 @@ html[data-primary-page-slide] {
 }
 
 html[data-primary-page-slide]
-  .app-shell:not([hidden]) > main {
+  .app-shell:not([hidden]) > main:not([data-primary-slide-live]) {
   view-transition-name: laplans-primary-page;
 }
 
@@ -23,43 +23,29 @@ html[data-primary-page-slide]::view-transition-group(laplans-primary-page) {
   overflow: clip;
 }
 
-html[data-primary-page-slide]::view-transition-old(laplans-primary-page),
-html[data-primary-page-slide]::view-transition-new(laplans-primary-page) {
-  mix-blend-mode: normal;
-  opacity: 1;
-  animation-duration: var(--primary-page-slide-duration, 300ms);
-  animation-timing-function: cubic-bezier(.34, .08, .32, 1);
-  animation-fill-mode: both;
+/* Contain the arriving, interactive page rather than extend the scroll area. */
+html[data-primary-page-slide] .app-shell {
+  overflow-x: clip;
 }
 
+html[data-primary-page-slide]::view-transition-old(laplans-primary-page) {
+  mix-blend-mode: normal;
+  opacity: 1;
+  animation: var(--primary-page-slide-duration) cubic-bezier(.34, .08, .32, 1) both;
+}
 html[data-primary-page-slide='right']::view-transition-old(laplans-primary-page) {
   animation-name: laplans-primary-page-out-left;
-}
-html[data-primary-page-slide='right']::view-transition-new(laplans-primary-page) {
-  animation-name: laplans-primary-page-in-right;
 }
 html[data-primary-page-slide='left']::view-transition-old(laplans-primary-page) {
   animation-name: laplans-primary-page-out-right;
 }
-html[data-primary-page-slide='left']::view-transition-new(laplans-primary-page) {
-  animation-name: laplans-primary-page-in-left;
-}
-
 @keyframes laplans-primary-page-out-left {
-  from { transform: translateX(0); }
-  to { transform: translateX(-100%); }
-}
-@keyframes laplans-primary-page-in-right {
-  from { transform: translateX(100%); }
-  to { transform: translateX(0); }
+  from { translate: 0; }
+  to { translate: -100%; }
 }
 @keyframes laplans-primary-page-out-right {
-  from { transform: translateX(0); }
-  to { transform: translateX(100%); }
-}
-@keyframes laplans-primary-page-in-left {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(0); }
+  from { translate: 0; }
+  to { translate: 100%; }
 }
 
 /* A primary navigation already supplies its own handoff. Do not let the
