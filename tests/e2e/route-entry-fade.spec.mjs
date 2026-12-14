@@ -63,9 +63,12 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           // layout is still stable by removing only the ancestor's measured
           // horizontal motion. Keep the screen coordinate as evidence.
           const live = node.closest('main[data-primary-slide-live]');
-          const translate = live ? getComputedStyle(live).translate.split(' ')[0] : 'none';
-          const parentX = translate === 'none' ? 0 : Number.parseFloat(translate)
-            * (translate.endsWith('%') ? live.getBoundingClientRect().width / 100 : 1);
+          // Sample the live ancestor and body in the same coordinate space.
+          // WebKit can report computed animation values from a different
+          // compositor tick; use layout offsets for the unmoved ancestor.
+          const parentX = live ? live.getBoundingClientRect().x - (live.offsetLeft
+            + (live.offsetParent?.getBoundingClientRect().x ?? -window.scrollX)
+            + (live.offsetParent?.clientLeft ?? 0)) : 0;
           const chrome = ['.app-shell', '.primary-app-header', '.primary-bottom-nav'].map(selector => {
             const el = document.querySelector(selector); if (!el) return null;
             const s = getComputedStyle(el), r = el.getBoundingClientRect(), matrix = new DOMMatrixReadOnly(s.transform);
