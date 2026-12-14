@@ -55,3 +55,23 @@ it('does not announce the replies of another chat after a chat switch', () => {
   probe.update('chat-2', [message('b1', 'assistant', '別のチャットの返信')]);
   expect(probe.text()).toBe('');
 });
+
+it('does not announce another update to the same streamed reply', () => {
+  const probe = mount('chat-1', history);
+  probe.update('chat-1', [...history, message('a2', 'assistant', '返信')]);
+  expect(probe.text()).toBe('返信');
+  probe.update('chat-1', [...history, message('a2', 'assistant', '返信の続き')]);
+  expect(probe.text()).toBe('返信');
+});
+
+it('announces the newest assistant reply even with trailing non-assistant messages', () => {
+  const probe = mount('chat-1', history);
+  probe.update('chat-1', [
+    ...history,
+    message('a2', 'assistant', '途中の返信'),
+    message('a3', 'assistant', '最新の返信'),
+    message('u2', 'user', '次の質問'),
+    message('s1', 'system', '補足'),
+  ]);
+  expect(probe.text()).toBe('最新の返信');
+});

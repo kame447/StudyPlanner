@@ -121,8 +121,8 @@ export function ActualEditorCard({
     ? createRelinkCandidateActual(actual, draft)
     : null;
   const candidatePlans = useMemo(
-    () => expandPlansForDate(plans, draft.occurrenceDate),
-    [draft.occurrenceDate, plans],
+    () => isActualDateChanged ? expandPlansForDate(plans, draft.occurrenceDate) : [],
+    [draft.occurrenceDate, isActualDateChanged, plans],
   );
   const linkCandidates = candidateActual
     ? buildActualPlanLinkCandidates(candidateActual, candidatePlans, actuals)
