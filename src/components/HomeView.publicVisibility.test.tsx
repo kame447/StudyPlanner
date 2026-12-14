@@ -16,6 +16,7 @@ vi.mock('./home/WeeklyProgressSection', () => ({ WeeklyProgressSection: () => nu
 let renderer: ReactTestRenderer | undefined;
 let visible: boolean;
 let frames: Map<number, () => void>;
+let tasks: Map<number, () => void>;
 let fontReady: Array<() => void>;
 let core: Element;
 let header: Element;
@@ -52,7 +53,7 @@ function flush() {
   act(() => { const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback()); });
 }
 beforeEach(() => {
-  visible = true; frames = new Map(); fontReady = []; let frameId = 0;
+  visible = true; frames = new Map(); tasks = new Map(); fontReady = []; let frameId = 0;
   materialProbe = new Element(0, 100);
   core = new Element(); header = new Element(); nav = new Element(200); dashboard = new Element();
   const today = new Element(); today.elements.set('.home-schedule-list', new Element());
@@ -67,6 +68,8 @@ beforeEach(() => {
   vi.stubGlobal('window', { innerWidth: 390, innerHeight: 844,
     requestAnimationFrame: (callback: () => void) => { frames.set(++frameId, callback); return frameId; },
     cancelAnimationFrame: (id: number) => frames.delete(id),
+    setTimeout: (callback: () => void) => { tasks.set(++frameId, callback); return frameId; },
+    clearTimeout: (id: number) => tasks.delete(id),
     addEventListener: vi.fn(), removeEventListener: vi.fn(), getComputedStyle: () => ({ rowGap: '0' }),
   });
   vi.stubGlobal('document', { fonts: { ready: { then: (callback: () => void) => { fontReady.push(callback); } } } });
@@ -150,6 +153,41 @@ it('keeps the measured DOM inert until the initial terminal pass, then never hid
   expect(pending()).toBe(false);
   act(() => fontReady.forEach(callback => callback()));
   expect(pending()).toBe(false);
+});
+
+function markIncomingHome() {
+  const route = new Element();
+  route.dataset.primaryPage = 'home';
+  route.dataset.primarySlideLive = '';
+  dashboard.dataset.initialLayoutPending = 'true';
+  core.closest = (selector?: string) => selector === 'main' ? route : dashboard;
+}
+
+it('fits incoming Home without an animation frame, but still waits for the real fit', () => {
+  markIncomingHome();
+  render(false);
+  expect(pending()).toBe(true);
+  expect(frames.size).toBe(0);
+  expect(tasks.size).toBe(1);
+  expect(core.getBoundingClientRect).not.toHaveBeenCalled();
+  act(() => {
+    const callbacks = [...tasks.values()];
+    tasks.clear();
+    callbacks.forEach(callback => callback());
+  });
+  expect(core.getBoundingClientRect).toHaveBeenCalled();
+  expect(pending()).toBe(false);
+});
+
+it('cancels an incoming fit before a stale task can reveal inactive Home', () => {
+  markIncomingHome();
+  render(false);
+  const stale = [...tasks.values()][0];
+  expect(stale).toBeTypeOf('function');
+  render(true);
+  expect(tasks.size).toBe(0);
+  act(() => stale());
+  expect(pending()).toBe(true);
 });
 
 it('starts pending again on a real Home remount, including a cached route return', () => {
