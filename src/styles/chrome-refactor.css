@@ -109,7 +109,8 @@
   --home-nav-icon-size: 25px;
   --home-nav-label-size: 0.66rem;
   --home-nav-active-size: 40px;
-  --primary-nav-selected-glyph-scale: 1.16;
+  --primary-nav-selected-glyph-scale: 1.26;
+  --primary-nav-active-track: 1.75fr;
   --primary-nav-selected-glyph-lift: -4px;
   width: min(508px, 100%);
   height: calc(var(--primary-nav-height) + env(safe-area-inset-bottom, 0px));
@@ -139,7 +140,7 @@
 /* Schedule's legacy zero minimum must not shrink a shared nav button below
  * its unwrapped label. Match the intrinsic minimum used on every other page. */
 .primary-bottom-nav.schedule-bottom-nav.home-bottom-nav button {
-  min-width: auto;
+  min-width: 44px;
 }
 
 .primary-bottom-nav button:first-child:not(.active) {
@@ -154,14 +155,14 @@
   display: grid;
   place-items: center;
   position: relative;
-  width: min(84%, 96px);
+  width: min(94%, 160px);
   height: var(--home-nav-icon-size);
 }
 
-/* The decoration opens inside the selected tab. It never leaves that button
-   or changes the width/position of any hit target. Keeping all plates mounted
-   lets a reverse selection continue from the live CSS transition. */
+/* The plate follows the real tab's transform, within the active grid cell.
+   Inactive plates fade without becoming separate destinations. */
 .primary-bottom-nav button {
+  min-width: 44px;
   --primary-nav-selection-ease: cubic-bezier(0.30, 0.18, 0.40, 1);
   --primary-nav-selection-time: var(--motion-duration-slow);
   -webkit-tap-highlight-color: transparent;
@@ -188,22 +189,24 @@
   left: 50%;
   top: 50%;
   margin-top: 0;
-  transform: translate(-50%, calc(-50% + var(--primary-nav-selected-glyph-lift) * var(--motion-spatial))) scaleX(calc(1 - .42 * var(--motion-spatial)));
+  transform: translate(-50%, calc(-50% + var(--primary-nav-selected-glyph-lift) * var(--motion-spatial)));
   opacity: 0;
   border-radius: 11px;
   background: var(--accent);
   color: #fff;
-  transition:
-    transform var(--primary-nav-selection-time) var(--primary-nav-selection-ease),
-    opacity var(--primary-nav-selection-time) var(--primary-nav-selection-ease);
+  transition: opacity var(--primary-nav-selection-time) var(--primary-nav-selection-ease);
 }
 
 .primary-bottom-nav button.active .primary-nav-accent-plate {
-  transform: translate(-50%, calc(-50% + var(--primary-nav-selected-glyph-lift) * var(--motion-spatial))) scaleX(1);
+  transform: translate(-50%, calc(-50% + var(--primary-nav-selected-glyph-lift) * var(--motion-spatial)));
   /* The white outline needs an opaque background on the very first frame.
      Expand the incoming plate at full contrast; only the departing plate fades. */
   opacity: 1;
-  transition-property: transform;
+  transition-property: none;
+}
+
+:root:is([data-motion='reduced'], [data-motion='off']) .primary-bottom-nav {
+  --primary-nav-active-track: 1fr;
 }
 
 .primary-bottom-nav svg,

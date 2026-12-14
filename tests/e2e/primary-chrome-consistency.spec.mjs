@@ -58,7 +58,7 @@ async function openPrimarySurface(page, label) {
 
 async function readChromeMetrics(page) {
   await expect.poll(() => page.locator('.primary-bottom-nav button.active .primary-nav-accent-plate')
-    .evaluate(plate => plate.getAnimations().length)).toBe(0);
+    .evaluate(plate => plate.closest('nav').getAnimations({ subtree: true }).length)).toBe(0);
   return page.evaluate(() => {
     const wrapper = document.querySelector('.primary-app-header');
     const header = wrapper?.querySelector('.home-topbar');
@@ -122,7 +122,9 @@ async function readChromeMetrics(page) {
       actions: rect(actions),
       iconButton: rect(iconButton),
       nav: rect(nav),
-      navButtonWidths: [...nav.querySelectorAll('button')].map(button => button.getBoundingClientRect().width),
+      navButtons: [...nav.querySelectorAll('button')].map(button => ({
+        box: rect(button), label: rect(button.querySelector('.primary-nav-label')),
+      })),
       activePlate: rect(activePlate),
       activeButton: rect(activeButton),
       headerGrid: headerStyle.gridTemplateColumns,
@@ -185,9 +187,17 @@ function expectChromeToMatchHome(actual, home) {
   expectRectToMatch(actual.actions, home.actions, ['width', 'height']);
   expectRectToMatch(actual.iconButton, home.iconButton, ['width', 'height']);
   expectRectToMatch(actual.nav, home.nav, ['x', 'y', 'width', 'height']);
-  actual.navButtonWidths.forEach((width, index) => {
-    expect(Math.abs(width - home.navButtonWidths[index]), `nav button ${index} width`).toBeLessThanOrEqual(1);
-  });
+  // Selection deliberately reallocates the grid inside fixed outer chrome.
+  // Labels and full real hit areas remain inside every cell on every page.
+  for (const { nav, navButtons } of [actual, home]) for (const [i, { box, label }] of navButtons.entries()) {
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(label.x).toBeGreaterThanOrEqual(box.x - 1);
+    expect(label.right).toBeLessThanOrEqual(box.right + 1);
+    expect(box.x).toBeGreaterThanOrEqual(nav.x - 1);
+    expect(box.right).toBeLessThanOrEqual(nav.right + 1);
+    if (i > 0) expect(Math.abs(box.x - navButtons[i - 1].box.right)).toBeLessThanOrEqual(1);
+  }
   expectRectToMatch(actual.activePlate, home.activePlate, ['height']);
   // The new accent occupies a constant share of its own tap target. With
   // enlarged text, Japanese labels can make different buttons unequal.
@@ -195,7 +205,7 @@ function expectChromeToMatchHome(actual, home) {
     const { activePlate, activeButton } = metrics;
     expect(activeButton).not.toBeNull();
     expect(activePlate).not.toBeNull();
-    expect(Math.abs(activePlate.width - Math.min(activeButton.width * 0.84, 96))).toBeLessThanOrEqual(1);
+    expect(Math.abs(activePlate.width - Math.min(activeButton.width * 0.94, 160))).toBeLessThanOrEqual(1);
     expect(Math.abs(activePlate.x + activePlate.width / 2 - activeButton.x - activeButton.width / 2)).toBeLessThanOrEqual(1);
   }
 

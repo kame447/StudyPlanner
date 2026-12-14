@@ -3,7 +3,7 @@ import { captureSelection, E2E_TIMEZONE, expect, expectInlineMotion, nav, seed, 
 test.use({ timezoneId: E2E_TIMEZONE, reducedMotion: 'no-preference' });
 
 for (const width of [320, 390, 1280]) {
-  test(`bottom selection opens at the destination without changing hit areas at ${width}px`, async ({ page }) => {
+  test(`the real bottom tabs share space without detached or overlapping hit areas at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
     await seed(page);
     await page.goto('/');
@@ -19,13 +19,16 @@ for (const width of [320, 390, 1280]) {
     await expectInlineMotion(page);
     const activeWidth = await schedule.evaluate(button => {
       const plate = button.querySelector('.primary-nav-accent-plate');
-      return { plate: plate.offsetWidth, button: button.offsetWidth };
+      return { plate: plate.offsetWidth, button: button.offsetWidth, neighbors: [...button.parentElement.querySelectorAll('button:not(.active)')].map(node => node.offsetWidth) };
     });
-    if (width < 700) expect(activeWidth.plate / activeWidth.button).toBeGreaterThan(.75);
+    if (width < 700) {
+      expect(activeWidth.plate / activeWidth.button).toBeGreaterThan(.90);
+      expect(activeWidth.button / activeWidth.neighbors[0]).toBeCloseTo(1.75, 1);
+    }
   });
 }
 
-test('a quick reverse keeps the plate centers still and ends on the last tap', async ({ page }) => {
+test('a quick reverse resumes from live button and plate geometry and ends on the last selection', async ({ page }) => {
   await seed(page);
   await page.goto('/');
   const home = tab(page, 'ホーム');
@@ -44,6 +47,11 @@ test('a quick reverse keeps the plate centers still and ends on the last tap', a
   const reversed = await page.evaluate(() => window.__primaryNavInline);
   expect(Math.abs(reversed.start.plate.width - held.previousPlate.width)).toBeLessThan(1);
   expect(Math.abs(reversed.start.previousPlate.width - held.plate.width)).toBeLessThan(1);
+  for (const [i, box] of held.boxes.entries()) {
+    expect(Math.abs(reversed.start.boxes[i].x - box.x)).toBeLessThan(1);
+    expect(Math.abs(reversed.start.boxes[i].width - box.width)).toBeLessThan(1);
+  }
+  expect(reversed.middle.hits).toEqual(reversed.ids.map(id => [id, id]));
   await expect(home).toHaveAttribute('aria-current', 'page');
   const state = await nav(page).evaluate((bar, original) => ({
     same: Array.from(bar.querySelectorAll('svg')).every((svg, index) => svg === original[index]),
@@ -74,6 +82,9 @@ test('device reduced motion changes selection by fading only in place', async ({
   await expect.poll(() => page.evaluate(() => Boolean(window.__primaryNavInline?.end))).toBe(true);
   const transitions = await page.evaluate(() => window.__primaryNavInline.transitions);
   expect(transitions).toEqual([[], [], [], [{ property: 'opacity', duration: 120 }]]);
+  const reduced = await page.evaluate(() => window.__primaryNavInline);
+  expect(reduced.cellAnimations).toEqual([[], [], [], [], []]);
+  expect(reduced.before).toEqual(reduced.end.boxes);
 });
 
 test('off changes selection immediately without glyph or plate animation', async ({ page }) => {
@@ -81,6 +92,7 @@ test('off changes selection immediately without glyph or plate animation', async
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-motion', 'off');
   const shelf = tab(page, '教材');
+  await captureSelection(page, 'bookshelf');
   await shelf.press('Enter');
   await expect(shelf).toHaveAttribute('aria-current', 'page');
   const state = await shelf.evaluate(button => ({
@@ -89,6 +101,9 @@ test('off changes selection immediately without glyph or plate animation', async
     opacity: getComputedStyle(button.querySelector('.primary-nav-accent-plate')).opacity,
   }));
   expect(state).toEqual({ moving: 0, pressed: '0s', opacity: '1' });
+  await expect.poll(() => page.evaluate(() => Boolean(window.__primaryNavInline?.end))).toBe(true);
+  const off = await page.evaluate(() => window.__primaryNavInline);
+  expect(off.before).toEqual(off.end.boxes);
 });
 
 test('the active plate never catches a pointer and the neighboring glyph remains tappable', async ({ page }) => {

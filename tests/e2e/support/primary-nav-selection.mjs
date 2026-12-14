@@ -26,7 +26,7 @@ export async function captureSelection(page, target, holdAt = null) {
     const pieces = buttons.map(button => [button.querySelector('svg'), button.querySelector('.primary-nav-accent-plate')]);
     const measure = element => {
       const box = element.getBoundingClientRect();
-      return { width: box.width, x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      return { width: box.width, x: box.x + box.width / 2, y: box.y + box.height / 2, left: box.left, right: box.right };
     };
     const bounds = () => buttons.map(measure);
     const probe = window.__primaryNavInline = {
@@ -46,7 +46,7 @@ export async function captureSelection(page, target, holdAt = null) {
       // Read and sample the browser-created transitions, not a fabricated
       // animation. Seek only in this oracle, then resume their actual clocks.
       const animated = [glyph, plate, previousGlyph, previousPlate];
-      const animations = animated.flatMap(element => element.getAnimations());
+      const animations = bar.getAnimations({ subtree: true });
       const animationsWithTiming = animations.map(animation => ({
         animation, time: animation.currentTime, duration: animation.effect.getComputedTiming().duration,
       }));
@@ -55,15 +55,25 @@ export async function captureSelection(page, target, holdAt = null) {
           animation.pause();
           animation.currentTime = duration * ratio;
         }
+        const boxes = bounds();
+        const hits = boxes.map(({ left, right, y }) => [left + 3, right - 3].map(x =>
+          document.elementFromPoint(x, y)?.closest('button')?.dataset.navItem,
+        ));
         return {
+          boxes, hits, bar: measure(bar),
           glyph: measure(glyph), plate: measure(plate), previousGlyph: measure(previousGlyph),
           previousPlate: measure(previousPlate), opacity: Number(getComputedStyle(plate).opacity),
           previousOpacity: Number(getComputedStyle(previousPlate).opacity),
         };
       };
-      probe.transitions = animated.map(element => element.getAnimations().map(animation => ({
+      probe.transitions = animated.map(element => element.getAnimations().filter(animation => animation.transitionProperty).map(animation => ({
         property: animation.transitionProperty, duration: animation.effect.getComputedTiming().duration,
       })));
+      probe.cellAnimations = buttons.map(button => button.getAnimations().map(animation => ({
+        duration: animation.effect.getComputedTiming().duration,
+        properties: Object.keys(animation.effect.getKeyframes()[0]),
+      })));
+      probe.ids = buttons.map(button => button.dataset.navItem);
       probe.start = positionAt(0);
       probe.middle = positionAt(0.5);
       probe.end = positionAt(1);
@@ -96,11 +106,20 @@ export async function expectInlineMotion(page, touch = false) {
   expect(p.active).toBe(1);
   expect(p.sameGlyphs).toBe(true);
   expect(p.hit).toEqual(p.ids);
-  for (const [i, old] of p.before.entries()) {
-    expect(Math.abs(old.x - p.next[i].x)).toBeLessThan(1);
-    expect(Math.abs(old.width - p.next[i].width)).toBeLessThan(1);
+  for (const [i, box] of p.before.entries()) {
+    expect(Math.abs(box.x - p.start.boxes[i].x)).toBeLessThan(1);
+    expect(Math.abs(box.width - p.start.boxes[i].width)).toBeLessThan(3.5);
   }
-  for (const item of p.transitions) expect(item).toContainEqual({ property: 'transform', duration: 300 });
+  const target = p.end.boxes.findIndex(box => Math.abs(box.x - p.end.plate.x) < 1);
+  expect(target).toBeGreaterThanOrEqual(0);
+  expect(p.cellAnimations[target]).toContainEqual(expect.objectContaining({
+    duration: 300, properties: expect.arrayContaining(['translate', 'scale']),
+  }));
+  expect(Math.abs(p.middle.plate.x - p.start.plate.x)).toBeGreaterThan(4);
+  expect(Math.abs(p.end.plate.x - p.middle.plate.x)).toBeGreaterThan(2);
+  expect(p.middle.boxes.some((box, i) => i !== target && Math.abs(box.x - p.start.boxes[i].x) > 4)).toBe(true);
+  expect(p.transitions[0]).toContainEqual({ property: 'transform', duration: 300 });
+  expect(p.transitions[2]).toContainEqual({ property: 'transform', duration: 300 });
   expect(p.transitions[3]).toContainEqual({ property: 'opacity', duration: 300 });
   expect(p.middle.plate.width - p.start.plate.width).toBeGreaterThan(1);
   expect(p.end.plate.width - p.middle.plate.width).toBeGreaterThan(1);
@@ -117,6 +136,13 @@ export async function expectInlineMotion(page, touch = false) {
   expect(p.middle.previousOpacity).toBeLessThan(1);
   for (const f of [p.start, p.middle, p.end]) {
     expect(Math.abs(f.glyph.x - f.plate.x)).toBeLessThan(1);
-    expect(Math.abs(f.plate.x - p.end.plate.x)).toBeLessThan(1);
+    expect(Math.abs(f.plate.x - f.boxes[target].x)).toBeLessThan(1);
+    expect(Math.abs(f.bar.x - p.start.bar.x)).toBeLessThan(1);
+    expect(Math.abs(f.bar.width - p.start.bar.width)).toBeLessThan(1);
+    expect(f.hits).toEqual(p.ids.map(id => [id, id]));
+    for (const [i, box] of f.boxes.entries()) {
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      if (i > 0) expect(box.left - f.boxes[i - 1].right).toBeGreaterThanOrEqual(-1);
+    }
   }
 }
