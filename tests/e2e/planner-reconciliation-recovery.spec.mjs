@@ -1,4 +1,5 @@
 import { E2E_TODAY, expect, test } from './support/fixed-clock.mjs';
+import { waitForPrimaryPageSlideToSettle } from './support/primary-page-layout.mjs';
 
 const HARNESS_URL = 'http://127.0.0.1:4174/full-planner-recovery.html';
 // Gate the actual Vite-served production module, never a replacement loader.
@@ -121,6 +122,7 @@ async function inspectGeometry(page, testInfo, label, withComposer = false) {
   const banner = recovery(page);
   await expect(banner).toBeVisible();
   await expect(retry(page)).toBeVisible();
+  await waitForPrimaryPageSlideToSettle(page);
   const metrics = await page.evaluate(({ withComposer }) => {
     const rect = selector => {
       const element = document.querySelector(selector);

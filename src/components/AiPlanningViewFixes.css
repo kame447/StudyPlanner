@@ -264,22 +264,6 @@
   opacity: 0.55;
 }
 
-.ai-planning-view .home-bottom-nav.ai-planning-home-nav {
-  z-index: 920;
-}
-
-.ai-planning-view .home-bottom-nav.ai-planning-home-nav button:first-child {
-  color: var(--home-blue);
-}
-
-.ai-planning-view .home-bottom-nav.ai-planning-home-nav button:nth-child(3) {
-  color: var(--home-blue);
-}
-
-.ai-planning-view .home-bottom-nav.ai-planning-home-nav .home-nav-active-circle {
-  background: var(--home-blue);
-}
-
 .ai-planning-view .ai-planning-preview-overlay {
   z-index: 940;
 }

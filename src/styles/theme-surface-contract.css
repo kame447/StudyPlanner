@@ -38,7 +38,6 @@
   color: var(--accent);
 }
 
-.home-nav-active-circle,
 .bookshelf-add-material-fab,
 .bookshelf-detail-primary-action > button,
 .schedule-view-tabs button.active,
@@ -76,8 +75,7 @@
 .app-shell.home-app-shell .ai-planning-view .ai-planning-plan-card-head b,
 .app-shell.home-app-shell .ai-planning-view .ai-planning-preview-header > span,
 .app-shell.home-app-shell .ai-planning-view .ai-chat-new-button,
-.app-shell.home-app-shell .ai-planning-view .ai-planning-nav-home,
-.app-shell.home-app-shell .ai-planning-view .home-bottom-nav.ai-planning-home-nav .home-nav-active-circle {
+.app-shell.home-app-shell .ai-planning-view .ai-planning-nav-home {
   border-color: var(--accent);
   background: var(--accent);
   color: #fff;
@@ -90,9 +88,7 @@
 }
 
 .app-shell.home-app-shell .ai-planning-view .ai-planning-plan-summary svg,
-.app-shell.home-app-shell .ai-planning-view .ai-planning-starter-list button svg,
-.app-shell.home-app-shell .ai-planning-view .ai-planning-bottom-nav button.active,
-.app-shell.home-app-shell .ai-planning-view .home-bottom-nav.ai-planning-home-nav button.active {
+.app-shell.home-app-shell .ai-planning-view .ai-planning-starter-list button svg {
   color: var(--accent);
 }
 
@@ -624,10 +620,4 @@
   border-color: var(--notice-error-border);
   background: var(--notice-error-background);
   color: var(--danger);
-}
-
-:root[data-theme='dark'] .app-shell.home-app-shell .ai-planning-view .ai-planning-bottom-nav,
-:root[data-theme='dark'] .app-shell.home-app-shell .ai-planning-view .home-bottom-nav.ai-planning-home-nav {
-  border-color: var(--border);
-  background: color-mix(in srgb, var(--surface-strong) 96%, transparent);
 }
