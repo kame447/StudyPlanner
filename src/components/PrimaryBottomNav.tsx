@@ -44,36 +44,48 @@ type MotionProps = PrimaryBottomNavProps & { navRef: RefObject<HTMLElement> };
 
 class PrimaryBottomNavMotion extends Component<MotionProps> {
   private animations = new Set<Animation>();
-  private observer?: ResizeObserver;
-  private unsubscribe?: () => void;
+  private detachMotionSources?: () => void;
   private stopAnimations = () => {
     for (const animation of this.animations) animation.cancel();
     this.animations.clear();
   };
 
   componentDidMount() {
-    this.unsubscribe = subscribeMotion(this.stopAnimations);
-    window.addEventListener('resize', this.stopAnimations);
-    document.fonts?.addEventListener('loadingdone', this.stopAnimations);
     const nav = this.props.navRef.current;
-    if (nav && typeof ResizeObserver !== 'undefined') {
+    if (!nav) return;
+    const ownerDocument = nav.ownerDocument;
+    const view = ownerDocument.defaultView;
+    if (!view) return;
+
+    const unsubscribe = subscribeMotion(this.stopAnimations);
+    const fonts = ownerDocument.fonts;
+    view.addEventListener('resize', this.stopAnimations);
+    fonts?.addEventListener('loadingdone', this.stopAnimations);
+
+    let observer: ResizeObserver | undefined;
+    const ObserveSize = (view as Window & typeof globalThis).ResizeObserver;
+    if (typeof ObserveSize === 'function') {
       let width = nav.clientWidth;
       let height = nav.clientHeight;
-      this.observer = new ResizeObserver(() => {
+      observer = new ObserveSize(() => {
         if (width === nav.clientWidth && height === nav.clientHeight) return;
         width = nav.clientWidth;
         height = nav.clientHeight;
         this.stopAnimations();
       });
-      this.observer.observe(nav);
+      observer.observe(nav);
     }
+
+    this.detachMotionSources = () => {
+      observer?.disconnect();
+      view.removeEventListener('resize', this.stopAnimations);
+      fonts?.removeEventListener('loadingdone', this.stopAnimations);
+      unsubscribe();
+    };
   }
 
   componentWillUnmount() {
-    this.observer?.disconnect();
-    window.removeEventListener('resize', this.stopAnimations);
-    document.fonts?.removeEventListener('loadingdone', this.stopAnimations);
-    this.unsubscribe?.();
+    this.detachMotionSources?.();
     this.stopAnimations();
   }
 
@@ -88,14 +100,15 @@ class PrimaryBottomNavMotion extends Component<MotionProps> {
   componentDidUpdate(_previous: MotionProps, _state: unknown, boxes: CellBox[] | null) {
     if (!boxes) return;
     const nav = this.props.navRef.current;
-    if (!nav) return;
+    const view = nav?.ownerDocument.defaultView;
+    if (!nav || !view) return;
     this.stopAnimations();
     if (getMotionLevel() !== 'standard') return;
     const buttons = Array.from(nav.querySelectorAll<HTMLButtonElement>('button[data-nav-item]'));
     if (!buttons.length) return;
     const destinations = buttons.map(measureCell);
-    const easing = getComputedStyle(buttons[0]).getPropertyValue('--primary-nav-selection-ease').trim();
-    const start = document.timeline?.currentTime ?? null;
+    const easing = view.getComputedStyle(buttons[0]).getPropertyValue('--primary-nav-selection-ease').trim();
+    const start = nav.ownerDocument.timeline?.currentTime ?? null;
     const options = { duration: MOTION_DURATION_MS.slow, easing };
     const play = (element: HTMLElement | SVGElement, frames: Keyframe[]) => {
       const animation = element.animate(frames, options);
