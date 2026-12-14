@@ -552,10 +552,11 @@ export function HomeView({
       // The native slide holds paint until the incoming Home is fitted.
       // WebKit also holds rAF during this wait, so finish only this
       // pending fit in a normal task instead of waiting on the next paint.
-      const pendingHomeSlide = coreSectionsRef.current
-        ?.closest('.home-dashboard-default[data-initial-layout-pending]')
-        ?.closest('main[data-primary-page="home"][data-primary-slide-live]');
-      if (pendingHomeSlide) {
+      const core = coreSectionsRef.current;
+      const page = core?.closest<HTMLElement>('main');
+      const dashboard = core?.closest<HTMLElement>('.home-dashboard-default');
+      if (page?.dataset.primaryPage === 'home' && page.dataset.primarySlideLive !== undefined &&
+          dashboard?.dataset.initialLayoutPending !== undefined) {
         const task = window.setTimeout(fit, 0);
         cancelMeasurement = () => window.clearTimeout(task);
       } else {
