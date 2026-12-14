@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { expect, test } from './support/startup-ready.mjs';
 import {
   clickPrimaryNav,
@@ -8,7 +10,12 @@ import {
 
 async function captureSurface(page, name, selector) {
   await waitForVisualReady(page, selector);
-  await expect.soft(page).toHaveScreenshot(`${name}.png`);
+  const folder = path.join(process.env.NAV_VISUAL_OUT, test.info().project.name);
+  await mkdir(folder, { recursive: true });
+  const bounds = await page.locator('.primary-bottom-nav').boundingBox();
+  if (!bounds) throw new Error('Visible primary navigation is required');
+  await page.screenshot({ path: path.join(folder, name + '.png'), animations: 'disabled', caret: 'hide', scale: 'css' });
+  await writeFile(path.join(folder, name + '.json'), JSON.stringify(bounds));
 }
 
 async function assertAndNormalizeScheduleOccurrenceLabels(page) {

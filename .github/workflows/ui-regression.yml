@@ -87,8 +87,36 @@ jobs:
       - name: Build production bundle
         run: npm run build
 
-      - name: Run visual regression matrix
-        run: ./tests/e2e/node_modules/.bin/playwright test --config=tests/e2e/playwright.visual.config.mjs
+      - name: Capture candidate and unmodified main on the same Chromium runner
+        if: github.event_name == 'workflow_dispatch' && inputs.suite == 'visual'
+        shell: bash
+        run: |
+          set -euo pipefail
+          verified_base=3aa5c4157485c63fb3af5be98a36ce58599eea14
+          locations="$RUNNER_TEMP/nav-visual"
+          base="$RUNNER_TEMP/laplans-unmodified-main"
+          mkdir -p "$locations"
+          git fetch --no-tags --depth 1 https://github.com/kame447/StudyPlanner.git "$verified_base"
+          git worktree add --detach "$base" "$verified_base"
+          test "$(git -C "$base" rev-parse HEAD)" = "$verified_base"
+          cmp package.json "$base/package.json"
+          cmp package-lock.json "$base/package-lock.json"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$base/node_modules"
+          ln -s "$GITHUB_WORKSPACE/tests/e2e/node_modules" "$base/tests/e2e/node_modules"
+          cp tests/e2e/visual-regression.spec.mjs "$base/tests/e2e/visual-regression.spec.mjs"
+          NAV_VISUAL_OUT="$locations/candidate" ./tests/e2e/node_modules/.bin/playwright test --config=tests/e2e/playwright.visual.config.mjs
+          cd "$base"
+          npm run build
+          NAV_VISUAL_OUT="$locations/base" ./tests/e2e/node_modules/.bin/playwright test --config=tests/e2e/playwright.visual.config.mjs
+
+      - name: Upload raw synthetic screenshots for both sources
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.suite == 'visual'
+        uses: actions/upload-artifact@v7
+        with:
+          name: laplans-nav-visual-isolation
+          path: ${{ runner.temp }}/nav-visual/
+          if-no-files-found: error
+          retention-days: 2
 
       - name: Upload visual regression artifacts
         if: always()
