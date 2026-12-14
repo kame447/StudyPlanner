@@ -121,3 +121,9 @@ body:has(.app-settings-page, .public-page-surface) > :is(.home-add-overlay, .hom
 .font-preset-sample { min-width: 0; font-size: 1rem; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; }
 .font-preset-note { margin: 10px 0 0; color: var(--settings-muted); font-size: .8125rem; line-height: 1.6; }
 @media (max-width: 359px) { .font-preset-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* The conversation sync controls are a Settings row, not a composer panel. */
+.settings-row.ai-planning-sync { justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
+.ai-planning-sync [role="region"] { flex-basis: 100%; min-width: 0; }
+.ai-planning-sync button { min-height: 44px; }
+.ai-planning-sync pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto; }

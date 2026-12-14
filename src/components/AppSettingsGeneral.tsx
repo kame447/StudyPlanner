@@ -10,11 +10,14 @@ import { THEME_PALETTE_OPTIONS, type ThemeMode, type ThemePalette } from '../lib
 import { DEFAULT_HOME_SCENE_PREFERENCES, HOME_SCENE_STYLE_OPTIONS, type HomeScenePreferences, type HomeSceneStyle } from '../lib/homeScenePreferences';
 import { HomeScene } from './home/HomeScene';
 import { LazyLoadBoundary } from './LazyLoadBoundary';
+import { AiPlanningConversationSync } from './AiPlanningConversationSync';
+import type { ConversationSyncUi } from '../features/weeklyPlanning/application/weeklyPlanningConversationSyncContract';
 
 // Loaded when the settings screen shows it: the entry chunk is at its size budget, and this row is rarely opened.
 const DefaultStudyModeSetting = lazy(() => import('./DefaultStudyModeSetting').then(module => ({ default: module.DefaultStudyModeSetting })));
 
 export interface AppSettingsGeneralProps {
+  conversationSync?: ConversationSyncUi;
   progressPreferences?: StudyProgressPreferences;
   onChangeProgressPreferences?: (preferences: StudyProgressPreferences) => void;
   progressPreferencesError?: string | null;
@@ -49,6 +52,7 @@ function SettingsGroup({ title, children }: { title: string; children: ReactNode
 }
 
 export function AppSettingsGeneral({
+  conversationSync,
   progressPreferences = DEFAULT_STUDY_PROGRESS_PREFERENCES, onChangeProgressPreferences, progressPreferencesError,
   appearance = 'standard', onChangeAppearance, appearanceError,
   homeScenePreferences = DEFAULT_HOME_SCENE_PREFERENCES,
@@ -233,6 +237,15 @@ export function AppSettingsGeneral({
       {preferenceSaving ? <p className="settings-group-note" role="status">学習設定を保存しています…</p> : null}
       {preferenceError ? <p className="settings-inline-error settings-group-note" role="alert">{preferenceError}</p> : null}
     </SettingsGroup>
+
+    {conversationSync ? (
+      <section className="settings-group" aria-labelledby="settings-conversation-sync-heading">
+        <h2 className="settings-group-title" id="settings-conversation-sync-heading" tabIndex={-1}>AI会話の同期</h2>
+        <div className="settings-group-card">
+          <AiPlanningConversationSync sync={conversationSync} />
+        </div>
+      </section>
+    ) : null}
 
     <SettingsGroup title="AIについて">
       <div className="settings-row">
