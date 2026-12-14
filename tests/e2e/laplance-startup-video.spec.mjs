@@ -23,7 +23,7 @@ function observeVideoTransfers(page) {
   return transfers;
 }
 
-async function boot(page, width = 390, beforeNavigation) {
+async function boot(page, width = 390, beforeNavigation, url = URL) {
   await page.setViewportSize({ width, height: 844 });
   await page.route('**/*', route => ['127.0.0.1', 'localhost', '[::1]'].includes(new globalThis.URL(route.request().url()).hostname) ? route.continue() : route.abort());
   await page.route('**/configureWeeklyPlanningTraceRepository.ts*', route => route.fulfill({ contentType: 'application/javascript', body: 'export function isWeeklyPlanningTraceFeatureEnabled() { return true; }' }));
@@ -35,7 +35,7 @@ async function boot(page, width = 390, beforeNavigation) {
     }
   ` }));
   await beforeNavigation?.();
-  await page.goto(URL);
+  await page.goto(url);
   await page.waitForFunction(() => Boolean(window.__startupGateHarness));
 }
 
@@ -488,4 +488,41 @@ test('visible playback with no progress falls back without releasing pending sta
   await expectUnloaded(media);
   await page.evaluate(() => window.__plannerRecoveryRepository.releaseTargetReads());
   await expect(page.locator('.home-main')).toBeVisible();
+});
+
+
+test('natural intro and first preference retry preserve the pending selection and planner gate', async ({ page }) => {
+  await boot(page, 390, undefined, `${URL}?startupTiming=1&preferenceSave=1&weekStart=missing`);
+  await observeEnded(page.locator('video'));
+  await startPlanner(page);
+  const heading = page.getByRole('heading',{ name: '1週間の始まりを選択' });
+  const home = page.locator('.home-main:visible');
+  const save = page.getByRole('button',{ name: 'この設定で始める' });
+  const select = page.getByRole('combobox',{ name: '週の始まり' });
+  await expect(home).toHaveCount(0);
+  await expect(heading).toBeVisible({ timeout: 13_000 });
+  await expectRealCompletion(page);
+  const receipt = () => page.evaluate(async() => ({ pending: window.__preferenceSaveHarness.pending, writes: window.__preferenceSaveHarness.writes, day: (await window.__preferenceSaveHarness.readDurable())?.weekStartsOn?.value ?? null}));
+  expect(await receipt()).toEqual({ pending: 0, writes: 0, day: null });
+  await select.selectOption('sunday');
+  await save.tap();
+  await expect.poll(receipt).toEqual({ pending: 1, writes: 1, day: null });
+  await expect(home).toHaveCount(0);
+  await expect(page.getByRole('button',{ name: '保存中...' })).toBeDisabled();
+  await expect(select).toBeDisabled();
+  await page.evaluate(() => window.__preferenceSaveHarness.rejectNext());
+  await expect(heading).toBeVisible();
+  await expect(save).toBeEnabled();
+  await expect(select).toHaveValue('sunday');
+  await expect(page.getByText('週の始まりを保存できませんでした。',{ exact: true }).first()).toBeVisible();
+  expect(await receipt()).toEqual({ pending: 0, writes: 1, day: null });
+  await expect(home).toHaveCount(0);
+  await save.tap();
+  await expect.poll(receipt).toEqual({ pending: 1, writes: 2, day: null });
+  await page.evaluate(() => window.__preferenceSaveHarness.resolveNext());
+  await expect.poll(receipt).toEqual({ pending: 0, writes: 2, day: 'sunday' });
+  await expect.poll(() => page.evaluate(() => window.__plannerRecoveryRepository.snapshot().pendingReads)).toContain('getScheduleSnapshot');
+  await expect(home).toHaveCount(0);
+  await page.evaluate(() => window.__plannerRecoveryRepository.releaseTargetReads());
+  await expect(home).toContainText('最新の予定',{ timeout: 10_000 });
 });
