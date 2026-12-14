@@ -32,6 +32,7 @@ function formatHeading(dateString: string): string {
 
 interface MonthDaySheetProps {
   openDate: string | null;
+  keyboardLauncher?: HTMLButtonElement | null;
   userId?: string;
   plans?: Plan[];
   monthEvents: MonthEvent[];
@@ -157,6 +158,7 @@ function buildEntries(params: {
 
 export function MonthDaySheet({
   openDate,
+  keyboardLauncher = null,
   userId,
   plans = [],
   monthEvents,
@@ -230,7 +232,7 @@ export function MonthDaySheet({
   // opened editor or deliberate focus must take precedence over its controls.
   const { dialogRef, initialFocusRef } = useDialogFocus<HTMLElement>(
     Boolean(openDate && renderedDate), onClose,
-    { requireHostOnOpen: true },
+    { requireHostOnOpen: true, keyboardLauncher },
   );
 
   if (!renderedDate) return null;

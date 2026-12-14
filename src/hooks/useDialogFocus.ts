@@ -13,10 +13,26 @@ function isVisible(element: HTMLElement): boolean {
   return element.getClientRects().length > 0 && element.getAttribute('aria-hidden') !== 'true';
 }
 
+/** Give a keyboard-opened dialog an anchor without activating a text control. */
+export function focusKeyboardDialogHost(host: HTMLDivElement | null, keyboardOpened: boolean): void {
+  if (!keyboardOpened || !host?.isConnected || host.tagName !== 'DIV' ||
+      host.getAttribute('role') !== 'dialog' || host.tabIndex !== -1 ||
+      host.isContentEditable || !isVisible(host)) return;
+  host.focus({ preventScroll: true });
+}
+
 export function useDialogFocus<T extends HTMLElement>(
   open: boolean,
   onClose: () => void,
-  { requireHostOnOpen = false }: { requireHostOnOpen?: boolean } = {},
+  {
+    requireHostOnOpen = false,
+    keyboardLauncher = null,
+    returnViaParentHost = null,
+  }: {
+    requireHostOnOpen?: boolean;
+    keyboardLauncher?: HTMLButtonElement | null;
+    returnViaParentHost?: HTMLElement | null;
+  } = {},
 ) {
   const dialogRef = useRef<T | null>(null);
   const initialFocusRef = useRef<HTMLElement | null>(null);
@@ -32,14 +48,18 @@ export function useDialogFocus<T extends HTMLElement>(
     if (!open || typeof window === 'undefined') return undefined;
     // Retain late-host behavior by default. A dialog which guarantees that
     // its open state and host commit together can require that host.
-    if (requireHostOnOpen && !dialogRef.current) return undefined;
+    const hostAtOpen = dialogRef.current;
+    if (requireHostOnOpen && !hostAtOpen) return undefined;
 
     if (returnFocusFrameRef.current !== null) {
       window.cancelAnimationFrame(returnFocusFrameRef.current);
       returnFocusFrameRef.current = null;
     }
-    // Repeated setup must not replace the launcher with this dialog itself.
-    if (!dialogRef.current?.contains(document.activeElement)) {
+    // Some browsers move activeElement during activation of a native button.
+    // A keyboard launcher's event target is more reliable than the commit-time activeElement.
+    if (keyboardLauncher) {
+      previousFocusRef.current = keyboardLauncher;
+    } else if (!dialogRef.current?.contains(document.activeElement)) {
       previousFocusRef.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
@@ -90,11 +110,24 @@ export function useDialogFocus<T extends HTMLElement>(
       returnFocusFrameRef.current = window.requestAnimationFrame(() => {
         returnFocusFrameRef.current = null;
         // A newer dialog or deliberate user focus wins over an old cleanup.
-        if (document.activeElement !== focusAtClose && document.activeElement !== document.body) return;
+        const active = document.activeElement;
+        // WebKit can move focus while the old host disappears. Only explicit
+        // keyboard dialogs may recognize their own outgoing host or parent shell.
+        if (keyboardLauncher) {
+          const inClosingContext = (element: Element | null) =>
+            element === null || element === document.body || element === document.documentElement ||
+            element === keyboardLauncher || element === returnViaParentHost ||
+            hostAtOpen?.contains(element);
+          if (!inClosingContext(focusAtClose) || !inClosingContext(active)) return;
+          if (active !== keyboardLauncher && keyboardLauncher.isConnected && !keyboardLauncher.disabled &&
+              isVisible(keyboardLauncher)) keyboardLauncher.focus({ preventScroll: true });
+          return;
+        }
+        if (active !== focusAtClose && active !== document.body) return;
         if (previousFocus?.isConnected && isVisible(previousFocus)) previousFocus.focus();
       });
     };
-  }, [open, requireHostOnOpen]);
+  }, [open, requireHostOnOpen, keyboardLauncher, returnViaParentHost]);
 
   return { dialogRef, initialFocusRef };
 }

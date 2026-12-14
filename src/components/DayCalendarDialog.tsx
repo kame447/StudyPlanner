@@ -22,6 +22,8 @@ import { handleExplicitDialogTab, useDialogFocus } from '../hooks/useDialogFocus
 interface DayCalendarDialogProps {
   open: boolean;
   manageKeyboardFocus?: boolean;
+  keyboardLauncher?: HTMLButtonElement | null;
+  keyboardParentHost?: HTMLElement | null;
   selectedDate: string;
   onSelectDate: (date: string) => void;
   onClose: () => void;
@@ -62,6 +64,8 @@ function getSelectionStyle(geometry: SelectionGeometry | null): CSSProperties | 
 export function DayCalendarDialog({
   open,
   manageKeyboardFocus = false,
+  keyboardLauncher = null,
+  keyboardParentHost = null,
   selectedDate,
   onSelectDate,
   onClose,
@@ -81,6 +85,8 @@ export function DayCalendarDialog({
   const days = useMemo(() => getMonthGrid(calendarMonth), [calendarMonth]);
   const { dialogRef } = useDialogFocus<HTMLDivElement>(open && manageKeyboardFocus, handleClose, {
     requireHostOnOpen: true,
+    keyboardLauncher,
+    returnViaParentHost: keyboardParentHost,
   });
 
   useEffect(() => {

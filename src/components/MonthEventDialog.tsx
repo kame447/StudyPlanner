@@ -26,7 +26,7 @@ import {
   type MonthEventDeleteScope,
 } from '../lib/monthEventEditor';
 import { getMonthEventColor, scheduleEventColorStyle } from '../lib/scheduleEventColor';
-import { handleExplicitDialogTab } from '../hooks/useDialogFocus';
+import { focusKeyboardDialogHost, handleExplicitDialogTab } from '../hooks/useDialogFocus';
 import { MonthEventColorPicker } from './MonthEventColorPicker';
 import { DayCalendarDialog } from './DatePickerDialogs';
 import { TimeWheelPicker } from './TimeRangeFields';
@@ -154,7 +154,7 @@ function MonthEventEditor({
   const keyboardFocusCard = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     // Focus a non-input host: the keyboard handoff must not summon a touch keyboard.
-    if (manageKeyboardFocus) keyboardFocusCard.current?.focus({ preventScroll: true });
+    focusKeyboardDialogHost(keyboardFocusCard.current, manageKeyboardFocus);
   }, [manageKeyboardFocus]);
   const initialEvent = initialEventId ? monthEvents.find(event => event.id === initialEventId) : undefined;
   const [waitingForInitialEvent, setWaitingForInitialEvent] = useState(Boolean(initialEventId && !initialEvent));
@@ -178,6 +178,7 @@ function MonthEventEditor({
   const [datePicker, setDatePicker] = useState<{
     target: 'start' | 'end';
     keyboard: boolean;
+    launcher: HTMLButtonElement | null;
   } | null>(null);
   const datePickerTarget = datePicker?.target ?? null;
 
@@ -541,7 +542,10 @@ function MonthEventEditor({
                 <span className="month-event-datetime-label">開始</span>
                 <button
                   className="month-event-date-button"
-                  onClick={(event) => setDatePicker({ target: 'start', keyboard: event?.detail === 0 })}
+                  onClick={(event) => setDatePicker({
+                    target: 'start', keyboard: event?.detail === 0,
+                    launcher: event?.detail === 0 ? event.currentTarget : null,
+                  })}
                   type="button"
                   aria-label="開始日"
                 >
@@ -559,7 +563,10 @@ function MonthEventEditor({
                 <span className="month-event-datetime-label">終了</span>
                 <button
                   className="month-event-date-button"
-                  onClick={(event) => setDatePicker({ target: 'end', keyboard: event?.detail === 0 })}
+                  onClick={(event) => setDatePicker({
+                    target: 'end', keyboard: event?.detail === 0,
+                    launcher: event?.detail === 0 ? event.currentTarget : null,
+                  })}
                   type="button"
                   aria-label="終了日"
                 >
@@ -877,6 +884,8 @@ function MonthEventEditor({
       <DayCalendarDialog
         open={datePickerTarget !== null}
         manageKeyboardFocus={datePicker?.keyboard ?? false}
+        keyboardLauncher={datePicker?.launcher ?? null}
+        keyboardParentHost={datePicker?.launcher ? keyboardFocusCard.current : null}
         selectedDate={datePickerTarget === 'end' ? resolvedEndDate : draft.date}
         onSelectDate={(nextDate) => updateEventDate(datePickerTarget, nextDate)}
         onClose={() => setDatePicker(null)}

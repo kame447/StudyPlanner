@@ -5,7 +5,7 @@ import { useDialogFocus } from './useDialogFocus';
 let renderer: ReactTestRenderer | undefined;
 afterEach(() => { act(() => renderer?.unmount()); renderer = undefined; vi.unstubAllGlobals(); });
 
-function fixture(withControls = false, initiallyVisible = true, initiallyMounted = true) {
+function fixture(withControls = false, initiallyVisible = true, initiallyMounted = true, explicitKeyboard = false) {
   let mounted = initiallyMounted;
   const listeners = new Set<(event: KeyboardEvent) => void>();
   const frames = new Map<number, () => void>();
@@ -13,7 +13,7 @@ function fixture(withControls = false, initiallyVisible = true, initiallyMounted
   let activeElement: Element | null = null;
   class Element {
     children: Element[] = [];
-    visible = true; isConnected = true; focus = vi.fn(() => { activeElement = this; });
+    visible = true; isConnected = true; disabled = false; focus = vi.fn(() => { activeElement = this; });
     getClientRects() { return this.visible ? [{}] : []; }
     getAttribute() { return null; }
     querySelectorAll() { return this.children; }
@@ -21,20 +21,27 @@ function fixture(withControls = false, initiallyVisible = true, initiallyMounted
   }
   const previous = new Element(); const dialog = new Element(); const close = vi.fn();
   const newerDialog = new Element();
+  const body = new Element(); const documentElement = new Element(); const parentHost = new Element();
   dialog.visible = initiallyVisible;
   const first = new Element(); const last = new Element();
   if (withControls) dialog.children = [first, last];
-  activeElement = previous;
-  vi.stubGlobal('HTMLElement', Element); vi.stubGlobal('document', { body: new Element(), get activeElement() { return activeElement; } });
+  activeElement = explicitKeyboard ? body : previous;
+  vi.stubGlobal('HTMLElement', Element); vi.stubGlobal('document', { body, documentElement, get activeElement() { return activeElement; } });
   vi.stubGlobal('window', {
     requestAnimationFrame: (callback: () => void) => { frames.set(++frame, callback); return frame; },
     cancelAnimationFrame: (id: number) => frames.delete(id),
     addEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => listeners.add(listener),
     removeEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => listeners.delete(listener),
   });
-  function Probe({ open = true }: { open?: boolean }) { const { dialogRef } = useDialogFocus<HTMLDivElement>(open, close); return mounted ? <div ref={dialogRef} /> : null; }
+  function Probe({ open = true }: { open?: boolean }) {
+    const { dialogRef } = useDialogFocus<HTMLDivElement>(open, close, explicitKeyboard ? {
+      keyboardLauncher: previous as unknown as HTMLButtonElement,
+      returnViaParentHost: parentHost as unknown as HTMLElement,
+    } : {});
+    return mounted ? <div ref={dialogRef} /> : null;
+  }
   act(() => { renderer = create(<Probe />, { createNodeMock: () => dialog }); });
-  return { dialog, previous, newerDialog, close, listeners, first, last, active: () => activeElement,
+  return { dialog, previous, newerDialog, documentElement, parentHost, close, listeners, first, last, active: () => activeElement,
     mountHost() { mounted = true; act(() => renderer!.update(<Probe />)); },
     open(value: boolean) { act(() => renderer!.update(<Probe open={value} />)); },
     frame() { const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback()); },
@@ -134,4 +141,31 @@ it('does not take or restore focus for an opted-in missing host', () => {
   act(() => { renderer?.unmount(); renderer = undefined; });
   expect(requestAnimationFrame).not.toHaveBeenCalled();
   expect(onClose).not.toHaveBeenCalled();
+});
+
+it('restores the actual keyboard launcher after the browser briefly focuses the document', () => {
+  const f = fixture(true, true, true, true);
+  f.open(false);
+  f.documentElement.focus();
+  f.frame();
+  expect(f.active()).toBe(f.previous);
+  expect(f.previous.focus).toHaveBeenCalledWith({ preventScroll: true });
+});
+
+it('restores the actual picker trigger after temporary focus on its exact parent dialog host', () => {
+  const f = fixture(true, true, true, true);
+  f.open(false);
+  f.parentHost.focus();
+  f.frame();
+  expect(f.active()).toBe(f.previous);
+});
+
+it.each([false, true])('never overrides deliberate newer focus for an explicit keyboard launcher (%s)', (beforeClose) => {
+  const f = fixture(true, true, true, true);
+  if (beforeClose) f.newerDialog.focus();
+  f.open(false);
+  if (!beforeClose) f.newerDialog.focus();
+  f.frame();
+  expect(f.active()).toBe(f.newerDialog);
+  expect(f.previous.focus).not.toHaveBeenCalled();
 });
