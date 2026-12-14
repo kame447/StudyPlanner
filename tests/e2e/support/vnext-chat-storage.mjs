@@ -13,7 +13,7 @@ export function expectTurnPersisted(before, after) {
 // Use the real UI, leaving previous conversations intact. Do not call this on recovery/reload steps.
 export async function startFreshVNextChat(page) {
   await expect(page.locator('.ai-planning-composer textarea')).toBeEnabled({ timeout: 60_000 });
-  await expect(page.locator('.ai-planning-sync[data-sync-state="checking"], .ai-planning-sync[data-sync-state="loading"]')).toHaveCount(0);
+  await expect(page.locator('.ai-planning-view-shell-v2[data-conversation-sync-state="checking"], .ai-planning-view-shell-v2[data-conversation-sync-state="loading"]')).toHaveCount(0);
   const before = await readVNextChatIndex(page);
   await page.getByLabel('チャット一覧を開く').click();
   await page.getByRole('button', { name: '新しいチャット', exact: true }).click();

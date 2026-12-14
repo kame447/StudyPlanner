@@ -114,6 +114,11 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
   const [tutorialCompletedOwner, setTutorialCompletedOwner] = useState<string | null>(null);
   const [tutorialReplayOwner, setTutorialReplayOwner] = useState<string | null>(null);
   const settingsNavigation = useSettingsNavigation();
+  const [focusConversationSync, setFocusConversationSync] = useState(false);
+  function openConversationSyncSettings(opener: HTMLButtonElement) {
+    setFocusConversationSync(true);
+    settingsNavigation.open(opener);
+  }
   const streakNavigation = useStudyStreakNavigation(state.user?.id, !state.booting);
   const [quickEntry, setQuickEntry] = useState<{ ownerId: string; id: number; materialId?: string } | null>(null);
   const quickEntrySequence = useRef(0);
@@ -451,7 +456,7 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
         monthEvents={monthEvents}
         todos={todos}
         onOpenProfile={() => setIsMyPageOpen(true)}
-        onOpenSettings={settingsNavigation.open}
+        onOpenSettings={() => { setFocusConversationSync(false); settingsNavigation.open(); }}
         onOpenStudyStreak={streakNavigation.open}
         className={primaryHeaderClassName}
       />
@@ -565,6 +570,7 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
               active={isActiveAiPlanningSurface}
               starterCatalog={{ todos, materials: studyMaterials, ready: isPlannerDataReadyForOwner(plannerDataAvailability, user.id) }}
               application={weeklyPlanning}
+              onOpenConversationSyncSettings={openConversationSyncSettings}
               userId={user.id}
               selectedDate={selectedDate}
               plans={plans}
@@ -824,6 +830,8 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
       {deletionOpen ? deletionDialog : null}
       {settingsNavigation.isOpen ? <LazyLoadBoundary message="設定を読み込めませんでした。ページを再読み込みしてください。" onClose={settingsNavigation.close}><Suspense fallback={<main className="app-settings-loading" aria-label="設定"><button type="button" onClick={settingsNavigation.close}>戻る</button><p role="status">読み込み中…</p></main>}>
       <AppSettingsDialog
+        conversationSync={weeklyPlanning.conversationSync}
+        focusConversationSync={focusConversationSync}
         onShowTutorial={() => { settingsNavigation.close(); setTutorialReplayOwner(user.id); }}
         onDeleteAccount={isFirebaseEnabled() ? () => setDeletionOpen(true) : undefined}
         homeScenePreferences={homeScenePreference.preferences}
