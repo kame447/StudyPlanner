@@ -28,7 +28,7 @@ async function expectActiveNavColorContract(page, label) {
     const activeButton = buttons.find((button) => button.classList.contains('active'));
     const inactiveButton = buttons.find((button) => !button.classList.contains('active'));
     const circle = activeButton?.querySelector('.home-nav-active-circle');
-    const icon = circle?.querySelector('svg');
+    const icon = activeButton?.querySelector('.primary-nav-icon-slot > svg');
     const activeLabel = activeButton?.querySelector('span:last-child');
     const inactiveIcon = inactiveButton?.querySelector('svg');
 
