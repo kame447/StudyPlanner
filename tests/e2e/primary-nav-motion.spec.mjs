@@ -111,7 +111,9 @@ test('the active plate never catches a pointer and the neighboring glyph remains
   await seed(page);
   await page.goto('/');
   const time = tab(page, '時間割');
+  await captureSelection(page, 'timetable');
   await time.press('Enter');
+  await expectInlineMotion(page);
   const pointerState = await time.evaluate(button => {
     const plate = button.querySelector('.primary-nav-accent-plate');
     const bounds = plate.getBoundingClientRect();
@@ -158,6 +160,7 @@ test('viewport and motion preference changes cancel a moving tile without changi
   const hold = async (id, label) => {
     await captureSelection(page, id, 0.45);
     await tab(page, label).press('Enter');
+    await expect.poll(() => page.evaluate(() => Boolean(window.__primaryNavInline?.held))).toBe(true);
     await expect.poll(() => movingCells()).toBeGreaterThan(0);
   };
   await hold('schedule', '予定');

@@ -138,9 +138,16 @@ export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem
     let transition: Transition | null = null;
     let cancelWait: (() => void) | null = null;
     let stopped = false;
+    const viewport = window.visualViewport;
+    const abandonOnResize = () => {
+      stop();
+      commit();
+    };
     const clearDirection = () => {
       if (flight.current !== active) return;
       flight.current = null;
+      window.removeEventListener?.('resize', abandonOnResize);
+      viewport?.removeEventListener?.('resize', abandonOnResize);
       delete root.dataset.primaryPageSlide;
       root.style.removeProperty(CSS_TOP);
       root.style.removeProperty(CSS_BOTTOM);
@@ -155,6 +162,10 @@ export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem
     };
     const active = { stop, navigate: commit };
     flight.current = active;
+    // The old pixels and the frame clipping geometry belong to the old
+    // viewport. Keep the selected route but discard the slide on resizes.
+    window.addEventListener?.('resize', abandonOnResize);
+    viewport?.addEventListener?.('resize', abandonOnResize);
     const update = () => {
       commit();
       if (stopped || generation.current !== id || targetReady(main, to)) return;

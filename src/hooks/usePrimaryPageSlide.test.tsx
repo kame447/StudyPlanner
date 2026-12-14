@@ -15,6 +15,7 @@ function signal() {
   return { promise, resolve, reject };
 }
 const changed = new Set<() => void>();
+const viewportResized = new Set<() => void>();
 const route = (ready = true) => ({
   isConnected: true, closest: () => ready ? null : {},
   getBoundingClientRect: () => ({ width: 400, height: 640 }),
@@ -64,7 +65,11 @@ beforeEach(() => {
     removeProperty: key => { properties.delete(key); },
   } };
   doc = { documentElement: root, visibilityState: 'visible', querySelector: () => main, querySelectorAll: () => [], activeElement: null };
-  vi.stubGlobal('window', { scrollX: 0, scrollY: 0, setTimeout, clearTimeout, getComputedStyle: () => ({ visibility: 'visible' }) });
+  vi.stubGlobal('window', { scrollX: 0, scrollY: 0, setTimeout, clearTimeout,
+    getComputedStyle: () => ({ visibility: 'visible' }),
+    addEventListener: (event: string, callback: () => void) => { if (event === 'resize') viewportResized.add(callback); },
+    removeEventListener: (event: string, callback: () => void) => { if (event === 'resize') viewportResized.delete(callback); },
+  });
   vi.stubGlobal('document', doc);
   vi.stubGlobal('HTMLElement', class {});
   vi.stubGlobal('MutationObserver', class {
@@ -79,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => renderer.unmount());
   expect(changed.size).toBe(0);
+  expect(viewportResized.size).toBe(0);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -135,6 +141,18 @@ it('cancels older clicks, never replays them, and reacts to preference changes',
   await flights[1].fn();
   expect(latest).toHaveBeenCalledOnce();
   expect(properties.size).toBe(0);
+});
+it('dismisses obsolete viewport snapshots without dropping or replaying the intended route', async () => {
+  const flights = createFlight(), navigate = vi.fn(() => arrive('schedule'));
+  run('home', 'schedule', navigate);
+  expect(viewportResized.size).toBe(1);
+  for (const listener of [...viewportResized]) listener();
+  expect(flights[0].skipTransition).toHaveBeenCalledOnce();
+  expect(navigate).toHaveBeenCalledOnce();
+  await flights[0].fn();
+  expect(navigate).toHaveBeenCalledOnce();
+  expect(properties.size).toBe(0);
+  expect(viewportResized.size).toBe(0);
 });
 it('keeps the selected page when its tab is pressed before an older departure commits', async () => {
   const flights = createFlight(), old = vi.fn(), retap = vi.fn();
