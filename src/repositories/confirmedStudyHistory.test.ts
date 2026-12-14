@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { actual, deferred, event, plan } from './localPersistenceConcurrency.testUtils';
 import { createConfirmedStudyHistory } from './confirmedStudyHistory';
+import * as studyStreak from './studyStreakRepository';
+import { createFirebaseStudyStreakRepository } from './firebaseStudyStreakRepository';
+import type { Firestore } from 'firebase/firestore';
 import { scheduleEventFromMonthEvent, scheduleEventFromPlan } from '../domain/scheduleEvent';
 
 const sdk = vi.hoisted(() => ({ docs: vi.fn(), serverDocs: vi.fn(), doc: vi.fn(), set: vi.fn(), transaction: vi.fn() }));
@@ -47,6 +50,26 @@ async function startup(bundle = createFirebaseRepositories(), owner = 'owner') {
 }
 
 describe('complete startup read evidence, without a second history fetch', () => {
+  it.each([20, 200, 2000])('reuses the exact caller fingerprint during a confirmed read (%i synthetic actuals)', async count => {
+    const receipt = createConfirmedStudyHistory(() => '2026-10-09');
+    const hint = { plans: plans(), monthEvents: monthEvents(), actuals: Array.from({ length: count }, (_, index) =>
+      actual({ id: `synthetic-${index}`, planId: null, occurrenceDate: '2026-10-08' })) };
+    receipt.confirmMigration('owner');
+    receipt.beginRead('owner', 'plans')(hint.plans, clean);
+    receipt.beginRead('owner', 'actuals')(hint.actuals, clean);
+    receipt.beginRead('owner', 'monthEvents')(hint.monthEvents, clean);
+    const repo = createFirebaseStudyStreakRepository({} as Firestore, receipt);
+    const fingerprint = vi.spyOn(studyStreak, 'studyHistoryFingerprint');
+    try {
+      const result = await repo.read('owner', { hint, today: '2026-10-09' });
+      expect(result).toMatchObject({ ...hint, historyComplete: true, userId: 'owner', restDays: [] });
+      // The caller hint, the independently confirmed history, and the display snapshot.
+      expect(fingerprint).toHaveBeenCalledTimes(3);
+      expect(sdk.serverDocs).not.toHaveBeenCalled();
+      expect(sdk.doc).toHaveBeenCalledTimes(1);
+    } finally { fingerprint.mockRestore(); }
+  });
+
   it('uses existing unbounded owner queries after normalization: initial/reopen history +0, rest +1', async () => {
     const { bundle, hint } = await startup();
     expect(sdk.docs).toHaveBeenCalledTimes(2);
@@ -111,24 +134,24 @@ describe('complete startup read evidence, without a second history fetch', () =>
     const late = receipt.beginRead('owner', 'actuals');
     const latest = receipt.beginRead('owner', 'actuals');
     latest(rows(), clean); late([], clean);
-    expect(receipt.read('owner', { plans: [], actuals: rows(), monthEvents: [] }, '2026-10-09')).not.toBeNull();
+    expect(receipt.read('owner', studyStreak.studyHistoryFingerprint({ plans: [], actuals: rows(), monthEvents: [] }), '2026-10-09')).not.toBeNull();
     receipt.beginRead('other', 'plans')([], clean); late(rows(), clean);
-    expect(receipt.read('owner', { plans: [], actuals: rows(), monthEvents: [] }, '2026-10-09')).toBeNull();
-    expect(receipt.read('other', { plans: [], actuals: rows('other'), monthEvents: [] }, '2026-10-09')).toBeNull();
+    expect(receipt.read('owner', studyStreak.studyHistoryFingerprint({ plans: [], actuals: rows(), monthEvents: [] }), '2026-10-09')).toBeNull();
+    expect(receipt.read('other', studyStreak.studyHistoryFingerprint({ plans: [], actuals: rows('other'), monthEvents: [] }), '2026-10-09')).toBeNull();
   });
 
   it('invalidates on a failed replacement read and both sides of a pending mutation', async () => {
     const receipt = createConfirmedStudyHistory(() => '2026-10-09');
     const publish = () => { receipt.confirmMigration('owner'); receipt.beginRead('owner', 'plans')([], clean); receipt.beginRead('owner', 'monthEvents')([], clean); receipt.beginRead('owner', 'actuals')(rows(), clean); };
     const hint = { plans: [], actuals: rows(), monthEvents: [] }; publish();
-    expect(receipt.read('owner', hint, '2026-10-09')).not.toBeNull();
+    expect(receipt.read('owner', studyStreak.studyHistoryFingerprint(hint), '2026-10-09')).not.toBeNull();
     receipt.beginRead('owner', 'actuals'); // failed read never publishes
-    expect(receipt.read('owner', hint, '2026-10-09')).toBeNull();
+    expect(receipt.read('owner', studyStreak.studyHistoryFingerprint(hint), '2026-10-09')).toBeNull();
     publish();
     const pending = deferred<void>(), writing = receipt.duringMutation('owner', () => pending.promise);
-    publish(); expect(receipt.read('owner', hint, '2026-10-09')).toBeNull();
+    publish(); expect(receipt.read('owner', studyStreak.studyHistoryFingerprint(hint), '2026-10-09')).toBeNull();
     pending.resolve(); await writing;
-    expect(receipt.read('owner', hint, '2026-10-09')).toBeNull();
+    expect(receipt.read('owner', studyStreak.studyHistoryFingerprint(hint), '2026-10-09')).toBeNull();
   });
 });
 
@@ -151,18 +174,18 @@ it('requires confirmed complete major-event evidence and ignores stale or unconf
   receipt.confirmMigration('owner');
   receipt.beginRead('owner', 'plans')([], clean);
   receipt.beginRead('owner', 'actuals')(hint.actuals, clean);
-  expect(receipt.read('owner', hint, '2026-10-09')).toBeNull();
+  expect(receipt.read('owner', studyStreak.studyHistoryFingerprint(hint), '2026-10-09')).toBeNull();
   receipt.beginRead('owner', 'monthEvents')(hint.monthEvents, { ...clean, fromCache: true });
-  expect(receipt.read('owner', hint, '2026-10-09')).toBeNull();
+  expect(receipt.read('owner', studyStreak.studyHistoryFingerprint(hint), '2026-10-09')).toBeNull();
   receipt.beginRead('owner', 'monthEvents')(hint.monthEvents, { ...clean, hasPendingWrites: true });
-  expect(receipt.read('owner', hint, '2026-10-09')).toBeNull();
+  expect(receipt.read('owner', studyStreak.studyHistoryFingerprint(hint), '2026-10-09')).toBeNull();
   const stale = receipt.beginRead('owner', 'monthEvents');
   receipt.beginRead('owner', 'monthEvents')(hint.monthEvents, clean);
   stale([], clean);
-  expect(receipt.read('owner', hint, '2026-10-09')).not.toBeNull();
-  expect(receipt.read('owner', { ...hint, monthEvents: [] }, '2026-10-09')).toBeNull();
+  expect(receipt.read('owner', studyStreak.studyHistoryFingerprint(hint), '2026-10-09')).not.toBeNull();
+  expect(receipt.read('owner', studyStreak.studyHistoryFingerprint({ ...hint, monthEvents: [] }), '2026-10-09')).toBeNull();
   receipt.beginRead('owner', 'monthEvents'); // A failed replacement never publishes.
-  expect(receipt.read('owner', hint, '2026-10-09')).toBeNull();
+  expect(receipt.read('owner', studyStreak.studyHistoryFingerprint(hint), '2026-10-09')).toBeNull();
 });
 
 it('keeps startup and reopen free of duplicate history queries and exposes the bounded cost after a MonthEvent-only refresh', async () => {

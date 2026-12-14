@@ -4,6 +4,7 @@ import { scheduleEventFromMonthEvent, scheduleEventFromPlan, type ScheduleEvent 
 import type { Actual } from '../types/domain';
 import { actual, event, plan } from './localPersistenceConcurrency.testUtils';
 import { createConfirmedStudyHistory, invalidateStudyHistoryOnWrites } from './confirmedStudyHistory';
+import { studyHistoryFingerprint } from './studyStreakRepository';
 import type { ScheduleEventAuthorityRepository } from './scheduleEventAuthorityRepository';
 
 type Ref = { name: string; id: string };
@@ -159,13 +160,13 @@ it('leaves complete-history receipts untouched and cannot certify a partial sour
   const generation = receipt.generation;
   const selected = await authority.getActualProgressSources!('owner', 'plan');
   expect(begin).not.toHaveBeenCalled(); expect(receipt.generation).toBe(generation);
-  expect(receipt.read('owner', { ...selected, actuals: [] }, '2026-10-04')).toBeNull();
+  expect(receipt.read('owner', studyHistoryFingerprint({ ...selected, actuals: [] }), '2026-10-04')).toBeNull();
   const full = await authority.getScheduleSnapshot('owner');
-  expect(receipt.read('owner', { ...full, actuals: [] }, '2026-10-04')).not.toBeNull();
+  expect(receipt.read('owner', studyHistoryFingerprint({ ...full, actuals: [] }), '2026-10-04')).not.toBeNull();
   const completeGeneration = receipt.generation;
   await authority.getActualProgressSources!('owner', 'absent');
   expect(receipt.generation).toBe(completeGeneration);
-  expect(receipt.read('owner', { ...full, actuals: [] }, '2026-10-04')).not.toBeNull();
+  expect(receipt.read('owner', studyHistoryFingerprint({ ...full, actuals: [] }), '2026-10-04')).not.toBeNull();
 });
 
 it.each([false, true])('invalidates a prior full receipt before and after a pending save (material=%s)', async material => {
@@ -175,7 +176,7 @@ it.each([false, true])('invalidates a prior full receipt before and after a pend
   const full = await api.getScheduleSnapshot('owner');
   await api.getActuals('owner');
   const hint = { ...full, actuals: [] };
-  expect(receipt.read('owner', hint, '2026-10-04')).not.toBeNull();
+  expect(receipt.read('owner', studyHistoryFingerprint(hint), '2026-10-04')).not.toBeNull();
   const generation = receipt.generation;
   let release!: () => void, enter!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -187,11 +188,11 @@ it.each([false, true])('invalidates a prior full receipt before and after a pend
   const saving = material ? api.upsertActualWithMaterialProgress({ actual: actual(), materials: [] }) : api.upsertActual(actual());
   await entered;
   expect(receipt.writing).toBe(true); expect(receipt.generation).toBeGreaterThan(generation);
-  expect(receipt.read('owner', hint, '2026-10-04')).toBeNull();
+  expect(receipt.read('owner', studyHistoryFingerprint(hint), '2026-10-04')).toBeNull();
   const during = receipt.generation;
   release(); await saving;
   expect(receipt.writing).toBe(false); expect(receipt.generation).toBeGreaterThan(during);
-  expect(receipt.read('owner', hint, '2026-10-04')).toBeNull();
+  expect(receipt.read('owner', studyHistoryFingerprint(hint), '2026-10-04')).toBeNull();
 });
 
 it('confirms a fresh source on every edit and preserves its snapshot after source deletion', async () => {
