@@ -45,9 +45,9 @@ async function openSchedule(browser, { mobile, tab }) {
   await expect(page.locator('.schedule-workspace-shell')).toBeVisible();
   const tabButton = page.getByRole('tab', { name: tab, exact: true });
   if ((await tabButton.getAttribute('aria-selected')) !== 'true') await tabButton.click();
+  await waitForPrimaryPageSlideToSettle(page);
   let session = null;
   if (mobile) {
-    await waitForPrimaryPageSlideToSettle(page);
     session = await context.newCDPSession(page);
     await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
   }
