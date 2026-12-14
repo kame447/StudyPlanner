@@ -17,7 +17,7 @@ it('stops only vertical viewport overscroll when the ordinary planner shell is v
   });
   // Keep document overflow and wheel/touch input intact; no horizontal policy
   // change and no restrictions on inner scroll owners or non-Planner screens.
-  expect(declarations).toEqual([{ 'overscroll-behavior-y': 'var(--planner-viewport-overscroll-y, none)' }]);
+  expect(declarations).toEqual([{ 'overscroll-behavior-y': 'var(--planner-edge-y, none)' }]);
 });
 
 it('lets a hidden retained planner restore the normal viewport policy without raising modal rule priority', () => {
@@ -27,5 +27,5 @@ it('lets a hidden retained planner restore the normal viewport policy without ra
       declarations.push({ property: declaration.prop, value: declaration.value });
     });
   });
-  expect(declarations).toEqual([{ property: '--planner-viewport-overscroll-y', value: 'auto' }]);
+  expect(declarations).toEqual([{ property: '--planner-edge-y', value: 'auto' }]);
 });
