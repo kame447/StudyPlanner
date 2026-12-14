@@ -258,12 +258,14 @@ export function scheduleWeeklyPlanningWorkItemV5(params: {
     item: params.item,
     dates: params.context.dates,
   });
-  const relationBound = relationNotBeforeV5({
-    taskId: params.item.taskId,
-    relations: params.context.input.relations,
-    placedBlocks: placementCandidateBlocks(params.globalCandidates),
-    fixedTaskEnds: params.fixedEnds,
-  });
+  const relationBound = params.context.input.relations.length === 0
+    ? undefined
+    : relationNotBeforeV5({
+        taskId: params.item.taskId,
+        relations: params.context.input.relations,
+        placedBlocks: placementCandidateBlocks(params.globalCandidates),
+        fixedTaskEnds: params.fixedEnds,
+      });
   const effectiveNotBefore = laterNotBeforeV5(params.globalNotBefore, relationBound);
   const preferLongSegment = isHeavyWeeklyPlanningWorkItemV5({
     graph: params.context.graph,
