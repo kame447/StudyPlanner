@@ -12,14 +12,15 @@ function setup(active = true, hasViewport = true) {
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   vi.stubGlobal('window', window); vi.stubGlobal('document', document);
   const values = new Map<string, string>();
-  const overlay = { style: { setProperty: (key: string, value: string) => values.set(key, value), removeProperty: (key: string) => values.delete(key) } };
+  const writes = vi.fn((key: string, value: string) => values.set(key, value));
+  const overlay = { style: { setProperty: writes, removeProperty: (key: string) => values.delete(key) } };
   function Probe({ enabled = active }) {
     const ref = useRef<HTMLDivElement>(null);
     useMaterialCreateViewport(ref, enabled);
     return <div ref={ref} />;
   }
   act(() => { renderer = create(<Probe />, { createNodeMock: () => overlay }); });
-  return { viewport, window, document, values, deactivate: () => act(() => renderer!.update(<Probe enabled={false} />)) };
+  return { viewport, window, document, values, writes, deactivate: () => act(() => renderer!.update(<Probe enabled={false} />)) };
 }
 
 describe('material creation visual viewport', () => {
@@ -38,6 +39,29 @@ describe('material creation visual viewport', () => {
     Object.assign(b.viewport, { height: 844, scale: 1 });
     b.viewport.dispatchEvent(new Event('resize'));
     expect(b.values.size).toBe(0);
+  });
+
+  it('writes only the changed axis, synchronously, across repeated viewport and resume events', () => {
+    const b = setup();
+    expect(b.writes).toHaveBeenCalledTimes(2);
+    b.writes.mockClear();
+
+    b.viewport.dispatchEvent(new Event('scroll'));
+    b.window.dispatchEvent(new Event('pageshow'));
+    b.document.dispatchEvent(new Event('visibilitychange'));
+    b.viewport.offsetTop = -10;
+    b.viewport.dispatchEvent(new Event('scroll'));
+    expect(b.writes).not.toHaveBeenCalled();
+
+    b.viewport.height = 420;
+    b.viewport.dispatchEvent(new Event('resize'));
+    b.viewport.offsetTop = 20;
+    b.viewport.dispatchEvent(new Event('scroll'));
+    b.viewport.dispatchEvent(new Event('resize'));
+    expect(b.writes.mock.calls).toEqual([
+      ['--material-create-viewport-height', '420px'],
+      ['--material-create-viewport-top', '20px'],
+    ]);
   });
 
   it.each(['pageshow', 'visibilitychange'])('recovers the current dimensions on %s', event => {

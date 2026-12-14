@@ -93,9 +93,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
-  const allowedKeys = new Set(allowed);
-  return Object.keys(value).every((key) => allowedKeys.has(key));
+const RECORD_KEYS = new Set<string>([
+  'id',
+  'ownerId',
+  'kind',
+  'label',
+  'value',
+  'dateExpression',
+  'observedDate',
+  'resolvedDate',
+  'sourceText',
+  'sourceConversationId',
+  'sourceTurnId',
+  'recordedAt',
+  'status',
+  'origin',
+]);
+const SNAPSHOT_KEYS = new Set<string>(['version', 'ownerId', 'records', 'updatedAt']);
+
+function hasOnlyKeys(value: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  return Object.keys(value).every((key) => allowed.has(key));
 }
 
 function isNonEmptyBoundedString(value: unknown, maxLength: number): value is string {
@@ -138,22 +155,7 @@ function normalizeRecordValue(
   ownerId: string,
 ): UserPlanningContextRecordV1 | null {
   if (!isRecord(value)) return null;
-  if (!hasOnlyKeys(value, [
-    'id',
-    'ownerId',
-    'kind',
-    'label',
-    'value',
-    'dateExpression',
-    'observedDate',
-    'resolvedDate',
-    'sourceText',
-    'sourceConversationId',
-    'sourceTurnId',
-    'recordedAt',
-    'status',
-    'origin',
-  ])) return null;
+  if (!hasOnlyKeys(value, RECORD_KEYS)) return null;
   if (!isNonEmptyBoundedString(value.id, 160)
     || value.ownerId !== ownerId
     || !isSemanticKind(value.kind)
@@ -192,7 +194,7 @@ export function normalizeUserPlanningContextSnapshotV1(
   ownerId: string,
 ): UserPlanningContextSnapshotV1 | null {
   if (!isRecord(value)) return null;
-  if (!hasOnlyKeys(value, ['version', 'ownerId', 'records', 'updatedAt'])) return null;
+  if (!hasOnlyKeys(value, SNAPSHOT_KEYS)) return null;
   if (value.version !== USER_PLANNING_CONTEXT_STORAGE_VERSION || value.ownerId !== ownerId) {
     return null;
   }
