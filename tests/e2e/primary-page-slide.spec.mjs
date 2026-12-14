@@ -11,8 +11,8 @@ const targets = {
 
 test.use({ skipStartupVideo: false, skipFirstRunTutorial: false, timezoneId: 'Asia/Tokyo', hasTouch: true });
 
-async function boot(page, motion = 'standard', reducedMotion = 'no-preference') {
-  await page.setViewportSize({ width: 390, height: 844 });
+async function boot(page, motion = 'standard', reducedMotion = 'no-preference', height = 844) {
+  await page.setViewportSize({ width: 390, height });
   await page.emulateMedia({ reducedMotion });
   const offsite = [];
   await page.route('**/*', route => {
@@ -44,7 +44,7 @@ async function boot(page, motion = 'standard', reducedMotion = 'no-preference') 
       }
     }, true);
   }, motion);
-  await page.goto('/');
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
   const home = page.locator(targets.home);
   await expect(home).toBeVisible({ timeout: 15_000 });
   // Visible is not yet fitted: Home may still be calculating the header's
@@ -107,7 +107,8 @@ async function arm(page, from, to) {
       state.frames.push({ direction, oldName: old.animationName, newLive: Boolean(incoming),
         oldDuration: old.animationDuration, newDuration: incoming?.effect?.getTiming().duration, oldX: measureX(old.translate, width),
         newX: live ? measureX(getComputedStyle(live).translate, width) : 0, clip: overlay.clipPath, overlayInput: overlay.pointerEvents, nav: measure(navbar),
-        header: measure(document.querySelector('.primary-app-header')), opaque: Boolean(document.querySelector('main[data-primary-route-opaque]')) });
+        header: measure(document.querySelector('.primary-app-header')),
+        pendingHomeFit: Boolean(live?.querySelector('.home-dashboard[data-initial-layout-pending]')), opaque: Boolean(document.querySelector('main[data-primary-route-opaque]')) });
       if (state.frames.length < 300) raf = requestAnimationFrame(tick);
     }
     window.__primarySlideProbe = { state, stop() {
@@ -158,6 +159,7 @@ async function transition(page, testInfo, from, to, direction, { keyboard = fals
     frame.oldName.startsWith('laplans-primary-page-out-') && frame.newLive);
   expect(frames.length).toBeGreaterThan(1);
   expect(frames.some(frame => frame.opaque)).toBe(true);
+  if (to === 'home') expect(frames.every(frame => !frame.pendingHomeFit)).toBe(true);
   expect(frames.some(frame => direction === 'right' ? frame.oldX < -1 && frame.newX > 1 : frame.oldX > 1 && frame.newX < -1)).toBe(true);
   const outgoing = direction === 'right' ? 'left' : 'right';
   const positions = ['ai-planning','schedule','home','bookshelf','timetable'];
@@ -197,6 +199,22 @@ test('primary page slider moves adjacent and far routes once with stable chrome'
   await transition(page, testInfo, 'ai-planning', 'timetable', 'right', { keyboard: true, spatial: supportsTransitions });
   expect(offsite).toEqual([]);
 });
+
+for (const height of [664, 844]) {
+  test(`returning to fitted Home slides once from all primary tabs at 390x${height}`, async ({ page }, testInfo) => {
+    await boot(page, 'standard', 'no-preference', height);
+    const spatial = await page.evaluate(() => typeof document.startViewTransition === 'function');
+    const sources = [
+      ['schedule', 'right'], ['bookshelf', 'left'], ['ai-planning', 'right'], ['timetable', 'left'],
+    ];
+    for (const [from, direction] of sources) {
+      await tab(page, from).tap();
+      await assertFinal(page, from);
+      await expect(page.locator('html')).not.toHaveAttribute('data-primary-page-slide', /.+/);
+      await transition(page, testInfo, from, 'home', direction, { spatial });
+    }
+  });
+}
 
 test('a held cold Timetable displays loading and does not start a second handoff', async ({ page }, testInfo) => {
   await page.addInitScript(() => {

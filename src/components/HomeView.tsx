@@ -172,12 +172,12 @@ export function HomeView({
     }
 
     let active = true;
-    let frameId = 0;
+    let cancelMeasurement = () => {};
     let convergencePass = 0;
     const measure = () => {
       if (!active) return;
-      window.cancelAnimationFrame(frameId);
-      frameId = window.requestAnimationFrame(() => {
+      cancelMeasurement();
+      const fit = () => {
         if (!active) return;
         const core = coreSectionsRef.current;
         const header = primaryHeaderRef.current;
@@ -547,7 +547,21 @@ export function HomeView({
         } else {
           setInitialLayoutReady(true);
         }
-      });
+      };
+
+      // The native slide holds paint until the incoming Home is fitted.
+      // WebKit also holds rAF during this wait, so finish only this
+      // pending fit in a normal task instead of waiting on the next paint.
+      const pendingHomeSlide = coreSectionsRef.current
+        ?.closest('.home-dashboard-default[data-initial-layout-pending]')
+        ?.closest('main[data-primary-page="home"][data-primary-slide-live]');
+      if (pendingHomeSlide) {
+        const task = window.setTimeout(fit, 0);
+        cancelMeasurement = () => window.clearTimeout(task);
+      } else {
+        const frame = window.requestAnimationFrame(fit);
+        cancelMeasurement = () => window.cancelAnimationFrame(frame);
+      }
     };
 
     const restartMeasurement = () => {
@@ -563,7 +577,7 @@ export function HomeView({
 
     return () => {
       active = false;
-      window.cancelAnimationFrame(frameId);
+      cancelMeasurement();
       window.removeEventListener('resize', restartMeasurement);
       window.visualViewport?.removeEventListener('resize', restartMeasurement);
     };
