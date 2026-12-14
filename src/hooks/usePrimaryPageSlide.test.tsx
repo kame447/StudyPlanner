@@ -88,7 +88,7 @@ it('sets direction/chrome geometry only for real changes and waits for the paint
   run(from, to, navigate);
   expect(navigate).not.toHaveBeenCalled();
   expect(root.dataset.primaryPageSlide).toBe('right');
-  expect(Object.fromEntries(properties)).toEqual({ '--primary-page-slide-top': '58px', '--primary-page-slide-bottom': '76px' });
+  expect(Object.fromEntries(properties)).toEqual({ '--primary-page-slide-top': '58px', '--primary-page-slide-bottom': '76px', '--primary-page-slide-duration': '300ms' });
   expect(main.dataset).toHaveProperty('primaryRouteOpaque');
   const f = flights[0];
   let settled = false;
@@ -124,6 +124,7 @@ it('cancels older clicks, never replays them, and reacts to preference changes',
   const old = vi.fn(), latest = vi.fn(() => arrive('timetable'));
   run('home', 'schedule', old);
   run('home', 'timetable', latest);
+  expect(properties.get('--primary-page-slide-duration')).toBe('360ms');
   expect(flights[0].skipTransition).toHaveBeenCalledOnce();
   await flights[0].fn();
   expect(old).not.toHaveBeenCalled();
@@ -134,6 +135,16 @@ it('cancels older clicks, never replays them, and reacts to preference changes',
   await flights[1].fn();
   expect(latest).toHaveBeenCalledOnce();
   expect(properties.size).toBe(0);
+});
+it('keeps the selected page when its tab is pressed before an older departure commits', async () => {
+  const flights = createFlight(), old = vi.fn(), retap = vi.fn();
+  run('home', 'schedule', old);
+  run('home', 'home', retap);
+  expect(flights).toHaveLength(1);
+  expect(flights[0].skipTransition).toHaveBeenCalledOnce();
+  expect(retap).toHaveBeenCalledOnce();
+  await flights[0].fn();
+  expect(old).not.toHaveBeenCalled();
 });
 it.each(['reduced', 'off', 'unsupported', 'hidden', 'scrolled', 'keyboard', 'modal'] as const)(
   'uses immediate ordinary navigation without a transition: %s',

@@ -421,10 +421,6 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
   }
 
   function navigatePrimaryTab(target: PrimaryNavItem, navigate: () => void) {
-    if (activePrimaryNav === target) {
-      navigate();
-      return;
-    }
     slidePrimaryPage(activePrimaryNav, target, navigate);
   }
 

@@ -20,8 +20,6 @@ async function boot(page, motion = 'standard', reducedMotion = 'no-preference') 
     offsite.push(new URL(route.request().url()).hostname);
     return route.abort();
   });
-  // Fix calendar data without controlling native animation, rAF or media playback.
-  await page.clock.setFixedTime(new Date('2026-08-19T10:00:00+09:00'));
   await page.addInitScript(motion => {
     const owner = 'primary-slide-synthetic', now = new Date().toISOString();
     localStorage.setItem('studyplanner.users', JSON.stringify([
@@ -99,7 +97,7 @@ async function arm(page, from, to) {
       const overlay = getComputedStyle(root, '::view-transition');
       const x = css => css.transform === 'none' ? 0 : new DOMMatrixReadOnly(css.transform).m41;
       state.frames.push({ direction, oldName: old.animationName, newName: next.animationName,
-        oldX: x(old), newX: x(next), clip: overlay.clipPath, overlayInput: overlay.pointerEvents, nav: measure(navbar),
+        oldDuration: old.animationDuration, newDuration: next.animationDuration, oldX: x(old), newX: x(next), clip: overlay.clipPath, overlayInput: overlay.pointerEvents, nav: measure(navbar),
         header: measure(document.querySelector('.primary-app-header')), opaque: Boolean(document.querySelector('main[data-primary-route-opaque]')) });
       if (state.frames.length < 300) raf = requestAnimationFrame(tick);
     }
@@ -153,9 +151,13 @@ async function transition(page, testInfo, from, to, direction, { keyboard = fals
   expect(frames.some(frame => frame.opaque)).toBe(true);
   expect(frames.some(frame => direction === 'right' ? frame.oldX < -1 && frame.newX > 1 : frame.oldX > 1 && frame.newX < -1)).toBe(true);
   const outgoing = direction === 'right' ? 'left' : 'right';
+  const positions = ['ai-planning','schedule','home','bookshelf','timetable'];
+  const expectedDuration = Math.abs(positions.indexOf(to) - positions.indexOf(from)) > 1 ? '0.36s' : '0.3s';
   for (const frame of frames) {
     expect(frame.oldName).toBe(`laplans-primary-page-out-${outgoing}`);
     expect(frame.newName).toBe(`laplans-primary-page-in-${direction}`);
+    expect(frame.oldDuration).toBe(expectedDuration);
+    expect(frame.newDuration).toBe(expectedDuration);
     expect(frame.clip).toMatch(/^inset\(/);
     expect(frame.overlayInput).toBe('none');
     for (const piece of ['header', 'nav']) {
@@ -181,7 +183,10 @@ test('primary page slider moves adjacent and far routes once with stable chrome'
 
 for (const level of ['reduced', 'off']) {
   test(`primary page slider does not move the route in ${level} motion`, async ({ page }, testInfo) => {
-    const offsite = await boot(page, level === 'off' ? 'off' : 'standard', level === 'reduced' ? 'reduce' : 'no-preference');
+    // System-reduced motion intentionally skips intro media. First verify normal
+    // boot, then change the media setting before testing this route gesture.
+    const offsite = await boot(page, level === 'off' ? 'off' : 'standard');
+    if (level === 'reduced') await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(page.locator('html')).toHaveAttribute('data-motion', level);
     await transition(page, testInfo, 'home', 'bookshelf', 'right', { keyboard: true, spatial: false });
     expect(offsite).toEqual([]);

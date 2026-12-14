@@ -27,8 +27,8 @@ html:is([data-primary-page-slide='left'], [data-primary-page-slide='right'])::vi
 html:is([data-primary-page-slide='left'], [data-primary-page-slide='right'])::view-transition-new(laplans-primary-page) {
   mix-blend-mode: normal;
   opacity: 1;
-  animation-duration: var(--motion-duration-base);
-  animation-timing-function: cubic-bezier(.28, .18, .32, 1);
+  animation-duration: var(--primary-page-slide-duration, 300ms);
+  animation-timing-function: cubic-bezier(.34, .08, .32, 1);
   animation-fill-mode: both;
 }
 

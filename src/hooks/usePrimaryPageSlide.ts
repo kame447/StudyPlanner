@@ -15,6 +15,7 @@ const OUTSIDE_ROUTE = '[hidden], [inert], [aria-hidden="true"], .route-skeleton'
 const UNSAFE_OVERLAY = '.overlay, [aria-modal="true"], [role="alertdialog"], .ai-chat-drawer-layer, .ai-planning-preview-overlay';
 const CSS_TOP = '--primary-page-slide-top';
 const CSS_BOTTOM = '--primary-page-slide-bottom';
+const CSS_DURATION = '--primary-page-slide-duration';
 const MAX_READY_WAIT_MS = 75;
 
 type Transition = {
@@ -91,12 +92,24 @@ export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem
   }, []);
 
   return useCallback((from, to, navigate) => {
-    if (from === to || typeof document === 'undefined' || typeof window === 'undefined') {
+    if (typeof document === 'undefined' || typeof window === 'undefined' || typeof document.querySelector !== 'function') {
       navigate();
       return;
     }
     const id = ++generation.current;
-    flight.current?.stop();
+    const pending = flight.current;
+    pending?.stop();
+    if (from === to) {
+      // The earlier navigation may not have committed yet. Pressing the tab
+      // still on-screen must cancel that older intent, not let it open later.
+      if (pending) {
+        clearOpacity.current?.();
+        const main = document.querySelector<HTMLElement>(PRIMARY_MAIN);
+        clearOpacity.current = main ? markOpaque(main, to) : null;
+      }
+      navigate();
+      return;
+    }
     clearOpacity.current?.();
     clearOpacity.current = null;
 
@@ -116,7 +129,9 @@ export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem
     if (!native || !bounds) { commit(); return; }
 
     const root = doc.documentElement;
-    root.dataset.primaryPageSlide = PAGE_ORDER.indexOf(to) > PAGE_ORDER.indexOf(from) ? 'right' : 'left';
+    const steps = PAGE_ORDER.indexOf(to) - PAGE_ORDER.indexOf(from);
+    root.dataset.primaryPageSlide = steps > 0 ? 'right' : 'left';
+    root.style.setProperty(CSS_DURATION, Math.abs(steps) > 1 ? '360ms' : '300ms');
     root.style.setProperty(CSS_TOP, `${bounds.top}px`);
     root.style.setProperty(CSS_BOTTOM, `${bounds.bottom}px`);
 
@@ -129,6 +144,7 @@ export function usePrimaryPageSlide(): (from: PrimaryNavItem, to: PrimaryNavItem
       delete root.dataset.primaryPageSlide;
       root.style.removeProperty(CSS_TOP);
       root.style.removeProperty(CSS_BOTTOM);
+      root.style.removeProperty(CSS_DURATION);
     };
     const stop = () => {
       if (stopped) return;
