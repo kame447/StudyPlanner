@@ -1,0 +1,42 @@
+name: Laplans Linux WebKit focus observation
+on:
+  push:
+    branches: [diagnostic/laplans-webkit-return-20261214]
+permissions:
+  contents: read
+env:
+  NPM_CONFIG_REGISTRY: https://npm.flatt.tech/
+jobs:
+  linux-webkit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.0-noble
+      options: --user 1001
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm install --prefix tests/e2e --no-save --package-lock=false @playwright/test@1.64.0
+      - name: Attach local-only probes in the disposable checkout
+        run: python3 scripts/ci/laplans-webkit-focus-observation.py
+      - run: npm run build
+      - name: Replay exact Month failures and Home control
+        run: >-
+          node tests/e2e/node_modules/@playwright/test/cli.js test
+          --config=tests/e2e/playwright.focus-regression.config.mjs
+          --project=month-webkit-mobile --global-timeout=120000
+          --grep 'Month sheet retains|Month date picker owns|Home date picker owns'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: observed-focus-timeline
+          path: artifacts/playwright-focus-results.json
+          if-no-files-found: ignore
+          retention-days: 2
