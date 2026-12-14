@@ -135,6 +135,7 @@ test('production source has no input auto-focus escape hatch or viewport zoom lo
     ['src/components/AppSettingsDialog.tsx', new Set([
       'titleRef.current?.focus({ preventScroll: true });',
       'tabRefs.current[TABS[next].id]?.focus();',
+      'syncHeading.focus({ preventScroll: true });',
     ])],
     ['src/components/HomeTopbar.tsx', new Set([
       'event.currentTarget.focus({ preventScroll: true });',
@@ -209,6 +210,22 @@ test('production source has no input auto-focus escape hatch or viewport zoom lo
   const materialDialogSource = fs.readFileSync(path.join(repoRoot, materialDialogFile), 'utf8');
   expect(materialDialogSource).toMatch(/<summary\b[^>]*\bref=\{catalogSummaryRef\}/);
   expect(materialDialogSource.match(/\bref=\{catalogSummaryRef\}/g)).toHaveLength(1);
+
+  // This settings exception is limited to the h2 reached via the user's sync
+  // shortcut. Verify both the selector bound to the focus receiver and its JSX.
+  const settingsFile = 'src/components/AppSettingsDialog.tsx';
+  for (const statement of [
+    'inputRef.current?.focus({ preventScroll: true });',
+    'event.currentTarget.focus({ preventScroll: true });',
+    'syncHeading.focus();',
+  ]) expect(hasUnexpectedFocus(settingsFile, statement)).toBe(true);
+  const settingsSource = fs.readFileSync(path.join(repoRoot, settingsFile), 'utf8');
+  expect(settingsSource.match(/\b(?:const|let|var) syncHeading\b/g)).toHaveLength(1);
+  expect(settingsSource).toContain(`const syncHeading = panel.querySelector<HTMLHeadingElement>('h2#settings-conversation-sync-heading[tabindex="-1"]');`);
+  expect(settingsSource).toContain("if (open && activeTab === 'settings' && focusConversationSync && !syncFocusApplied.current)");
+  const generalSettingsSource = fs.readFileSync(path.join(repoRoot, 'src/components/AppSettingsGeneral.tsx'), 'utf8');
+  expect(generalSettingsSource).toMatch(/<h2\b[^>]*id="settings-conversation-sync-heading"[^>]*tabIndex=\{-1\}/);
+  expect(generalSettingsSource.match(/id="settings-conversation-sync-heading"/g)).toHaveLength(1);
 
   // The preview exception permits only the dialog sheet, never its inputs or Save.
   const previewDialogFile = 'src/components/AiPlanningPreviewDialog.tsx';

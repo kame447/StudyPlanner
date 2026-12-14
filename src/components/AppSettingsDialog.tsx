@@ -70,11 +70,11 @@ export function AppSettingsDialog({ open, onClose, onShowTutorial, onDeleteAccou
     if (!open) syncFocusApplied.current = false;
     if (!panel) return;
     if (open && activeTab === 'settings' && focusConversationSync && !syncFocusApplied.current) {
-      const title = panel.querySelector<HTMLElement>('#settings-conversation-sync-heading');
-      if (title) {
+      const syncHeading = panel.querySelector<HTMLHeadingElement>('h2#settings-conversation-sync-heading[tabindex="-1"]');
+      if (syncHeading) {
         syncFocusApplied.current = true;
-        title.focus({ preventScroll: true });
-        title.scrollIntoView({ block: 'nearest' });
+        syncHeading.focus({ preventScroll: true });
+        syncHeading.scrollIntoView({ block: 'nearest' });
         return;
       }
     }

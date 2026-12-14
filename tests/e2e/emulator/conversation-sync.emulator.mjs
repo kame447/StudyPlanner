@@ -175,6 +175,15 @@ test('default-on UI restores across independent devices and reloads without impl
     const conflict = await inspect(other);
     expect(JSON.parse(conflict.rows[0].working.core).vnext.state.graph.tasks.map(task => task.title)).toContain('化学');
     expect(JSON.parse(conflict.rows[0].conflict.payload.core).vnext.state.graph.tasks.map(task => task.title)).toContain('英語');
+    const shortcut = other.getByRole('button', { name: '同期の設定を開く', exact: true });
+    await shortcut.click();
+    const syncHeading = settings(other).getByRole('heading', { name: 'AI会話の同期', level: 2 });
+    await expect(syncHeading).toBeFocused();
+    await expect(syncHeading).toBeInViewport();
+    await closeSyncSettings(other);
+    await expect(shortcut).toBeFocused();
+    await shortcut.click();
+    await expect(syncHeading).toBeFocused();
     const conflictControls = await openSyncSettings(other);
     await conflictControls.getByText('両方の内容を確認', { exact: true }).click();
     await other.screenshot({ path: testInfo.outputPath('mobile-conflict.png'), fullPage: true });

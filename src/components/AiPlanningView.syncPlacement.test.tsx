@@ -59,10 +59,10 @@ it('keeps separate actionable sync and local-save errors without doing either ac
   act(() => renderer!.root.findByProps({ 'aria-label': 'チャットの保存を再試行' }).props.onClick());
   expect(retryLocal).toHaveBeenCalledOnce();
   const button = renderer!.root.findAllByType('button').find(node => node.children.includes('同期の設定を開く'))!;
-  const focus = vi.fn();
-  act(() => button.props.onClick({ currentTarget: { focus } }));
-  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
-  expect(openSettings).toHaveBeenCalledOnce();
+  const opener = { focus: vi.fn() };
+  act(() => button.props.onClick({ currentTarget: opener }));
+  expect(opener.focus).not.toHaveBeenCalled();
+  expect(openSettings).toHaveBeenCalledExactlyOnceWith(opener);
   expect(sync.retry).not.toHaveBeenCalled();
 });
 

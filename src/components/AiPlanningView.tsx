@@ -35,7 +35,7 @@ interface AiPlanningViewProps {
   active?: boolean;
   starterCatalog?: AiPlanningStarterCatalog;
   starterSuggestionsEnabled?: boolean;
-  onOpenConversationSyncSettings?: () => void;
+  onOpenConversationSyncSettings?: (opener: HTMLButtonElement) => void;
 }
 
 const EMPTY_ACTUAL_RECORDS: NonNullable<AiPlanningViewProps['application']['pendingActualRecords']> = [];
@@ -328,10 +328,7 @@ function OwnerScopedAiPlanningView(props: AiPlanningViewProps) {
       {syncAttention}
       {props.onOpenConversationSyncSettings ? (
         <button type="button" onClick={event => {
-          // Safari does not focus pointer-activated buttons; settings Back
-          // should restore this specific shortcut when it is still present.
-          event.currentTarget.focus({ preventScroll: true });
-          props.onOpenConversationSyncSettings?.();
+          props.onOpenConversationSyncSettings?.(event.currentTarget);
         }}>同期の設定を開く</button>
       ) : null}
     </div>

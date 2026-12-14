@@ -115,9 +115,9 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
   const [tutorialReplayOwner, setTutorialReplayOwner] = useState<string | null>(null);
   const settingsNavigation = useSettingsNavigation();
   const [focusConversationSync, setFocusConversationSync] = useState(false);
-  function openConversationSyncSettings() {
+  function openConversationSyncSettings(opener: HTMLButtonElement) {
     setFocusConversationSync(true);
-    settingsNavigation.open();
+    settingsNavigation.open(opener);
   }
   const streakNavigation = useStudyStreakNavigation(state.user?.id, !state.booting);
   const [quickEntry, setQuickEntry] = useState<{ ownerId: string; id: number; materialId?: string } | null>(null);
