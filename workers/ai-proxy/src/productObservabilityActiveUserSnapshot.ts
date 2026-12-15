@@ -814,10 +814,9 @@ export class ProductObservabilityActiveUserSnapshotService {
           value: nextJob as unknown as Record<string, unknown>,
         },
       ],
-      Array.from({ length: ACTIVE_USER_SNAPSHOT_SHARD_COUNT }, (_, index) => ({
-        collection: ACTIVE_USER_SNAPSHOT_ACCUMULATOR_COLLECTION,
-        id: accumulatorId(index),
-      })),
+      // Both reads cover every slot. Only explicit misses can be omitted:
+      // even stale or empty shards must be removed when present.
+      keys.filter((_, index) => index >= controlKeys.length && values[index] !== null),
     );
     if (!committed) {
       return {
