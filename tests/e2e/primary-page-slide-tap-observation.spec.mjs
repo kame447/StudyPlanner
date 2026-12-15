@@ -76,6 +76,20 @@ if (process.env.UI_EVENT_NAME === 'workflow_dispatch' && process.env.UI_PROJECT 
       window.__earlyBookClick = null;
       // This is a diagnostic on synthetic fixtures only. Never record text or arbitrary attributes.
       const trace = window.__bookTapTrace = { samples: [], events: [], phases: [] };
+      // An independent page callback: no DOM reads, style calculation, input or waits.
+      // Both timestamps stay on this document's clock. This is not a compositor probe.
+      const heartbeat = trace.heartbeat = { startedAt: performance.now(), frames: [], capped: false };
+      const frame = stamp => {
+        heartbeat.frames.push([stamp, performance.now()]);
+        if (heartbeat.frames.length < 1024) frameId = requestAnimationFrame(frame);
+        else heartbeat.capped = true;
+      };
+      let frameId = requestAnimationFrame(frame);
+      window.__stopBookTapHeartbeat = () => {
+        cancelAnimationFrame(frameId);
+        heartbeat.stoppedAt = performance.now();
+        delete window.__stopBookTapHeartbeat;
+      };
       const observe = event => {
         if (trace.events.length >= 64) return;
         const now = performance.now();
@@ -165,6 +179,7 @@ if (process.env.UI_EVENT_NAME === 'workflow_dispatch' && process.env.UI_PROJECT 
           log.endAt = performance.now();
           log.lateClickPresent = Boolean(window.__earlyBookClick);
           log.dialogPresent = Boolean(document.querySelector('[role="dialog"],dialog[open]'));
+          window.__stopBookTapHeartbeat?.();
           return log;
         }, dispatchAttempted && immediateNull);
         await testInfo.attach('trusted-in-flight-observations.json', {
