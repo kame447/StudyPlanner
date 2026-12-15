@@ -53,20 +53,38 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           properties: animation ? [...new Set(animation.effect.getKeyframes().flatMap(f => Object.keys(f)))].filter(k => !['offset', 'computedOffset', 'easing', 'composite'].includes(k)).sort() : [] });
       };
       document.addEventListener('animationstart', started, true);
+      // Independent layout-space observation: offset coordinates do not
+      // include the live ancestor's compositor translation. Keep this as
+      // diagnostic evidence, not a replacement for the rendered-frame gate.
+      const layoutX = node => {
+        let x = -window.scrollX;
+        for (let el = node; el instanceof HTMLElement; el = el.offsetParent) {
+          x += el.offsetLeft + (el.offsetParent?.clientLeft ?? 0);
+        }
+        for (let el = node.parentElement; el && el !== document.scrollingElement; el = el.parentElement) {
+          x -= el.scrollLeft;
+        }
+        return x;
+      };
       const tick = () => {
         if (!active) return;
         for (const [route, selector] of Object.entries(roots)) {
           const node = document.querySelector(selector);
           if (!node?.getClientRects().length) continue;
+          const live = node.closest('main[data-primary-slide-live]');
+          // Bracket the rendered child read with two live-ancestor reads.
+          // They can disagree when WebKit advances the compositor between
+          // calls, even while the independent layout coordinate is unchanged.
+          const liveScreenXBefore = live?.getBoundingClientRect().x ?? null;
           const style = getComputedStyle(node), rect = node.getBoundingClientRect();
           // The real primary route can slide now. Verify that its local
           // layout is still stable by removing only the ancestor's measured
           // horizontal motion. Keep the screen coordinate as evidence.
-          const live = node.closest('main[data-primary-slide-live]');
+          const liveScreenXAfter = live?.getBoundingClientRect().x ?? null;
           // Sample the live ancestor and body in the same coordinate space.
           // WebKit can report computed animation values from a different
           // compositor tick; use layout offsets for the unmoved ancestor.
-          const parentX = live ? live.getBoundingClientRect().x - (live.offsetLeft
+          const parentX = live ? liveScreenXAfter - (live.offsetLeft
             + (live.offsetParent?.getBoundingClientRect().x ?? -window.scrollX)
             + (live.offsetParent?.clientLeft ?? 0)) : 0;
           const chrome = ['.app-shell', '.primary-app-header', '.primary-bottom-nav'].map(selector => {
@@ -77,6 +95,7 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           samples.push({ phase, route, id: id(node), t: performance.now(), opacity: Number(style.opacity), transform: style.transform,
             overlayOpen: Boolean(node.querySelector('.ai-chat-drawer-layer')), visible: node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }), pending: node.hasAttribute('data-initial-layout-pending'),
             x: rect.x - parentX, screenX: rect.x, parentX, y: rect.y, width: rect.width, chrome,
+            layoutX: layoutX(node), liveScreenXBefore, liveScreenXAfter,
             // Root stability does not imply stationary descendants. Keep these
             // observations separate: schedule CRUD/period motion is unchanged.
             descendants: ['month', 'week', 'day'].includes(route) ? [...node.querySelectorAll('[data-motion-key]')].map(child => {
