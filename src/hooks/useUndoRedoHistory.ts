@@ -14,8 +14,12 @@ export function useUndoRedoHistory<TKey, TValue>(
   options: UndoRedoHistoryOptions = {},
 ) {
   const limit = Math.max(1, Math.round(options.limit ?? 40));
-  const undoStackRef = useRef<Array<UndoRedoHistoryEntry<TKey, TValue>>>([]);
-  const redoStackRef = useRef<Array<UndoRedoHistoryEntry<TKey, TValue>>>([]);
+  type Entry = UndoRedoHistoryEntry<TKey, TValue>;
+  type Stacks = { undo: Entry[]; redo: Entry[] };
+  type Apply = (entry: Entry, target: TValue) => void | Promise<void>;
+
+  const historyRef = useRef<Stacks>({ undo: [], redo: [] });
+  const pendingRef = useRef<Stacks | null>(null);
   const busyRef = useRef(false);
   const [isBusy, setIsBusy] = useState(false);
   const [, forceRender] = useState(0);
@@ -25,40 +29,50 @@ export function useUndoRedoHistory<TKey, TValue>(
   }, []);
 
   const record = useCallback(
-    (entry: UndoRedoHistoryEntry<TKey, TValue>) => {
-      undoStackRef.current = [...undoStackRef.current, entry].slice(-limit);
-      redoStackRef.current = [];
+    (entry: Entry) => {
+      // Independent edits can finish before the pending undo/redo. Keep
+      // the same bounded suffix whether that earlier action succeeds or fails.
+      const append = (stacks: Stacks): Stacks => ({
+        undo: [...stacks.undo, entry].slice(-limit),
+        redo: [],
+      });
+      historyRef.current = append(historyRef.current);
+      if (pendingRef.current) pendingRef.current = append(pendingRef.current);
       refresh();
     },
     [limit, refresh],
   );
 
   const clear = useCallback(() => {
-    undoStackRef.current = [];
-    redoStackRef.current = [];
+    historyRef.current = { undo: [], redo: [] };
+    // Do not let an old completion repopulate the cleared history.
+    pendingRef.current = null;
     refresh();
   }, [refresh]);
 
-  const undo = useCallback(
-    async (
-      apply: (
-        entry: UndoRedoHistoryEntry<TKey, TValue>,
-        target: TValue,
-      ) => void | Promise<void>,
-    ) => {
+  const transfer = useCallback(
+    async (direction: 'undo' | 'redo', apply: Apply) => {
       if (busyRef.current) return false;
-      const entry = undoStackRef.current[undoStackRef.current.length - 1];
+      const stacks = historyRef.current;
+      const source = stacks[direction];
+      const entry = source[source.length - 1];
       if (!entry) return false;
 
+      const isUndo = direction === 'undo';
+      pendingRef.current = isUndo
+        ? { undo: source.slice(0, -1), redo: [...stacks.redo, entry].slice(-limit) }
+        : { undo: [...stacks.undo, entry].slice(-limit), redo: source.slice(0, -1) };
       busyRef.current = true;
       setIsBusy(true);
       try {
-        await apply(entry, entry.before);
-        undoStackRef.current = undoStackRef.current.slice(0, -1);
-        redoStackRef.current = [...redoStackRef.current, entry].slice(-limit);
-        refresh();
+        await apply(entry, isUndo ? entry.before : entry.after);
+        if (pendingRef.current) {
+          historyRef.current = pendingRef.current;
+          refresh();
+        }
         return true;
       } finally {
+        pendingRef.current = null;
         busyRef.current = false;
         setIsBusy(false);
       }
@@ -66,41 +80,17 @@ export function useUndoRedoHistory<TKey, TValue>(
     [limit, refresh],
   );
 
-  const redo = useCallback(
-    async (
-      apply: (
-        entry: UndoRedoHistoryEntry<TKey, TValue>,
-        target: TValue,
-      ) => void | Promise<void>,
-    ) => {
-      if (busyRef.current) return false;
-      const entry = redoStackRef.current[redoStackRef.current.length - 1];
-      if (!entry) return false;
-
-      busyRef.current = true;
-      setIsBusy(true);
-      try {
-        await apply(entry, entry.after);
-        redoStackRef.current = redoStackRef.current.slice(0, -1);
-        undoStackRef.current = [...undoStackRef.current, entry].slice(-limit);
-        refresh();
-        return true;
-      } finally {
-        busyRef.current = false;
-        setIsBusy(false);
-      }
-    },
-    [limit, refresh],
-  );
-
+  const undo = useCallback((apply: Apply) => transfer('undo', apply), [transfer]);
+  const redo = useCallback((apply: Apply) => transfer('redo', apply), [transfer]);
+  const stacks = historyRef.current;
   return {
     record,
     clear,
     undo,
     redo,
     isBusy,
-    hasHistory: undoStackRef.current.length > 0 || redoStackRef.current.length > 0,
-    canUndo: undoStackRef.current.length > 0 && !isBusy,
-    canRedo: redoStackRef.current.length > 0 && !isBusy,
+    hasHistory: stacks.undo.length > 0 || stacks.redo.length > 0,
+    canUndo: stacks.undo.length > 0 && !isBusy,
+    canRedo: stacks.redo.length > 0 && !isBusy,
   };
 }
