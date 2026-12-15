@@ -325,3 +325,41 @@ describe('major-event actual identity in Home progress', () => {
     }
   });
 });
+
+describe('home supplementary projection', () => {
+  it.each(['plans-only', 'month', 'timetable', 'both'])('keeps saved plans without expanding their rules twice (%s)', mode => {
+    let reads = 0;
+    const saved = plan({ repeat: 'daily', sourceType: 'manual', sourceId: 'class-1' });
+    Object.defineProperty(saved, 'recurrenceRules', { enumerable: true, get() { reads += 1; return []; } });
+    const originals = [saved];
+    const includeMonth = mode === 'month' || mode === 'both';
+    const includeClass = mode === 'timetable' || mode === 'both';
+    const result = augmentHomePlansWithScheduleOccurrences({
+      ownerId: saved.userId, startDate: saved.date, plans: originals,
+      monthEvents: includeMonth ? [monthEvent()] : [],
+      scheduleTemplates: includeClass ? [scheduleTemplate()] : [],
+      timetableTerm: timetableTerm(),
+    });
+
+    expect(reads).toBe(0);
+    expect(result).not.toBe(originals);
+    expect(result[0]).toBe(saved);
+    expect(result.slice(1).map(item => item.title)).toEqual([
+      ...(includeMonth ? ['美容院'] : []), ...(includeClass ? ['情報学演習', '情報学演習'] : []),
+    ]);
+    const dashboard = buildHomeDashboardModel({ plans: result, actuals: [], todos: [], now: new Date('2026-09-05T08:00:00') });
+    expect(dashboard.nextPlan?.id).toBe(saved.id);
+    expect(dashboard.todayPlans).toHaveLength(1 + Number(includeMonth) + Number(includeClass));
+    expect(reads).toBeGreaterThan(0);
+  });
+
+  it('retains a moved class override even outside this range, without masking another week', () => {
+    const moved = plan({ id: 'moved', sourceType: 'timetable', sourceId: 'class-1', sourceDate: '2026-09-05', date: '2026-09-17' });
+    const result = augmentHomePlansWithScheduleOccurrences({
+      ownerId: moved.userId, startDate: '2026-09-05', plans: [plan(), moved],
+      monthEvents: [], scheduleTemplates: [scheduleTemplate()], timetableTerm: timetableTerm(),
+    });
+    expect(result[1]).toBe(moved);
+    expect(result.slice(2).map(item => [item.title, item.date])).toEqual([['情報学演習', '2026-09-12']]);
+  });
+});
