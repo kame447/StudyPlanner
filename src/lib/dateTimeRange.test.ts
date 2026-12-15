@@ -5,6 +5,7 @@ import {
   calculateTimeRangeDurationMinutes,
   formatMinutesToTime,
   minutesBetween,
+  minutesFromTime,
   parseTimeToMinutes,
 } from './date';
 
@@ -92,5 +93,15 @@ describe('time range utilities', () => {
         calculateTimeRangeDurationMinutes('23:00', '00:00'),
       ),
     ).toBe('24:00');
+  });
+});
+
+describe('minutesFromTime', () => {
+  it.each([
+    ['0:00', 0], ['09:05', 545], ['9:5', 545], ['9:05:30', 545],
+    ['09:60', 600], ['24:00', 1440], ['1.5:03', 93],
+    ['09:', 540], ['09', Number.NaN], ['invalid:00', Number.NaN],
+  ] as const)('preserves the first two clock fields in %s', (clock, expected) => {
+    expect(minutesFromTime(clock)).toBe(expected);
   });
 });
