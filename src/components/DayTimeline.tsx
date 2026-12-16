@@ -204,10 +204,10 @@ export function DayTimeline({
     }, target));
     return () => registerMoveWithHistory?.(null);
   });
-  const occurrenceByPlanId = new Map(
+  const occurrenceByPlanDate = new Map(
     scheduleOccurrences
       .filter((occurrence) => occurrence.source.backingKind === "plan")
-      .map((occurrence) => [occurrence.source.backingId, occurrence])
+      .map((occurrence) => [buildPlanOccurrenceKey(occurrence.source.backingId, occurrence.start.date), occurrence])
   );
   const occurrenceByMonthEventId = new Map(
     scheduleOccurrences
@@ -222,7 +222,8 @@ export function DayTimeline({
   );
   const planEntries = buildTimelineEntries([
     ...plans.flatMap((plan) => {
-      const occurrence = occurrenceByPlanId.get(plan.id);
+      const occurrence = occurrenceByPlanDate.get(buildPlanOccurrenceKey(plan.id, plan.date));
+      if (!occurrence && plan.sourceType === "timetable" && plan.sourceId?.trim()) return [];
       if (occurrence && isScheduleOccurrenceOutsideHourlyGrid(occurrence)) return [];
       return [{
         id: buildPlanOccurrenceKey(plan.id, plan.date),

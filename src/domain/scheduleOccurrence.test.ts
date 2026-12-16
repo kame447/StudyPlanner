@@ -8,6 +8,7 @@ import type {
   ScheduleTemplate,
   TimetableTerm,
 } from '../types/domain';
+import { createPlanFromDraft } from './planner';
 import { createScheduleOccurrenceProjection } from './scheduleOccurrence';
 
 const CREATED_AT = '2026-09-01T00:00:00.000Z';
@@ -360,6 +361,46 @@ describe('schedule occurrence projection', () => {
         backingId: 'imported-class-plan',
       },
     });
+  });
+
+  it.each([false, true])('shows the moved timetable slot only on its destination (explicit date rule: %s)', (explicitRule) => {
+    const source = { sourceType: 'timetable' as const, sourceId: 'class-1', title: '情報学演習' };
+    const weekly = plan({ ...source, id: 'a-weekly', date: '2026-11-02', repeat: 'weekly',
+      sourceDate: '2026-11-02' });
+    const original = plan({ ...source, id: 'z-moved', date: '2026-11-09', sourceDate: '2026-11-09' });
+    const moved = createPlanFromDraft({
+      ...original, date: '2026-11-10',
+      recurrenceRules: explicitRule ? [{
+        id: 'only-tuesday', kind: 'date', startDate: '2026-11-10', dates: ['2026-11-10'],
+        weekdays: [], dayType: null, until: null, isOverride: false,
+        startTime: original.startTime, endTime: original.endTime,
+      }] : [],
+    }, original);
+    const independent = plan({ ...source, id: 'independent', sourceId: 'another-class',
+      date: '2026-11-09', sourceDate: '2026-11-09' });
+    const plans = [weekly, moved, independent];
+    const view = (startDate: string, endDate = startDate, input = plans) =>
+      createScheduleOccurrenceProjection({ ownerId: 'user-1', startDate, endDate, plans: input })
+        .occurrences.map(item => [item.start.date, item.source.backingId, item.id]);
+
+    expect(moved).toMatchObject({ id: 'z-moved', sourceDate: '2026-11-09', date: '2026-11-10' });
+    expect(view('2026-11-09')).toEqual([['2026-11-09', 'independent', 'timetable:another-class:2026-11-09']]);
+    expect(view('2026-11-10')).toEqual([['2026-11-10', 'z-moved', 'timetable:class-1:2026-11-09']]);
+    const expected = [
+      ['2026-11-02', 'a-weekly', 'timetable:class-1:2026-11-02'],
+      ['2026-11-09', 'independent', 'timetable:another-class:2026-11-09'],
+      ['2026-11-10', 'z-moved', 'timetable:class-1:2026-11-09'],
+      ['2026-11-16', 'a-weekly', 'timetable:class-1:2026-11-16'],
+    ];
+    expect(view('2026-11-02', '2026-11-16')).toEqual(expected);
+    expect(view('2026-11-02', '2026-11-16', JSON.parse(JSON.stringify(plans)).reverse())).toEqual(expected);
+    const reimported = createPlanFromDraft({ ...original });
+    expect(view('2026-11-02', '2026-11-16', [...plans, reimported])).toEqual(expected);
+    expect(weekly.excludedDates).toEqual([]);
+    expect(original.date).toBe('2026-11-09');
+    // Without an explicit move, retain the original recurring slot; no title-based suppression.
+    expect(view('2026-11-09', '2026-11-09', [weekly, { ...moved, sourceDate: undefined }, independent]))
+      .toContainEqual(['2026-11-09', 'a-weekly', 'timetable:class-1:2026-11-09']);
   });
 
   it('fails closed on records owned by another user instead of projecting them', () => {
