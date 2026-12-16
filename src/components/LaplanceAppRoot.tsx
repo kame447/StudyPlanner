@@ -53,7 +53,7 @@ function ConsentedLaplanceApp({
   const personalization = useWeeklyPlanningPersonalizationProfile(userId);
   // A write retains this owner's confirmed preference. Keep its planner and
   // drafts mounted; only an unread/missing preference belongs to startup.
-  const initialPreferenceLoading = personalization.loading && !personalization.profile?.weekStartsOn;
+  const initialPreferenceLoading = personalization.reading && !personalization.profile?.weekStartsOn;
   const finishProfileObservation = useStartupProfileObservation({
     ownerId: userId, scope: startupScope,
     preferenceStatus: personalization.error ? 'blocked' : initialPreferenceLoading ? 'loading' : personalization.profile?.weekStartsOn ? 'ready' : 'blocked',
