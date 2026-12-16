@@ -644,7 +644,9 @@ test.describe('examinee week of study records by conversation (durable emulator 
         // publish a second conversation revision. Otherwise this fixture also
         // creates a competing device edit and correctly locks the composer.
         // Keep the already-authorized actuals write and all reads untouched.
-        await page.route(/127\.0\.0\.1:8180\/.*:commit(?:\?|$)/u, async route => {
+        // Keep the isolation at the abandoned device's context boundary, including
+        // any write transport recognised by the shared ledger, until the context closes.
+        await page.context().route(/127\.0\.0\.1:8180/u, async route => {
           const req = route.request();
           const write = createWriteLedger().record({ url: req.url(), method: req.method(), postData: req.postData() });
           if (write?.classification === 'allowed' && write.collections.includes('weekly_planning_conversations')
@@ -673,7 +675,7 @@ test.describe('examinee week of study records by conversation (durable emulator 
     }
     const origin = new URL(page.url()).origin;
     const viewport = page.viewportSize();
-    await page.close(); // Dispose the old SDK queue before restoring the pre-ack application state.
+    await page.context().close(); // Dispose the entire abandoned device before restoring its pre-ack snapshot.
     expect(await sharedSnapshot(), 'the abandoned device did not advance the shared conversation after capture').toEqual(sharedAtCapture);
 
     const recoveredContext = await browser.newContext({ storageState: unacknowledged, baseURL: origin, viewport, timezoneId: 'Asia/Tokyo' });
