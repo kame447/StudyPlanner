@@ -19,7 +19,7 @@ const DefaultStudyModeSetting = lazy(() => import('./DefaultStudyModeSetting').t
 export interface AppSettingsGeneralProps {
   conversationSync?: ConversationSyncUi;
   progressPreferences?: StudyProgressPreferences;
-  onChangeProgressPreferences?: (preferences: StudyProgressPreferences) => void;
+  onChangeProgressPreferences?: (preferences: StudyProgressPreferences, field?: keyof StudyProgressPreferences) => void;
   progressPreferencesError?: string | null;
   appearance?: Appearance;
   onChangeAppearance?: (appearance: Appearance) => void;
@@ -197,7 +197,7 @@ export function AppSettingsGeneral({
       ] as const).map(([key, label]) => <label className="settings-row settings-motion-row" key={key}>
         <span className="settings-row-copy"><span>{label}</span></span>
         <input type="checkbox" aria-label={label} checked={progressPreferences[key]}
-          onChange={event => onChangeProgressPreferences({ ...progressPreferences, [key]: event.target.checked })} />
+          onChange={event => onChangeProgressPreferences({ ...progressPreferences, [key]: event.target.checked }, key)} />
       </label>)}
       <p className="settings-group-note">主要予定には通常の予定登録から追加した学習以外の予定も含みます。実績を記録できない予定は予定時間のみ集計します。</p>
       {progressPreferencesError ? <p className="settings-inline-error settings-group-note" role="alert">{progressPreferencesError}</p> : null}
