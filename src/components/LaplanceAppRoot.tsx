@@ -247,7 +247,7 @@ function LaplanceAppRootContent({
 
   if (!traceEnabled || !authSession.available) {
     // Retain ordinary navigation, but never retain another auth lifetime's state.
-    return <App key={session.epoch} />;
+    return <App key={session.epoch} startupScope={authSession.available ? session.scope : undefined} />;
   }
 
   const currentPresentation = presentation?.session === session ? presentation.value : null;
