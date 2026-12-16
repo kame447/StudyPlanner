@@ -6,12 +6,14 @@ import type {
 } from '../../../shared/productObservabilityContract';
 import {
   createEmptyDailyRollup,
+  createEmptyLatencyHistogram,
   latencyPercentileMs,
   mergeLatencyHistograms,
   observabilityReportingDate,
   projectActorDay,
   projectDailyRollup,
   projectUserSummary,
+  recordLatency,
   type StoredProductObservabilityEvent,
 } from './productObservabilityReadModelProjection';
 
@@ -228,6 +230,35 @@ describe('product observability read model projection', () => {
     expect(merged.sampleCount).toBe(2);
     expect(latencyPercentileMs(merged, 0.5)).toBe(100);
     expect(latencyPercentileMs(merged, 0.95)).toBe(10_000);
+  });
+
+  it('merges repeated inputs without borrowing their buckets or losing zero or overflow', () => {
+    const empty = createEmptyLatencyHistogram();
+    const sample = recordLatency(recordLatency(empty, 0), 60_000.5);
+    Object.freeze(sample.bucketCounts);
+    Object.freeze(sample);
+
+    const merged = mergeLatencyHistograms([empty, sample, sample, empty]);
+    expect(merged).toEqual({
+      ...sample,
+      bucketCounts: sample.bucketCounts.map(value => value * 2),
+      sampleCount: 4,
+      sumMs: 120_001,
+      minMs: 0,
+      maxMs: 60_000.5,
+    });
+    expect(latencyPercentileMs(merged, 0.95)).toBe(60_000.5);
+    expect(merged.bucketCounts).not.toBe(sample.bucketCounts);
+    merged.bucketCounts[0] = 42;
+    expect(mergeLatencyHistograms([sample]).bucketCounts[0]).toBe(1);
+    expect(mergeLatencyHistograms([])).toEqual(empty);
+  });
+
+  it('uses the current bucket width, zero-filling short inputs and ignoring extra slots', () => {
+    const sample = recordLatency(createEmptyLatencyHistogram(), 100);
+    const short = { ...sample, bucketCounts: [1] };
+    const long = { ...sample, bucketCounts: [...sample.bucketCounts, 42] };
+    expect(mergeLatencyHistograms([short, long])).toEqual(recordLatency(sample, 100));
   });
 
   it('aggregates planning outcomes from typed outcome payloads only', () => {
