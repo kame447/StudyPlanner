@@ -180,6 +180,24 @@ describe('weeklyPlanningApproval', () => {
     expect(saved).toEqual(['block-2']);
   });
 
+  it('round-trips generated Plan IDs up to the repository limit without widening other ledger IDs', () => {
+    const operation = createWeeklyDraftApprovalOperation({
+      userId: 'user-1', metadata, blocks: [block('block-1')], now: '2026-07-14T10:00:00Z',
+    });
+    const valid = (length: number, sourceLength = 300) => {
+      const saved = { ...operation, status: 'completed' as const, items: [{
+        ...operation.items[0]!, status: 'saved' as const, attemptCount: 1,
+        sourceDraftBlockId: 's'.repeat(sourceLength), savedPlanId: 'p'.repeat(length),
+      }] };
+      return parseWeeklyApprovalLedger(serializeWeeklyApprovalLedger([operation, saved]))?.operations[1];
+    };
+    expect(valid(300)?.items[0]?.savedPlanId).toHaveLength(300);
+    expect(valid(301)?.items[0]?.savedPlanId).toHaveLength(301);
+    expect(valid(1_400)?.items[0]?.savedPlanId).toHaveLength(1_400);
+    expect(valid(1_401)).toBeUndefined();
+    expect(valid(300, 301)).toBeUndefined();
+  });
+
   it('safe-discards corrupt or oversized ledger data', () => {
     expect(parseWeeklyApprovalLedger('{broken')).toBeNull();
     expect(parseWeeklyApprovalLedger('x'.repeat(1_000_001))).toBeNull();
