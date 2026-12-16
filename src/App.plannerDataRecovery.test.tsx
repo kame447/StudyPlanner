@@ -243,6 +243,7 @@ it('revokes the anonymous planner scope before a same-batch Google sign-in compl
   });
   await act(async () => {
     renderer = create(<LaplanceAppRoot authSession={fake.session} />, {
+      createNodeMock: () => null,
       unstable_isConcurrent: true,
     } as Parameters<typeof create>[1]);
   });
