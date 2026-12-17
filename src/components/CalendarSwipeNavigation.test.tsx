@@ -56,3 +56,119 @@ describe('month/week reuse day swipe behavior', () => {
     swipe(-100); expect(change).not.toHaveBeenCalled();
   });
 });
+
+describe('Week timeline mode buttons during the swipe click guard', () => {
+  function modeButton(label: '予定' | '記録') {
+    return surface().findAllByType('button').find(button => button.props.children === label)!;
+  }
+  const actualIsSelected = () => modeButton('記録').props.className === 'segment active';
+  function keyEvent(key: string, currentTarget: object, overrides = {}) {
+    return {
+      key, currentTarget, isTrusted: true, defaultPrevented: false, repeat: false,
+      nativeEvent: { isComposing: false },
+      preventDefault() { this.defaultPrevented = true; },
+      ...overrides,
+    };
+  }
+  function click(label: '予定' | '記録', detail: number) {
+    const event = {
+      detail, defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation: vi.fn(),
+    };
+    act(() => {
+      surface().props.onClickCapture(event);
+      if (!event.defaultPrevented) modeButton(label).props.onClick();
+    });
+    return event;
+  }
+  function startGuardedWeek() {
+    act(() => { renderer = create(<Harness mode="week" />); });
+    swipe(-100);
+    expect(change.mock.calls).toEqual([['2027-01-07']]);
+    expect(actualIsSelected()).toBe(false);
+  }
+  function activateWithKey(label: '予定' | '記録', key: string) {
+    const button = {};
+    const down = keyEvent(key, button);
+    const up = keyEvent(key, button);
+    act(() => modeButton(label).props.onKeyDown?.(down));
+    if (key === ' ') expect(actualIsSelected()).toBe(label === '予定');
+    act(() => modeButton(label).props.onKeyUp?.(up));
+    const activatingEvent = key === ' ' ? up : down;
+    if (!activatingEvent.defaultPrevented) click(label, 0);
+    return activatingEvent;
+  }
+
+  it.each(['Enter', ' '])('allows the two mode buttons by %j at 699ms without allowing a following click', key => {
+    startGuardedWeek();
+    vi.advanceTimersByTime(699);
+    expect(activateWithKey('記録', key).defaultPrevented).toBe(true);
+    expect(actualIsSelected()).toBe(true);
+    for (const detail of [0, 1]) {
+      const ghost = click('予定', detail);
+      expect(ghost.defaultPrevented).toBe(true);
+      expect(ghost.stopPropagation).toHaveBeenCalledOnce();
+      expect(actualIsSelected()).toBe(true);
+    }
+    expect(activateWithKey('予定', key).defaultPrevented).toBe(true);
+    expect(actualIsSelected()).toBe(false);
+    expect(change).toHaveBeenCalledOnce();
+  });
+
+  it.each(['Enter', ' '])('uses the native default for %j at 700ms', key => {
+    startGuardedWeek();
+    vi.advanceTimersByTime(700);
+    expect(activateWithKey('記録', key).defaultPrevented).toBe(false);
+    expect(actualIsSelected()).toBe(true);
+  });
+
+  it('does not arm Space from an orphan keyup, a repeat, focus loss or another button', () => {
+    startGuardedWeek();
+    const first = {}, other = {};
+    function attemptRelease(target: object) {
+      const up = keyEvent(' ', target);
+      act(() => modeButton('記録').props.onKeyUp?.(up));
+      expect(up.defaultPrevented).toBe(false);
+      expect(actualIsSelected()).toBe(false);
+    }
+    attemptRelease(first);
+    act(() => modeButton('記録').props.onKeyDown?.(keyEvent(' ', first, { repeat: true })));
+    attemptRelease(first);
+    act(() => {
+      modeButton('記録').props.onKeyDown?.(keyEvent(' ', first));
+      modeButton('記録').props.onBlur?.();
+    });
+    attemptRelease(first);
+    act(() => modeButton('記録').props.onKeyDown?.(keyEvent(' ', first)));
+    attemptRelease(other);
+  });
+
+  it('leaves modified, composing, already prevented and synthetic keys to native handling', () => {
+    startGuardedWeek();
+    for (const overrides of [
+      { altKey: true }, { ctrlKey: true }, { metaKey: true }, { shiftKey: true },
+      { nativeEvent: { isComposing: true } }, { defaultPrevented: true }, { isTrusted: false },
+    ]) {
+      const event = keyEvent('Enter', {}, overrides);
+      act(() => modeButton('記録').props.onKeyDown?.(event));
+      expect(event.defaultPrevented).toBe(overrides.defaultPrevented === true);
+      expect(actualIsSelected()).toBe(false);
+    }
+  });
+
+  it('leaves a Space pressed before the deadline to native activation if released at expiry', () => {
+    startGuardedWeek();
+    vi.advanceTimersByTime(699);
+    const button = {};
+    const down = keyEvent(' ', button);
+    act(() => modeButton('記録').props.onKeyDown?.(down));
+    expect(actualIsSelected()).toBe(false);
+    vi.advanceTimersByTime(1);
+    const up = keyEvent(' ', button);
+    act(() => modeButton('記録').props.onKeyUp?.(up));
+    expect(up.defaultPrevented).toBe(false);
+    expect(click('記録', 0).defaultPrevented).toBe(false);
+    expect(actualIsSelected()).toBe(true);
+  });
+});
