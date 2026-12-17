@@ -134,10 +134,20 @@ async function transition(page, testInfo, from, to, direction, { keyboard = fals
   } else await tab(page, to).tap();
   await assertFinal(page, to);
   if (spatial) {
-    await expect.poll(() => page.evaluate(() => window.__primarySlideProbe.state.frames.some(frame =>
-      frame.direction && frame.oldName.startsWith('laplans-primary-page-out-') &&
-      frame.newLive && frame.oldX * frame.newX < -1
-    )), { message: 'The old snapshot and live destination must move simultaneously in opposite offsets' }).toBe(true);
+    try {
+      await expect.poll(() => page.evaluate(() => window.__primarySlideProbe.state.frames.some(frame =>
+        frame.direction && frame.oldName.startsWith('laplans-primary-page-out-') &&
+        frame.newLive && frame.oldX * frame.newX < -1
+      )), { message: 'The old snapshot and live destination must move simultaneously in opposite offsets' }).toBe(true);
+    } catch (error) {
+      try {
+        const evidence = await page.evaluate(() => window.__primarySlideProbe.stop());
+        await testInfo.attach(`primary-slide-${from}-${to}-failed.json`, {
+          body: Buffer.from(JSON.stringify(evidence)), contentType: 'application/json',
+        });
+      } catch { /* Diagnostics must not replace the original assertion failure. */ }
+      throw error;
+    }
   }
   await expect(page.locator('html')).not.toHaveAttribute('data-primary-page-slide', /.+/);
   const evidence = await page.evaluate(() => window.__primarySlideProbe.stop());
