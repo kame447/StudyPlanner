@@ -44,7 +44,7 @@ export interface DurableTurnClientPorts {
   token(ownerId: string): Promise<string>;
   endpoint: string;
   now(): number;
-  wait(ms: number): Promise<void>;
+  wait(ms: number, wakeOnVisibility?: boolean): Promise<void>;
 }
 
 export function readDurableWeeklyTurnReceipt<Payload extends DurableWeeklyTurnPayload = IsolatedWeeklyPlanningTurnInput>(ownerId: string, core: DurableReceiptCore = 'stable_v5'): DurableWeeklyTurnReceipt<Payload> | null {
@@ -85,12 +85,14 @@ function defaultPorts(): DurableTurnClientPorts {
       if (!user || user.uid !== ownerId) throw new WeeklyPlanningDurableOwnerMismatchError();
       return user.getIdToken();
     },
-    wait: (ms) => new Promise((resolve) => {
+    wait: (ms, wakeOnVisibility = true) => new Promise((resolve) => {
       let timer: ReturnType<typeof setTimeout>;
       const done = () => { clearTimeout(timer); window.removeEventListener('pageshow', done); window.removeEventListener('focus', done); document.removeEventListener('visibilitychange', visible); resolve(); };
       const visible = () => { if (document.visibilityState === 'visible') done(); };
       timer = setTimeout(done, ms);
-      window.addEventListener('pageshow', done); window.addEventListener('focus', done); document.addEventListener('visibilitychange', visible);
+      if (wakeOnVisibility) {
+        window.addEventListener('pageshow', done); window.addEventListener('focus', done); document.addEventListener('visibilitychange', visible);
+      }
     }),
   };
 }
@@ -124,6 +126,15 @@ export async function executeDurableWeeklyTurn<Result extends IsolatedWeeklyPlan
         ...(submit ? { body: JSON.stringify({ conversationId: identity.conversationId, requestId: identity.requestId,
           baseRevision: identity.baseRevision, startedAt: identity.startedAt, payload: receipt.payload }) } : {}),
       });
+      if (!submit && response.status === 429) {
+        const raw = response.headers.get('Retry-After')?.trim() ?? '';
+        const seconds = /^\d+$/.test(raw) ? Number(raw) : NaN;
+        const retryAfterMs = Number.isSafeInteger(seconds) && seconds > 0 ? seconds * 1000 : 0;
+        const backoff = Math.min(DURABLE_CLIENT_TIMING.pollMaxMs, DURABLE_CLIENT_TIMING.pollBaseMs + attempts++ * 1000);
+        const remaining = Math.max(0, deadline - ports.now());
+        await ports.wait(Math.min(remaining, Math.max(retryAfterMs, backoff)), false);
+        continue;
+      }
       if (response.status === 404) {
         if (needsReconcile && maySubmit && ports.now() - identity.startedAt < DURABLE_CLIENT_TIMING.reconcileWindowMs) {
           needsReconcile = false; await ports.wait(DURABLE_CLIENT_TIMING.pollBaseMs); continue;

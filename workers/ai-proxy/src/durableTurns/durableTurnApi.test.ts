@@ -33,11 +33,13 @@ describe('authenticated durable turn API', () => {
     expect(h.checkAndConsume.mock.calls.flatMap(([request]) => request.rules.map((rule) => rule.name)))
       .toEqual(['turn_acceptance:ip:minute', 'turn_acceptance:uid:minute', 'turn_acceptance:uid:day']);
   });
-  it('authenticates every status read without consuming AI quota or accepting work', async () => {
+  it('authenticates status reads and uses only the dedicated minute quota', async () => {
     const h = harness(); const request = new Request('https://proxy.test/weekly-planning/turns?conversationId=chat&requestId=turn', { headers: { Authorization: 'Bearer test-token' } });
     expect((await handleDurableTurnApi(request, h.env)).status).toBe(404);
     expect(h.fetch).toHaveBeenCalledTimes(1); expect(h.status).toHaveBeenCalledWith({ ownerId: 'alice', conversationId: 'chat', requestId: 'turn' });
-    expect(h.checkAndConsume).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
+    expect(h.checkAndConsume.mock.calls.flatMap(([request]) => request.rules.map((rule) => rule.name)))
+      .toEqual(['turn_status:uid:minute', 'turn_status:ip:minute']);
+    expect(h.accept).not.toHaveBeenCalled();
   });
   it('rejects missing authentication, wrong origin, unverified email and unavailable binding', async () => {
     const h = harness(); expect((await handleDurableTurnApi(h.request(h.body, { Authorization: '' }), h.env)).status).toBe(401);
@@ -80,6 +82,43 @@ describe('authenticated durable turn API', () => {
     const h = harness(); h.checkAndConsume.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 20 });
     expect((await handleDurableTurnApi(h.request(), h.env)).status).toBe(429); expect(h.namespace.getByName).not.toHaveBeenCalled();
   });
+  it('exposes a polling retry delay to the allowed browser origin without reading turn storage', async () => {
+    const h = harness();
+    h.checkAndConsume.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 20 });
+    const response = await handleDurableTurnApi(new Request('https://proxy.test/weekly-planning/turns?conversationId=chat&requestId=turn', {
+      headers: { Authorization: 'Bearer test-token', Origin: 'https://app.test' },
+    }), h.env);
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('https://app.test');
+    expect(response.headers.get('Retry-After')).toBe('20');
+    expect(response.headers.get('Access-Control-Expose-Headers')).toBe('Retry-After');
+    expect(h.checkAndConsume.mock.calls.flatMap(([request]) => request.rules.map((rule) => rule.name)))
+      .toEqual(['turn_status:uid:minute']);
+    expect(h.namespace.getByName).not.toHaveBeenCalled();
+  });
+  it('allows normal recovery and cancellation when the new-turn quota is exhausted', async () => {
+    const h = harness();
+    expect((await handleDurableTurnApi(h.request(), h.env)).status).toBe(202);
+    h.checkAndConsume.mockImplementation(async ({ rules }) => {
+      const blocked = rules.some(({ name }) => name === 'turn_acceptance:uid:day');
+      return { allowed: !blocked, retryAfterSeconds: blocked ? 3600 : 0 };
+    });
+    expect((await handleDurableTurnApi(h.request(), h.env)).status).toBe(429);
+    const query = new URLSearchParams({ conversationId: h.body.conversationId, requestId: h.body.requestId,
+      baseRevision: String(h.body.baseRevision), startedAt: String(h.body.startedAt) });
+    const followUp = (method: 'GET' | 'DELETE') => handleDurableTurnApi(
+      new Request(`https://proxy.test/weekly-planning/turns?${query}`, {
+        method, headers: { Authorization: 'Bearer test-token' },
+      }), h.env);
+    expect((await followUp('GET')).status).toBe(200);
+    const cancelled = await followUp('DELETE');
+    expect(cancelled.status).toBe(200);
+    expect(await cancelled.json()).toMatchObject({ status: 'failed', failure: 'cancelled' });
+    expect(h.cancel).toHaveBeenCalledTimes(1);
+    expect(h.accept).toHaveBeenCalledTimes(1);
+    expect(h.checkAndConsume.mock.calls.slice(-2).flatMap(([request]) => request.rules.map((rule) => rule.name)))
+      .toEqual(['turn_cancel:uid:minute', 'turn_cancel:ip:minute']);
+  });
   it('rejects streamed oversized bodies independent of Content-Length', async () => {
     const h = harness(); expect((await handleDurableTurnApi(h.request({ text: 'a'.repeat(1024 * 1024) }), h.env)).status).toBe(413);
     expect(h.accept).not.toHaveBeenCalled();
@@ -110,10 +149,10 @@ describe('authenticated durable turn API', () => {
     });
     const polled = await handleDurableTurnApi(request('GET'), drained);
     expect(polled.status).toBe(200); expect(await polled.json()).toMatchObject({ status: 'queued', identity: { ownerId: 'alice' } });
-    expect(h.checkAndConsume).not.toHaveBeenCalled();
+    expect(h.checkAndConsume).toHaveBeenCalledTimes(2);
     const cancelled = await handleDurableTurnApi(request('DELETE'), drained);
     expect(cancelled.status).toBe(200); expect(await cancelled.json()).toMatchObject({ status: 'failed', failure: 'cancelled' });
-    expect(h.checkAndConsume).toHaveBeenCalledTimes(2);
+    expect(h.checkAndConsume).toHaveBeenCalledTimes(4);
     expect(h.accept).not.toHaveBeenCalled();
   });
 
