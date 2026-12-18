@@ -348,7 +348,34 @@ test('the moving destination handles an immediate trusted tap on its visible con
       };
     }, true);
     window.__earlyBookInput = [];
-    window.__earlyBookSearch = { polls: 0, lastAt: null, maxGapMs: 0, percentBasisWidth: null, byReason: {} };
+    const markers = [];
+    window.__earlyBookSearch = { polls: 0, firstAt: null, lastAt: null, maxGapMs: 0, percentBasisWidth: null, byReason: {}, markers };
+    const recordMarkers = records => {
+      if (records.length === 0 || markers.length >= 6) return;
+      // Mutation records share the callback/drain time, not a per-mutation timestamp.
+      const at = performance.now();
+      for (const [index, { target, attributeName, oldValue }] of records.entries()) {
+        if (markers.length >= 6) break;
+        const next = records.find((record, i) => i > index && record.target === target && record.attributeName === attributeName);
+        markers.push({ at, attribute: attributeName, from: oldValue, to: next ? next.oldValue : target.getAttribute(attributeName) });
+      }
+    };
+    if (typeof MutationObserver === 'function') {
+      try {
+        const timeline = new MutationObserver(recordMarkers);
+        window.__stopEarlyBookMarkers = () => {
+          delete window.__stopEarlyBookMarkers;
+          try { recordMarkers(timeline.takeRecords()); } finally { timeline.disconnect(); }
+        };
+        const observeMarker = (element, name) => {
+          if (element) timeline.observe(element, { attributeFilter: [name], attributeOldValue: true });
+        };
+        observeMarker(document.documentElement, 'data-primary-page-slide');
+        observeMarker(document.querySelector('.app-shell:not([hidden]) > main'), 'data-primary-slide-live');
+      } catch {
+        try { window.__stopEarlyBookMarkers?.(); } catch { /* Observer failure is only diagnostic. */ }
+      }
+    }
     for (const type of ['pointerdown', 'pointerup', 'click']) {
       document.addEventListener(type, event => {
         if (window.__earlyBookInput.length >= 12) return;
@@ -365,53 +392,64 @@ test('the moving destination handles an immediate trusted tap on its visible con
       }, { capture: true, passive: true });
     }
   });
-  await tab(page, 'bookshelf').tap();
-  const point = await page.waitForFunction(() => {
-    const search = window.__earlyBookSearch, at = performance.now();
-    if (search.lastAt !== null) search.maxGapMs = Math.max(search.maxGapMs, at - search.lastAt);
-    search.polls++;
-    search.lastAt = at;
-    const note = (reason, detail) => {
-      const sample = { at, ...detail };
-      const entry = search.byReason[reason];
-      if (entry) { entry.count++; entry.last = sample; }
-      else search.byReason[reason] = { count: 1, first: sample, last: sample };
-      return false;
-    };
-    const button = document.querySelector('.bookshelf-empty-dashboard button');
-    const live = button?.closest('main[data-primary-slide-live]');
-    if (!live) return note(button ? 'not-moving' : 'no-button');
-    const translate = getComputedStyle(live).translate;
-    const r = button.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
-    const geometry = { translate, x, y };
-    if (search.percentBasisWidth === null && translate.includes('%')) search.percentBasisWidth = live.offsetWidth;
-    if (!(Number.parseFloat(translate) > 7)) return note('offset', geometry);
-    if (x >= innerWidth - 12 || y >= innerHeight - 74) return note('bounds', geometry);
-    const hit = document.elementFromPoint(x,y);
-    if (!button.contains(hit)) return note('hit', { ...geometry, target: hit?.tagName ?? null, id: hit?.id || null });
-    note('found', geometry);
-    return {x,y, at: performance.now(), translate};
-  }, null, { polling: 'raf', timeout: 1700 }).then(h => h.jsonValue()).catch(async error => {
-    if (error?.name === 'TimeoutError') {
-      try {
-        const search = await page.evaluate(() => window.__earlyBookSearch);
-        await testInfo.attach('trusted-in-flight-point-search.json', {
-          body: Buffer.from(JSON.stringify(search)), contentType: 'application/json',
-        });
-      } catch { /* Keep the original failure even if the diagnostic attachment fails. */ }
-    }
-    throw error;
-  });
-  await page.touchscreen.tap(point.x, point.y);
-  const {click, input, observedAt} = await page.evaluate(() => ({
-    click: window.__earlyBookClick, input: window.__earlyBookInput, observedAt: performance.now(),
-  }));
-  await testInfo.attach('trusted-in-flight-tool.json', { body: Buffer.from(JSON.stringify(click)), contentType:'application/json' });
-  await testInfo.attach('trusted-in-flight-input-target.json', {
-    body: Buffer.from(JSON.stringify({ point, input: input.filter(event => event.at >= point.at), observedAt })),
-    contentType: 'application/json',
-  });
-  expect(click).toMatchObject({ trusted: true, direction: 'right', received: '教材を追加' });
-  expect(click.offset).toBeGreaterThan(0);
-  await expect(page.getByRole('dialog')).toBeVisible();
+  try {
+    await tab(page, 'bookshelf').tap();
+    const point = await page.waitForFunction(() => {
+      const search = window.__earlyBookSearch, at = performance.now();
+      if (search.lastAt !== null) search.maxGapMs = Math.max(search.maxGapMs, at - search.lastAt);
+      if (search.polls === 0) search.firstAt = at;
+      search.polls++;
+      search.lastAt = at;
+      const note = (reason, detail) => {
+        const sample = { at, ...detail };
+        const entry = search.byReason[reason];
+        if (entry) { entry.count++; entry.last = sample; }
+        else search.byReason[reason] = { count: 1, first: sample, last: sample };
+        return false;
+      };
+      const button = document.querySelector('.bookshelf-empty-dashboard button');
+      const live = button?.closest('main[data-primary-slide-live]');
+      if (!live) return note(button ? 'not-moving' : 'no-button');
+      const translate = getComputedStyle(live).translate;
+      const r = button.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+      const geometry = { translate, x, y };
+      if (search.percentBasisWidth === null && translate.includes('%')) search.percentBasisWidth = live.offsetWidth;
+      if (!(Number.parseFloat(translate) > 7)) return note('offset', geometry);
+      if (x >= innerWidth - 12 || y >= innerHeight - 74) return note('bounds', geometry);
+      const hit = document.elementFromPoint(x,y);
+      if (!button.contains(hit)) return note('hit', { ...geometry, target: hit?.tagName ?? null, id: hit?.id || null });
+      note('found', geometry);
+      return {x,y, at: performance.now(), translate};
+    }, null, { polling: 'raf', timeout: 1700 }).then(h => h.jsonValue()).catch(async error => {
+      if (error?.name === 'TimeoutError') {
+        try {
+          const search = await page.evaluate(() => {
+            window.__stopEarlyBookMarkers?.();
+            const navClickAt = window.__earlyBookInput.find(event =>
+              event.type === 'click' && event.trusted && event.navItem === 'bookshelf'
+            )?.at ?? null;
+            return { ...window.__earlyBookSearch, navClickAt };
+          });
+          await testInfo.attach('trusted-in-flight-point-search.json', {
+            body: Buffer.from(JSON.stringify(search)), contentType: 'application/json',
+          });
+        } catch { /* Keep the original failure even if the diagnostic attachment fails. */ }
+      }
+      throw error;
+    });
+    await page.touchscreen.tap(point.x, point.y);
+    const {click, input, observedAt} = await page.evaluate(() => ({
+      click: window.__earlyBookClick, input: window.__earlyBookInput, observedAt: performance.now(),
+    }));
+    await testInfo.attach('trusted-in-flight-tool.json', { body: Buffer.from(JSON.stringify(click)), contentType:'application/json' });
+    await testInfo.attach('trusted-in-flight-input-target.json', {
+      body: Buffer.from(JSON.stringify({ point, input: input.filter(event => event.at >= point.at), observedAt })),
+      contentType: 'application/json',
+    });
+    expect(click).toMatchObject({ trusted: true, direction: 'right', received: '教材を追加' });
+    expect(click.offset).toBeGreaterThan(0);
+    await expect(page.getByRole('dialog')).toBeVisible();
+  } finally {
+    await page.evaluate(() => window.__stopEarlyBookMarkers?.()).catch(() => {});
+  }
 });
