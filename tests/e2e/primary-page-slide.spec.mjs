@@ -347,6 +347,22 @@ test('the moving destination handles an immediate trusted tap on its visible con
         offset: Number.parseFloat(getComputedStyle(live).translate), received: item.textContent.trim(),
       };
     }, true);
+    window.__earlyBookInput = [];
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      document.addEventListener(type, event => {
+        if (window.__earlyBookInput.length >= 12) return;
+        const target = event.target;
+        window.__earlyBookInput.push({
+          type, at: performance.now(), trusted: event.isTrusted,
+          x: event.clientX, y: event.clientY,
+          tag: target.tagName ?? null, id: target.id || null,
+          classes: target.getAttribute?.('class') ?? null,
+          navItem: target.closest?.('[data-nav-item]')?.getAttribute('data-nav-item') ?? null,
+          onBookAdd: Boolean(target.closest?.('.bookshelf-empty-dashboard button')),
+          direction: document.documentElement.dataset.primaryPageSlide ?? null,
+        });
+      }, { capture: true, passive: true });
+    }
   });
   await tab(page, 'bookshelf').tap();
   const point = await page.waitForFunction(() => {
@@ -356,11 +372,17 @@ test('the moving destination handles an immediate trusted tap on its visible con
     const translate = getComputedStyle(live).translate;
     const r = button.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
     if (!(Number.parseFloat(translate) > 7) || x >= innerWidth - 12 || y >= innerHeight - 74) return false;
-    return button.contains(document.elementFromPoint(x,y)) ? {x,y} : false;
+    return button.contains(document.elementFromPoint(x,y)) ? {x,y, at: performance.now(), translate} : false;
   }, null, { polling: 'raf', timeout: 1700 }).then(h => h.jsonValue());
   await page.touchscreen.tap(point.x, point.y);
-  const click = await page.evaluate(() => window.__earlyBookClick);
+  const {click, input, observedAt} = await page.evaluate(() => ({
+    click: window.__earlyBookClick, input: window.__earlyBookInput, observedAt: performance.now(),
+  }));
   await testInfo.attach('trusted-in-flight-tool.json', { body: Buffer.from(JSON.stringify(click)), contentType:'application/json' });
+  await testInfo.attach('trusted-in-flight-input-target.json', {
+    body: Buffer.from(JSON.stringify({ point, input: input.filter(event => event.at >= point.at), observedAt })),
+    contentType: 'application/json',
+  });
   expect(click).toMatchObject({ trusted: true, direction: 'right', received: '教材を追加' });
   expect(click.offset).toBeGreaterThan(0);
   await expect(page.getByRole('dialog')).toBeVisible();
