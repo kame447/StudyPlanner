@@ -179,6 +179,28 @@ describe('adopting or declining is one recorded decision on the active advice', 
     expect(h.saveBlock).not.toHaveBeenCalled();
   });
 
+  it('requires exactly the eligible consumed memory, independent of other records in the owner read', async () => {
+    const h = harness([reading('discuss')]);
+    const first = memory('goal-1', '志望校');
+    const second = memory('goal-2', '得意科目');
+    await h.turn('志望校に向けて何から？', [first, second]);
+    expect(h.consult()!.proposals[0].derivedFromRecordIds).toEqual(expect.arrayContaining([first.id, second.id]));
+    const before = h.slots.get('vnext');
+    const current = await h.currentMemory();
+    h.currentMemory.mockClear();
+    const readWith = (records: UserPlanningContextRecordV1[]) => ({ ...current, state: { ...current.state,
+      snapshot: { ...current.state.snapshot, records } } });
+    for (const records of [[first], [first, second, second], [first, { ...second, ownerId: 'another-owner' }]]) {
+      h.currentMemory.mockResolvedValueOnce(readWith(records));
+      expect(await h.review()).toEqual({ status: 'rejected', reason: 'advice_memory_changed' });
+      expect(h.slots.get('vnext')).toBe(before);
+    }
+    h.currentMemory.mockResolvedValueOnce(readWith([second, { ...memory('unrelated', '別の目標'), status: 'historical' }, first]));
+    expect(await h.review()).toMatchObject({ status: 'reviewed' });
+    expect(h.currentMemory).toHaveBeenCalledTimes(4);
+    expect(h.saveBlock).not.toHaveBeenCalled();
+  });
+
   it('does not commit a review if its conversation checkpoint changes during the owner read', async () => {
     const h = harness([reading('discuss'), reading('discuss')]);
     await h.turn('志望校に向けて何から？', [memory('goal-1', '志望校')]);
