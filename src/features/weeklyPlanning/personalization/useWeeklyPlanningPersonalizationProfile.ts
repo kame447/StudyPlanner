@@ -11,6 +11,7 @@ export const PERSONALIZATION_READ_TIMEOUT_MS = 15_000;
 
 export interface WeeklyPlanningPersonalizationProfileState {
   loading: boolean;
+  reading: boolean;
   profile: WeeklyPlanningPersonalizationProfile | null;
   error: string;
   readFailed: boolean;
@@ -67,7 +68,7 @@ export function useWeeklyPlanningPersonalizationProfile(
     writing: false,
   }), [repository, userId]);
   const [state, setState] = useState({
-    scope, loading: true, profile: null as WeeklyPlanningPersonalizationProfile | null,
+    scope, loading: true, reading: true, profile: null as WeeklyPlanningPersonalizationProfile | null,
     error: '', readFailed: false,
   });
 
@@ -78,15 +79,15 @@ export function useWeeklyPlanningPersonalizationProfile(
     scope.read = request;
     scope.readConfirmed = false;
     const isCurrent = () => scope.active && scope.read === request && !request.signal.aborted;
-    setState({ scope, loading: true, profile: null, error: '', readFailed: false });
+    setState({ scope, loading: true, reading: true, profile: null, error: '', readFailed: false });
     try {
       const profile = await readProfile(repository, userId, request.signal);
       if (!isCurrent()) return;
       scope.readConfirmed = true;
-      setState({ scope, loading: false, profile, error: '', readFailed: false });
+      setState({ scope, loading: false, reading: false, profile, error: '', readFailed: false });
     } catch (caught) {
       if (!isCurrent()) return;
-      setState({ scope, loading: false, profile: null, error: errorMessage(caught), readFailed: true });
+      setState({ scope, loading: false, reading: false, profile: null, error: errorMessage(caught), readFailed: true });
     } finally {
       if (scope.read === request) scope.read = null;
     }
@@ -107,11 +108,11 @@ export function useWeeklyPlanningPersonalizationProfile(
     // A failed/unfinished read is not permission to overwrite an unknown profile.
     if (!scope.active || !scope.readConfirmed || scope.read || scope.writing) return false;
     scope.writing = true;
-    setState(previous => ({ ...previous, loading: true, error: '' }));
+    setState(previous => ({ ...previous, loading: true, reading: false, error: '' }));
     try {
       const profile = await operation();
       if (!scope.active) return false;
-      setState({ scope, loading: false, profile, error: '', readFailed: false });
+      setState({ scope, loading: false, reading: false, profile, error: '', readFailed: false });
       return true;
     } catch (caught) {
       if (!scope.active) return false;
@@ -137,8 +138,8 @@ export function useWeeklyPlanningPersonalizationProfile(
 
   // Never expose a prior owner's settings during the render before effect cleanup.
   const current = state.scope === scope ? state : {
-    loading: true, profile: null, error: '', readFailed: false,
+    loading: true, reading: true, profile: null, error: '', readFailed: false,
   };
-  return { loading: current.loading, profile: current.profile, error: current.error,
+  return { loading: current.loading, reading: current.reading, profile: current.profile, error: current.error,
     readFailed: current.readFailed, refresh, setWeekStartsOn, setDefaultStudyMode, resetProfile };
 }

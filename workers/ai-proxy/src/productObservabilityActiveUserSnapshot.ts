@@ -319,9 +319,9 @@ function actorShard(actorSubjectId: string): number {
 }
 
 function encodeActorFlags(actors: Readonly<Record<string, number>>): string {
-  return Object.entries(actors)
-    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
-    .map(([actorSubjectId, flags]) => `${actorSubjectId}:${flags}`)
+  return Object.keys(actors)
+    .sort()
+    .map((actorSubjectId) => `${actorSubjectId}:${actors[actorSubjectId]}`)
     .join('\n');
 }
 
