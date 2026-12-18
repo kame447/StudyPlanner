@@ -348,6 +348,7 @@ test('the moving destination handles an immediate trusted tap on its visible con
       };
     }, true);
     window.__earlyBookInput = [];
+    window.__earlyBookSearch = { polls: 0, lastAt: null, maxGapMs: 0, percentBasisWidth: null, byReason: {} };
     for (const type of ['pointerdown', 'pointerup', 'click']) {
       document.addEventListener(type, event => {
         if (window.__earlyBookInput.length >= 12) return;
@@ -366,14 +367,41 @@ test('the moving destination handles an immediate trusted tap on its visible con
   });
   await tab(page, 'bookshelf').tap();
   const point = await page.waitForFunction(() => {
+    const search = window.__earlyBookSearch, at = performance.now();
+    if (search.lastAt !== null) search.maxGapMs = Math.max(search.maxGapMs, at - search.lastAt);
+    search.polls++;
+    search.lastAt = at;
+    const note = (reason, detail) => {
+      const sample = { at, ...detail };
+      const entry = search.byReason[reason];
+      if (entry) { entry.count++; entry.last = sample; }
+      else search.byReason[reason] = { count: 1, first: sample, last: sample };
+      return false;
+    };
     const button = document.querySelector('.bookshelf-empty-dashboard button');
     const live = button?.closest('main[data-primary-slide-live]');
-    if (!live) return false;
+    if (!live) return note(button ? 'not-moving' : 'no-button');
     const translate = getComputedStyle(live).translate;
     const r = button.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
-    if (!(Number.parseFloat(translate) > 7) || x >= innerWidth - 12 || y >= innerHeight - 74) return false;
-    return button.contains(document.elementFromPoint(x,y)) ? {x,y, at: performance.now(), translate} : false;
-  }, null, { polling: 'raf', timeout: 1700 }).then(h => h.jsonValue());
+    const geometry = { translate, x, y };
+    if (search.percentBasisWidth === null && translate.includes('%')) search.percentBasisWidth = live.offsetWidth;
+    if (!(Number.parseFloat(translate) > 7)) return note('offset', geometry);
+    if (x >= innerWidth - 12 || y >= innerHeight - 74) return note('bounds', geometry);
+    const hit = document.elementFromPoint(x,y);
+    if (!button.contains(hit)) return note('hit', { ...geometry, target: hit?.tagName ?? null, id: hit?.id || null });
+    note('found', geometry);
+    return {x,y, at: performance.now(), translate};
+  }, null, { polling: 'raf', timeout: 1700 }).then(h => h.jsonValue()).catch(async error => {
+    if (error?.name === 'TimeoutError') {
+      try {
+        const search = await page.evaluate(() => window.__earlyBookSearch);
+        await testInfo.attach('trusted-in-flight-point-search.json', {
+          body: Buffer.from(JSON.stringify(search)), contentType: 'application/json',
+        });
+      } catch { /* Keep the original failure even if the diagnostic attachment fails. */ }
+    }
+    throw error;
+  });
   await page.touchscreen.tap(point.x, point.y);
   const {click, input, observedAt} = await page.evaluate(() => ({
     click: window.__earlyBookClick, input: window.__earlyBookInput, observedAt: performance.now(),
