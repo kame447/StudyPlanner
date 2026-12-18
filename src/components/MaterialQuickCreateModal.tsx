@@ -1,5 +1,5 @@
 import { useEditorMutation } from '../hooks/useEditorMutation';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import {
   isValidQuickEntryDate,
   isValidQuickEntryDuration,
@@ -55,6 +55,7 @@ function MaterialQuickCreateModalSession({
   const [customDurationInput, setCustomDurationInput] = useState('');
   const [isCustomDuration, setIsCustomDuration] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const draftLocked = useRef(false);
   const [error, setError] = useState('');
   const isValidDate = isValidQuickEntryDate(date);
   const isValidStartTime = isValidQuickEntryStartTime(startTime);
@@ -62,6 +63,10 @@ function MaterialQuickCreateModalSession({
     ? resolveQuickEntryEndTime(startTime, durationMinutes)
     : null;
   const canSave = isValidDate && Boolean(endTime) && !isSubmitting;
+
+  function updateDraft(update: () => void) {
+    if (!draftLocked.current) update();
+  }
 
   function applyDurationOption(value: DurationOptionValue) {
     if (value === 'custom') {
@@ -112,6 +117,8 @@ function MaterialQuickCreateModalSession({
     setError('');
     const operation = beginMutation();
     if (!operation) return;
+    // Block already queued edits before React renders the disabled controls.
+    draftLocked.current = true;
     setIsSubmitting(true);
     try {
       const baseFields = {
@@ -154,7 +161,10 @@ function MaterialQuickCreateModalSession({
       if (!operation.isCurrent()) return;
       setError(kind === 'plan' ? '予定を保存できませんでした。' : '記録を保存できませんでした。');
     } finally {
-      if (operation.finish()) setIsSubmitting(false);
+      if (operation.finish()) {
+        draftLocked.current = false;
+        setIsSubmitting(false);
+      }
     }
   }
 
@@ -195,7 +205,8 @@ function MaterialQuickCreateModalSession({
               role="tab"
               aria-selected={kind === 'plan'}
               aria-pressed={kind === 'plan'}
-              onClick={() => setKind('plan')}
+              disabled={isSubmitting}
+              onClick={() => updateDraft(() => setKind('plan'))}
             >
               予定
             </button>
@@ -209,7 +220,8 @@ function MaterialQuickCreateModalSession({
               role="tab"
               aria-selected={kind === 'actual'}
               aria-pressed={kind === 'actual'}
-              onClick={() => setKind('actual')}
+              disabled={isSubmitting}
+              onClick={() => updateDraft(() => setKind('actual'))}
             >
               記録
             </button>
@@ -221,18 +233,20 @@ function MaterialQuickCreateModalSession({
                 <span>日付</span>
                 <input
                   type="date"
+                  disabled={isSubmitting}
                   required
                   value={date}
-                  onChange={(event) => setDate(event.target.value)}
+                  onChange={(event) => updateDraft(() => setDate(event.target.value))}
                 />
               </label>
               <label className="field">
                 <span>開始時間</span>
                 <input
                   type="time"
+                  disabled={isSubmitting}
                   required
                   value={startTime}
-                  onChange={(event) => setStartTime(event.target.value)}
+                  onChange={(event) => updateDraft(() => setStartTime(event.target.value))}
                 />
               </label>
             </div>
@@ -248,7 +262,8 @@ function MaterialQuickCreateModalSession({
                   <button
                     className={isActive ? 'quick-entry-chip active' : 'quick-entry-chip'}
                     key={option.label}
-                    onClick={() => applyDurationOption(option.value)}
+                    disabled={isSubmitting}
+                    onClick={() => updateDraft(() => applyDurationOption(option.value))}
                     type="button"
                   >
                     {option.label}
@@ -262,10 +277,11 @@ function MaterialQuickCreateModalSession({
                 <span>自由入力（分）</span>
                 <input
                   type="number"
+                  disabled={isSubmitting}
                   min="1"
                   step="1"
                   value={customDurationInput}
-                  onChange={(event) => updateCustomDuration(event.target.value)}
+                  onChange={(event) => updateDraft(() => updateCustomDuration(event.target.value))}
                   placeholder="75"
                 />
               </label>
