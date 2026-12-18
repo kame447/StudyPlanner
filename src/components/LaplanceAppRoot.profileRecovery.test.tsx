@@ -30,7 +30,7 @@ vi.mock('../services/authSession', () => ({ createAuthSessionService: vi.fn() })
 vi.mock('../features/weeklyPlanning/trace/configureWeeklyPlanningTraceRepository', () => ({ isWeeklyPlanningTraceFeatureEnabled: () => true }));
 vi.mock('../features/weeklyPlanning/trace/useWeeklyPlanningTracePolicy', () => ({ useWeeklyPlanningTracePolicy: () => ({ status: fixture.policy }) }));
 vi.mock('../features/weeklyPlanning/personalization/useWeeklyPlanningPersonalizationProfile', () => ({
-  useWeeklyPlanningPersonalizationProfile: () => ({ loading: fixture.preferenceLoading,
+  useWeeklyPlanningPersonalizationProfile: () => ({ loading: fixture.preferenceLoading, reading: fixture.preferenceLoading,
     profile: fixture.weekStartsOn ? { weekStartsOn: { value: fixture.weekStartsOn } } : null, error: fixture.preferenceError }) }));
 vi.mock('../features/userPlanningContext/userPlanningContextRepository', () => ({ getUserPlanningContextRepositoryV1: () => ({
   initialize: fixture.memory, subscribe: () => () => {},

@@ -116,6 +116,16 @@ describe('observability reporting calendar', () => {
     expect(shiftObservabilityDate(date, offset)).toBe(expected);
   });
 
+  it('formats each input independently after reuse across host timezone and year changes', () => {
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    expect(formatObservabilityReportingDate(new Date('2028-02-28T15:00:00.000Z'))).toBe('2028-02-29');
+    vi.stubEnv('TZ', 'UTC');
+    expect(formatObservabilityReportingDate(new Date('2026-03-08T14:59:59.999Z'))).toBe('2026-03-08');
+    expect(() => formatObservabilityReportingDate(new Date('invalid'))).toThrow(RangeError);
+    expect(formatObservabilityReportingDate(new Date('2026-03-08T15:00:00.000Z'))).toBe('2026-03-09');
+    expect(formatObservabilityReportingDate(new Date('2028-02-28T15:00:00.000Z'))).toBe('2028-02-29');
+  });
+
   it('retains native invalid-date failures for unchecked callers', () => {
     expect(() => shiftObservabilityDate('invalid', 1)).toThrow(RangeError);
     expect(() => formatObservabilityReportingDate(new Date('invalid'))).toThrow(RangeError);
