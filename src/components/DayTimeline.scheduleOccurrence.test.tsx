@@ -1,6 +1,7 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import type { ScheduleOccurrence } from '../domain/scheduleOccurrence';
+import { createScheduleOccurrenceProjection, type ScheduleOccurrence } from '../domain/scheduleOccurrence';
+import { expandPlansForDate } from '../lib/planRecurrence';
 import type { Plan } from '../types/domain';
 import { DayTimeline } from './DayTimeline';
 
@@ -51,6 +52,40 @@ function occurrence(
 }
 
 describe('DayTimeline schedule occurrence presentation', () => {
+  it.each([
+    ['2026-08-24', '2026年8月24日', false],
+    ['2026-08-25', '2026年8月25日', true],
+  ] as const)('shows the moved timetable plan only on its destination (%s)', (date, dateLabel, destination) => {
+    const weekly = plan({ id: 'a-weekly', date: '2026-08-17', repeat: 'weekly',
+      sourceType: 'timetable', sourceId: 'class-1', sourceDate: '2026-08-17', title: '情報学演習' });
+    const moved = plan({ id: 'z-moved', date: '2026-08-25',
+      sourceType: 'timetable', sourceId: 'class-1', sourceDate: '2026-08-24', title: '情報学演習',
+      startTime: '16:00', endTime: '17:00' });
+    const ordinary = plan({ date });
+    const allPlans = [weekly, moved, ordinary];
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<DayTimeline dateLabel={dateLabel}
+        plans={expandPlansForDate(allPlans, date)} monthEvents={[]}
+        scheduleOccurrences={createScheduleOccurrenceProjection({
+          ownerId: 'user-1', startDate: date, endDate: date, plans: allPlans,
+        }).occurrences}
+        actuals={[]} onSelectEntry={vi.fn()} onPreviousDay={vi.fn()} onNextDay={vi.fn()} onPrint={vi.fn()} />);
+    });
+    const text = JSON.stringify(renderer.toJSON());
+    expect(text).toContain('通常予定');
+    if (!destination) {
+      expect(text).not.toContain('情報学演習');
+      return;
+    }
+    const timetableBlocks = renderer.root.findAll(
+      node => node.type === 'button' && node.props['aria-label']?.startsWith('情報学演習、'),
+    );
+    expect(timetableBlocks).toHaveLength(1);
+    expect(timetableBlocks[0].props['aria-label']).toContain('16:00から17:00');
+    expect(timetableBlocks[0].props['data-schedule-occurrence-id']).toBe('timetable:class-1:2026-08-24');
+  });
+
   it('keeps timed plans in the hourly grid and moves all-day plans to the top strip', () => {
     const timedPlan = plan();
     const allDayPlan = plan({
