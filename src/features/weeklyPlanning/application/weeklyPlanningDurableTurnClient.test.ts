@@ -95,6 +95,37 @@ describe('durable browser turn transport', () => {
     const h = harness(); await expect(executeDurableWeeklyTurn(h.receipt, { ports: h.ports, isCurrent: () => false })).rejects.toThrow();
     expect(h.fetch).not.toHaveBeenCalled();
   });
+  it('does not dispatch a turn replaced while its token is pending', async () => {
+    const h = harness();
+    let current = true;
+    let releaseToken!: (value: string) => void;
+    h.ports.token = vi.fn(() => new Promise<string>(resolve => { releaseToken = resolve; }));
+    h.fetch.mockResolvedValueOnce(h.response('completed'));
+    const done = executeDurableWeeklyTurn(h.receipt, { ports: h.ports, isCurrent: () => current })
+      .then(() => 'reply', (error: Error) => error.message);
+    expect(h.ports.token).toHaveBeenCalledOnce();
+    expect(h.fetch).not.toHaveBeenCalled();
+    current = false;
+    releaseToken('synthetic-token');
+    const result = await done;
+    expect(h.fetch.mock.calls.map(([, options]) => options?.method)).toEqual([]);
+    expect(result).toBe('会話が切り替わったため、古い返信の反映を止めました。');
+  });
+  it('retains the in-flight status read on a resume-only request when the conversation changes', async () => {
+    const h = harness();
+    let current = true;
+    let releaseToken!: (value: string) => void;
+    h.ports.token = vi.fn(() => new Promise<string>(resolve => { releaseToken = resolve; }));
+    h.fetch.mockResolvedValueOnce(h.response('completed'));
+    const result = executeDurableWeeklyTurn(h.receipt, { ports: h.ports, resumeOnly: true, isCurrent: () => current });
+    expect(h.ports.token).toHaveBeenCalledOnce();
+    expect(h.fetch).not.toHaveBeenCalled();
+    current = false;
+    releaseToken('synthetic-token');
+    await expect(result).resolves.toEqual(h.completed);
+    expect(h.fetch.mock.calls.map(([, options]) => options?.method)).toEqual(['GET']);
+    expect(h.fetch.mock.calls[0][1]?.body).toBeUndefined();
+  });
   it('ends on rejected acceptance, unknown state or malformed completion without polling', async () => {
     for (const response of [Response.json({}, { status: 409 }), Response.json({}, { status: 429 }),
       Response.json({}, { status: 422 }), harness().response('unknown'), harness().response('completed', { result: null })]) {
