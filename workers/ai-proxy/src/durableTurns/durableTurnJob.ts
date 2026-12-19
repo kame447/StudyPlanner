@@ -59,7 +59,8 @@ export interface DurableTurnRecord {
 }
 
 export interface DurableTurnStorage {
-  read(): Promise<DurableTurnRecord | undefined>;
+  /** The status view omits the original input and dispatch journal. */
+  read(view?: 'execution' | 'status'): Promise<DurableTurnRecord | undefined>;
   /** A complete snapshot is committed atomically. A thrown write may already have committed. */
   write(record: DurableTurnRecord, alarmAt?: number): Promise<void>;
   alarmAt(timestamp: number): Promise<void>;
@@ -128,7 +129,7 @@ export class DurableTurnJob {
       try { return await work(); } catch (error) { throw new StorageFailure(error); }
     };
     this.storage = {
-      read: () => guarded(() => storage.read()),
+      read: (view) => guarded(() => storage.read(view)),
       write: (record, alarmAt) => guarded(() => storage.write(record, alarmAt)),
       alarmAt: (timestamp) => guarded(() => storage.alarmAt(timestamp)),
       remove: () => guarded(() => storage.remove()),
@@ -210,7 +211,7 @@ export class DurableTurnJob {
   }
 
   async status(scope: Pick<DurableTurnIdentity, 'ownerId' | 'conversationId' | 'requestId'>): Promise<DurableTurnResult | null> {
-    const record = await this.storage.read();
+    const record = await this.storage.read('status');
     if (!record || !sameScope(record.identity, scope) || record.identity.requestId !== scope.requestId) return null;
     if (record.expiresAt <= this.now() && record.status !== 'expired') {
       await this.expire(record.identity.requestId);
