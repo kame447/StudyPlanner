@@ -1,7 +1,7 @@
 import { todayIsoDate } from '../lib/date';
 import type { Actual, MonthEvent, Plan } from '../types/domain';
 import type { PlannerRepository } from './repositoryContracts';
-import { studyHistoryFingerprint, type StudyHistoryHint } from './studyStreakRepository';
+import { studyHistoryFingerprint } from './studyStreakRepository';
 
 type Metadata = { fromCache?: boolean; hasPendingWrites?: boolean } | undefined;
 type Slice = 'plans' | 'actuals' | 'monthEvents';
@@ -54,11 +54,12 @@ export function createConfirmedStudyHistory(clock = todayIsoDate) {
         confirmedDay[slice] = clock();
       };
     },
-    read(userId: string, hint: StudyHistoryHint, today: string) {
+    read(userId: string, hintFingerprint: string, today: string) {
       if (owner !== userId || mutations > 0 || !marker || !plans || !actuals || !monthEvents
         || confirmedDay.plans !== today || confirmedDay.actuals !== today || confirmedDay.monthEvents !== today) return null;
       const history = { userId, plans, actuals, monthEvents, historyComplete: true as const };
-      return studyHistoryFingerprint(history) === studyHistoryFingerprint(hint) ? history : null;
+      // Compare independently confirmed rows with the exact fingerprint already computed for this read.
+      return studyHistoryFingerprint(history) === hintFingerprint ? history : null;
     },
     async duringMutation<T>(userId: string, work: () => Promise<T>): Promise<T> {
       invalidate(userId);

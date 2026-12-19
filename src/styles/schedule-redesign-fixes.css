@@ -420,9 +420,6 @@
 }
 
 /* Bottom navigation: inactive Home remains visible on the schedule surface. */
-.schedule-bottom-nav.home-bottom-nav {
-  width: min(100%, 508px);
-}
 
 .schedule-bottom-nav.home-bottom-nav button,
 .schedule-bottom-nav.home-bottom-nav button:first-child {
@@ -435,8 +432,6 @@
 
 .schedule-bottom-nav.home-bottom-nav button svg {
   display: block;
-  width: var(--home-nav-icon-size);
-  height: var(--home-nav-icon-size);
   opacity: 1;
   fill: none;
 }
@@ -489,10 +484,6 @@
   .schedule-view-tabs button {
     padding-inline: 6px;
     font-size: 0.72rem;
-  }
-
-  .schedule-bottom-nav.home-bottom-nav {
-    width: 100%;
   }
 
   .schedule-add-fab.daily-add-fab {
@@ -595,7 +586,6 @@
   }
 
   .schedule-bottom-nav.home-bottom-nav {
-    width: min(96vw, 1040px);
     max-width: 1040px;
   }
 

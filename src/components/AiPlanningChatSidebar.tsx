@@ -17,17 +17,6 @@ interface AiPlanningChatSidebarProps {
   onClose: () => void;
 }
 
-function formatUpdatedAt(timestamp: string): string {
-  const date = new Date(timestamp);
-  if (!Number.isFinite(date.getTime())) return '';
-  return new Intl.DateTimeFormat('ja-JP', {
-    month: 'numeric',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
-}
-
 export function AiPlanningChatSidebar({
   open,
   chats,
@@ -45,6 +34,20 @@ export function AiPlanningChatSidebar({
   useEffect(() => { if (!open) setIsResetConfirmOpen(false); }, [open]);
 
   if (!open) return null;
+
+  // Reuse only during this render to preserve the current host timezone.
+  let formatter: Intl.DateTimeFormat | undefined;
+  function formatUpdatedAt(timestamp: string): string {
+    const date = new Date(timestamp);
+    if (!Number.isFinite(date.getTime())) return '';
+    formatter ??= new Intl.DateTimeFormat('ja-JP', {
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return formatter.format(date);
+  }
 
   function closeDrawer() {
     setIsResetConfirmOpen(false);

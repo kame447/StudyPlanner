@@ -21,8 +21,11 @@ export function useSettingsNavigation() {
   const returnFocus = useRef<HTMLElement | null>(null);
   const returnScroll = useRef<{ x: number; y: number } | null>(null);
 
-  const rememberOrigin = useCallback(() => {
-    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+  const rememberOrigin = useCallback((opener?: HTMLButtonElement) => {
+    // Safari pointer clicks need not focus buttons; remember the explicit opener
+    // without focusing it or blurring the previously active element on entry.
+    if (opener) returnFocus.current = opener;
+    else if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
       returnFocus.current = document.activeElement;
     }
     returnScroll.current = { x: window.scrollX, y: window.scrollY };
@@ -48,9 +51,9 @@ export function useSettingsNavigation() {
     returnScroll.current = null;
   }, [isOpen]);
 
-  const open = useCallback(() => {
+  const open = useCallback((opener?: HTMLButtonElement) => {
     if (openRef.current) return;
-    rememberOrigin();
+    rememberOrigin(opener);
     window.history.pushState({ ...window.history.state, [SETTINGS_HISTORY_KEY]: true }, '');
     openRef.current = true;
     setIsOpen(true);

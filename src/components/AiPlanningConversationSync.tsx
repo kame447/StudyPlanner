@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import type { ConversationSyncUi } from '../features/weeklyPlanning/application/weeklyPlanningConversationSyncContract';
-import './AiPlanningConversationSync.css';
 
 export function AiPlanningConversationSync({ sync }: { sync?: ConversationSyncUi }) {
   const [acting, setActing] = useState(false);
@@ -14,12 +13,12 @@ export function AiPlanningConversationSync({ sync }: { sync?: ConversationSyncUi
     finally { setActing(false); }
   };
   if (sync.status === 'checking' || sync.status === 'disabled') return (
-    <div className="ai-planning-sync" data-sync-state={sync.status}>
+    <div className="settings-row ai-planning-sync" data-sync-state={sync.status}>
       <span>{sync.status === 'checking' ? '端末間同期を準備しています' : 'この環境では端末間同期を利用できません'}</span>
     </div>
   );
   if (sync.status === 'paused') return (
-    <div className="ai-planning-sync" data-sync-state="paused" aria-live="polite">
+    <div className="settings-row ai-planning-sync" data-sync-state="paused" aria-live="polite">
       <span>この端末の同期は停止中</span>
       <button type="button" disabled={acting} onClick={() => void run(sync.enable)}>この端末の同期を再開</button>
       <details>
@@ -32,7 +31,7 @@ export function AiPlanningConversationSync({ sync }: { sync?: ConversationSyncUi
   const status = sync.status === 'synced' ? '同期済み' : sync.status === 'pending' ? '同期待ち'
     : sync.status === 'loading' ? '会話を復元しています' : sync.status === 'offline' ? 'オフライン'
     : sync.status === 'locked' ? '別タブで使用中' : sync.status === 'conflict' ? '会話の更新が重なりました' : '同期を確認してください';
-  return <div className="ai-planning-sync" data-sync-state={sync.status} aria-live="polite">
+  return <div className="settings-row ai-planning-sync" data-sync-state={sync.status} aria-live="polite">
     <span>{status}</span>
     {sync.message || actionError ? <p role={sync.status === 'error' || actionError ? 'alert' : undefined}>{actionError || sync.message}</p> : null}
     {sync.status === 'conflict' ? <div role="region" aria-label="会話の同期競合">

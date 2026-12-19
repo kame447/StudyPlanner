@@ -20,8 +20,21 @@ export function presentWeeklyPlanningVNextQuestion(
   };
   const { graph } = state;
   const resolver = createVNextLineageResolver(graph);
-  const factOf = (factId: string) => graph.workloads.find((workload) => workload.id === resolver.leafOf(factId));
   const title = graph.tasks.find((task) => task.id === (resolver.leafOf(question.taskId) ?? question.taskId))?.title ?? '';
+  let directText: string | null = null;
+  if (question.code === 'invalid_commitment_interval') {
+    directText = `「${title}」は何時から何時までですか？`;
+  } else if (question.code === 'missing_schedulable_work') {
+    directText = `「${title}」は、どれくらいやりますか？（時間や量）`;
+  } else if (question.code === 'missing_effort_estimate' && question.forWork) {
+    directText = `「${title}」の${question.forWork.amount}は、全部で何分くらいかかりそうですか？`;
+  }
+  if (directText !== null && question.options.length === 0) return { text: directText, optionLabels: {} };
+
+  const factOf = (factId: string) => {
+    const leaf = resolver.leafOf(factId);
+    return graph.workloads.find((workload) => workload.id === leaf);
+  };
   const owner = computeVNextWorkUnits(graph, state.workRelations).find((candidate) => candidate.ownerKey === question.ownerKey);
   const unitOfWork = (lineageId: string) => owner?.units.find((unit) => unit.workLineageId === lineageId);
   const amountOf = (lineageId: string) => {
@@ -46,12 +59,8 @@ export function presentWeeklyPlanningVNextQuestion(
   const choices = question.options.length ? `（${question.options.map((option) => optionLabels[option.optionId]).join(' / ')}）` : '';
 
   let text: string;
-  if (question.code === 'invalid_commitment_interval') {
-    text = `「${title}」は何時から何時までですか？`;
-  } else if (question.code === 'missing_schedulable_work') {
-    text = `「${title}」は、どれくらいやりますか？（時間や量）`;
-  } else if (question.code === 'missing_effort_estimate' && question.forWork) {
-    text = `「${title}」の${question.forWork.amount}は、全部で何分くらいかかりそうですか？`;
+  if (directText !== null) {
+    text = directText;
   } else if (issue) {
     text = `「${title}」の残りの量が、全体${issue.totalAmount}${remainingUnit}と終わった${issue.totalAmount - issue.derivedAmount}${remainingUnit}`
       + `から計算した${issue.derivedAmount}${remainingUnit}と合いません（残りは${issue.statedAmount}${remainingUnit}と伺いました）。どちらに合わせますか？${choices}`;

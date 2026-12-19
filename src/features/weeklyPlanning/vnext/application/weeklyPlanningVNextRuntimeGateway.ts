@@ -80,12 +80,16 @@ export function createWeeklyPlanningVNextRuntimeGateway(params: {
           && operation.previewId === shown.previewId && operation.previewStateRevision === shown.graphRevision));
         // Fixed once per turn into the one payload that local and durable execution both read; the typed scope keys are
         // the checkpoint's active task titles and the UI-selected starter target, never parsed from the user's words.
-        const state = checkpoint?.vnext.state;
-        const activeFacts = new Set(state?.graph.factLifecycles.filter(entry => entry.status === 'active').map(entry => entry.factId));
         const records = params.userContextRecords?.(input.userId, clock.currentDate) ?? null;
-        const confirmedUserContext = records ? selectVNextConfirmedUserContext({ ownerId: input.userId, records,
-          relevantScopeKeys: vnextRelevantScopeKeys([...(state?.graph.tasks ?? []).filter(task => activeFacts.has(task.id)).map(task => task.title),
-            input.selectedStarterTarget?.label]) }) : null;
+        let confirmedUserContext: VNextConfirmedUserContext | null = null;
+        // No candidates means no scope can affect the payload; avoid walking the graph in that case.
+        if (records?.length) {
+          const state = checkpoint?.vnext.state;
+          const activeFacts = new Set(state?.graph.factLifecycles.filter(entry => entry.status === 'active').map(entry => entry.factId));
+          confirmedUserContext = selectVNextConfirmedUserContext({ ownerId: input.userId, records,
+            relevantScopeKeys: vnextRelevantScopeKeys([...(state?.graph.tasks ?? []).filter(task => activeFacts.has(task.id)).map(task => task.title),
+              input.selectedStarterTarget?.label]) });
+        }
         return buildWeeklyPlanningVNextTurnPayload(input, before, params.session.legacyV5Checkpoint.read(),
           clock, params.savingActualRecordIds?.() ?? new Set(), allowReplan, confirmedUserContext);
       };

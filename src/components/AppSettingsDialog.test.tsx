@@ -158,3 +158,30 @@ describe('standalone readable settings', () => {
     expect(JSON.stringify(renderer.toJSON())).toContain('別の計画にも役立つ目標');
   });
 });
+
+
+it('places sync management in a named settings card and offers retry, pause and resume via existing callbacks', async () => {
+  const focusSync = vi.fn();
+  const scrollSync = vi.fn();
+  const retry = vi.fn(async () => undefined);
+  const pause = vi.fn(async () => undefined);
+  const enable = vi.fn(async () => undefined);
+  const sync = { status: 'synced' as const, message: '', unpersisted: false, remoteDeleted: false,
+    localText: '', remoteText: '', retry, pause, enable, resolve: vi.fn(async () => undefined) };
+  act(() => { renderer = create(<AppSettingsDialog {...props} focusConversationSync conversationSync={sync} />, {
+    createNodeMock: () => ({ focus, querySelector: () => ({ focus: focusSync, scrollIntoView: scrollSync }), scrollTop: 0 }),
+  }); });
+  const heading = renderer.root.findByProps({ id: 'settings-conversation-sync-heading' });
+  expect(heading.children.join('')).toBe('AI会話の同期');
+  expect(heading.props.tabIndex).toBe(-1);
+  expect(focusSync).toHaveBeenCalledOnce();
+  expect(scrollSync).toHaveBeenCalledOnce();
+  await act(async () => button('会話を更新').props.onClick());
+  await act(async () => button('この端末の同期を停止').props.onClick());
+  expect(retry).toHaveBeenCalledOnce();
+  expect(pause).toHaveBeenCalledOnce();
+  act(() => renderer.update(<AppSettingsDialog {...props} focusConversationSync conversationSync={{ ...sync, status: 'paused' }} />));
+  await act(async () => button('この端末の同期を再開').props.onClick());
+  expect(enable).toHaveBeenCalledOnce();
+  expect(focusSync).toHaveBeenCalledOnce();
+});

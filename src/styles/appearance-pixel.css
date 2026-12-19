@@ -108,11 +108,11 @@ html[data-appearance='pixel'] :is(.home-schedule-row, .home-schedule-add-row, .h
 
 /* Controls and task rows keep their dimensions and semantic states.
    Pinned task colors stay owned by the original pinned-state rules. */
-html[data-appearance='pixel'] :is(button, .home-nav-active-circle, .user-avatar, .home-time-dot, .todo-view-item) {
+html[data-appearance='pixel'] :is(button, .primary-nav-accent-plate, .user-avatar, .home-time-dot, .todo-view-item) {
   border-radius: 0 !important;
 }
 html[data-appearance='pixel'] :is(
-  .home-start-button, .primary-button, .home-nav-active-circle,
+  .home-start-button, .primary-button, .primary-nav-accent-plate,
   .bookshelf-add-material-fab, .schedule-add-fab, .home-add-toggle, .ai-planning-send-button,
   .schedule-view-tabs button.active, .bookshelf-category-chips button.active,
   .settings-segments button[aria-pressed='true']

@@ -119,3 +119,76 @@ it('closes the confirmation once the records are saved and offers nothing again'
   expect(dialogs()).toHaveLength(0);
   expect(rows()).toEqual([]);
 });
+
+it('gives the actual-only confirmation the same keyboard ownership as the plan preview', () => {
+  act(() => renderer?.unmount());
+  let active: FakeElement;
+  class FakeElement {
+    children: FakeElement[] = [];
+    isConnected = true;
+    focus() { active = this; }
+    getClientRects() { return [{}]; }
+    getAttribute() { return null; }
+    contains(target: unknown) { return target === this || this.children.includes(target as FakeElement); }
+    querySelectorAll() { return this.children; }
+  }
+  const launcher = new FakeElement();
+  const pageBody = new FakeElement();
+  const confirmation = new FakeElement();
+  const first = new FakeElement();
+  const last = new FakeElement();
+  confirmation.children = [first, last];
+  active = launcher;
+  const listeners = new Set<(event: KeyboardEvent) => void>();
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
+  vi.stubGlobal('HTMLElement', FakeElement);
+  vi.stubGlobal('document', { body: pageBody, get activeElement() { return active; } });
+  vi.stubGlobal('window', {
+    matchMedia: () => ({ matches: true }),
+    addEventListener: (type: string, listener: (event: KeyboardEvent) => void) => { if (type === 'keydown') listeners.add(listener); },
+    removeEventListener: (type: string, listener: (event: KeyboardEvent) => void) => { if (type === 'keydown') listeners.delete(listener); },
+    requestAnimationFrame: (callback: FrameRequestCallback) => { frames.set(++nextFrame, callback); return nextFrame; },
+    cancelAnimationFrame: (id: number) => frames.delete(id),
+  });
+  act(() => {
+    renderer = create(<Harness />, { createNodeMock: ({ type, props }) =>
+      type === 'section' && props['aria-label'] === '仮実績の確認' ? confirmation : null,
+    });
+  });
+  openConfirmation();
+  expect(dialogs()).toHaveLength(1);
+  expect(active === confirmation).toBe(true);
+  expect(listeners.size).toBe(1);
+  function press(key: string, shiftKey = false) {
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+    const event = { key, shiftKey, preventDefault, stopPropagation, currentTarget: confirmation };
+    act(() => {
+      dialogs()[0].props.onKeyDown?.(event);
+      if (!stopPropagation.mock.calls.length) {
+        [...listeners].forEach((listener) => listener(event as unknown as KeyboardEvent));
+      }
+    });
+    expect(preventDefault).toHaveBeenCalledOnce();
+  }
+  press('Tab');
+  expect(active).toBe(first);
+  press('Tab');
+  expect(active).toBe(last);
+  press('Tab');
+  expect(active).toBe(first);
+  press('Tab', true);
+  expect(active).toBe(last);
+  press('Tab', true);
+  expect(active).toBe(first);
+  press('Tab', true);
+  expect(active).toBe(last);
+  press('Escape');
+  expect(dialogs()).toHaveLength(0);
+  expect(listeners.size).toBe(0);
+  pageBody.focus();
+  frames.forEach((frame) => frame(0));
+  expect(active).toBe(launcher);
+  expect(approveActualRecords).not.toHaveBeenCalled();
+});

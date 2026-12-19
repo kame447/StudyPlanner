@@ -53,6 +53,17 @@ describe('settings screen history', () => {
     expect(b.window.scrollTo).toHaveBeenCalledWith(7, 340);
   });
 
+  it('restores an explicit pointer opener even when Safari kept focus elsewhere', () => {
+    const b = browser(); mount();
+    const opener = { isConnected: true, focus: vi.fn() } as unknown as HTMLButtonElement;
+    act(() => current.open(opener));
+    expect(opener.focus).not.toHaveBeenCalled();
+    expect(b.focus).not.toHaveBeenCalled();
+    b.pop(0);
+    expect(opener.focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(b.focus).not.toHaveBeenCalled();
+  });
+
   it('handles native Back/Forward, then replaces the forward entry on a new open', () => {
     const b = browser(); mount();
     act(() => current.open()); b.pop(0); b.pop(1);

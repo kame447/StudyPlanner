@@ -109,7 +109,9 @@
   --home-nav-icon-size: 25px;
   --home-nav-label-size: 0.66rem;
   --home-nav-active-size: 40px;
-  --home-nav-active-icon-size: 22px;
+  --primary-nav-selected-glyph-scale: 1.26;
+  --primary-nav-active-track: 1.75fr;
+  --primary-nav-selected-glyph-lift: -4px;
   width: min(508px, 100%);
   height: calc(var(--primary-nav-height) + env(safe-area-inset-bottom, 0px));
   padding: 7px 8px env(safe-area-inset-bottom, 0px);
@@ -138,7 +140,7 @@
 /* Schedule's legacy zero minimum must not shrink a shared nav button below
  * its unwrapped label. Match the intrinsic minimum used on every other page. */
 .primary-bottom-nav.schedule-bottom-nav.home-bottom-nav button {
-  min-width: auto;
+  min-width: 44px;
 }
 
 .primary-bottom-nav button:first-child:not(.active) {
@@ -149,13 +151,61 @@
   color: var(--accent);
 }
 
-.primary-bottom-nav .home-nav-active-circle {
-  width: var(--home-nav-active-size);
-  height: var(--home-nav-active-size);
-  margin-top: -16px;
+.primary-bottom-nav .primary-nav-icon-slot {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 94%;
+  height: var(--home-nav-icon-size);
+}
+
+/* The plate follows the real tab's transform, within the active grid cell.
+   Inactive plates fade without becoming separate destinations. */
+.primary-bottom-nav button {
+  min-width: 44px;
+  --primary-nav-selection-ease: cubic-bezier(0.30, 0.18, 0.40, 1);
+  --primary-nav-selection-time: var(--motion-duration-slow);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.primary-bottom-nav .primary-nav-icon-slot > svg {
+  position: relative;
+  z-index: 1;
+  transform: translateY(0) scale(1);
+  transition: transform var(--primary-nav-selection-time) var(--primary-nav-selection-ease);
+}
+
+.primary-bottom-nav button.active .primary-nav-icon-slot > svg {
+  transform:
+    translateY(calc(var(--primary-nav-selected-glyph-lift) * var(--motion-spatial)))
+    scale(calc(1 + (var(--primary-nav-selected-glyph-scale) - 1) * var(--motion-spatial)));
+}
+
+.primary-bottom-nav .primary-nav-accent-plate {
+  position: absolute;
+  pointer-events: none;
+  width: 100%;
+  height: calc(var(--home-nav-active-size) - 7px);
+  left: 50%;
+  top: 50%;
+  margin-top: 0;
+  transform: translate(-50%, calc(-50% + var(--primary-nav-selected-glyph-lift) * var(--motion-spatial)));
+  opacity: 0;
+  border-radius: 11px;
   background: var(--accent);
   color: #fff;
-  box-shadow: 0 7px 18px var(--accent-shadow);
+  transition: opacity var(--primary-nav-selection-time) var(--primary-nav-selection-ease);
+}
+
+.primary-bottom-nav button.active .primary-nav-accent-plate {
+  /* The white outline needs an opaque background on the very first frame.
+     Expand the incoming plate at full contrast; only the departing plate fades. */
+  opacity: 1;
+  transition-property: none;
+}
+
+:root:is([data-motion='reduced'], [data-motion='off']) .primary-bottom-nav {
+  --primary-nav-active-track: 1fr;
 }
 
 .primary-bottom-nav svg,
@@ -170,10 +220,10 @@
   white-space: nowrap;
 }
 
-.primary-bottom-nav .home-nav-active-circle svg,
-.primary-bottom-nav.schedule-bottom-nav.home-bottom-nav .home-nav-active-circle svg {
-  width: var(--home-nav-active-icon-size);
-  height: var(--home-nav-active-icon-size);
+/* Narrower visual proportion on wide rows, still proportional to the
+   owning cell so reversing an interrupted resize has no cap-induced jump. */
+@media (min-width: 700px) {
+  .primary-bottom-nav .primary-nav-icon-slot { width: 62%; }
 }
 
 /* Keep the workspace chrome on the same viewport grid as Home. */
@@ -240,16 +290,13 @@
     --home-nav-icon-size: 23px;
     --home-nav-label-size: 0.62rem;
     --home-nav-active-size: 37px;
-    --home-nav-active-icon-size: 20px;
+
+
     padding-top: 6px;
   }
 
   .primary-bottom-nav.schedule-bottom-nav.home-bottom-nav {
     padding-top: 6px;
-  }
-
-  .primary-bottom-nav .home-nav-active-circle {
-    margin-top: -14px;
   }
 }
 
@@ -279,7 +326,8 @@
     --home-nav-icon-size: 31px;
     --home-nav-label-size: 0.78rem;
     --home-nav-active-size: 49px;
-    --home-nav-active-icon-size: 27px;
+
+
   }
 }
 

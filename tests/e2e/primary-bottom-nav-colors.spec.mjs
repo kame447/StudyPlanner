@@ -21,14 +21,14 @@ async function seedAuthenticatedUser(page) {
   });
 }
 
-async function expectActiveNavColorContract(page, label) {
+async function expectActiveNavColorContract(page, label, glyph = 'rgb(255, 255, 255)') {
   const metrics = await page.evaluate((expectedLabel) => {
     const nav = document.querySelector('.primary-bottom-nav');
     const buttons = Array.from(nav?.querySelectorAll('button') ?? []);
     const activeButton = buttons.find((button) => button.classList.contains('active'));
     const inactiveButton = buttons.find((button) => !button.classList.contains('active'));
-    const circle = activeButton?.querySelector('.home-nav-active-circle');
-    const icon = circle?.querySelector('svg');
+    const circle = activeButton?.querySelector('.primary-nav-accent-plate');
+    const icon = activeButton?.querySelector('.primary-nav-icon-slot > svg');
     const activeLabel = activeButton?.querySelector('span:last-child');
     const inactiveIcon = inactiveButton?.querySelector('svg');
 
@@ -61,9 +61,9 @@ async function expectActiveNavColorContract(page, label) {
   expect(metrics.activeText).toBe(label);
   expect(metrics.activeColor).toBe(metrics.circleBackground);
   expect(metrics.labelColor).toBe(metrics.activeColor);
-  expect(metrics.circleColor).toBe('rgb(255, 255, 255)');
-  expect(metrics.iconColor).toBe('rgb(255, 255, 255)');
-  expect(metrics.iconStroke).toBe('rgb(255, 255, 255)');
+  expect(metrics.circleColor).toBe(glyph);
+  expect(metrics.iconColor).toBe(glyph);
+  expect(metrics.iconStroke).toBe(glyph);
   expect(metrics.iconFill).toBe('none');
   expect(metrics.inactiveColor).not.toBe(metrics.activeColor);
   expect(metrics.inactiveIconStroke).toBe(metrics.inactiveColor);
@@ -84,4 +84,32 @@ test('Home, Bookshelf and Timetable use green active chrome with a white outline
   await page.locator('.primary-bottom-nav button').filter({ hasText: '時間割' }).click();
   await expect(page.locator('.timetable-view')).toBeVisible();
   await expectActiveNavColorContract(page, '時間割');
+});
+
+test('the plate follows a dark Sakura palette with the same active and inactive color contract', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await seedAuthenticatedUser(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('study-planner-theme-mode', 'dark');
+    localStorage.setItem('study-planner-theme-palette', 'sakura');
+  });
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect.poll(() => page.locator('html').evaluate(root => getComputedStyle(root).getPropertyValue('--accent').trim())).toBe('#ef94ba');
+  await expect(page.locator('.primary-bottom-nav')).toBeVisible();
+  await expectActiveNavColorContract(page, 'ホーム', 'rgb(20, 36, 42)');
+  await page.getByRole('navigation', { name: '主要ナビゲーション' }).getByRole('button', { name: '予定', exact: true }).click();
+  await expect(page.locator('.schedule-main')).toBeVisible();
+  await expectActiveNavColorContract(page, '予定', 'rgb(20, 36, 42)');
+});
+
+test('pixel appearance keeps the inline plate squared while the selected glyph remains outlined', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await seedAuthenticatedUser(page);
+  await page.addInitScript(() => localStorage.setItem('study-planner-appearance', 'pixel'));
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-appearance', 'pixel');
+  const active = page.locator('.primary-bottom-nav button[aria-current="page"]');
+  await expect(active.locator('.primary-nav-accent-plate')).toHaveCSS('border-radius', '0px');
+  await expect(active.locator('svg')).toHaveCSS('fill', 'none');
 });
