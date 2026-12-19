@@ -58,6 +58,37 @@ describe('SQLite Durable Object turn field storage', () => {
     expect(await job.status(base.identity)).toStrictEqual({ identity: base.identity, expiresAt: 100, status: 'completed', result: '完成した返信' });
     expect(get.mock.calls).toEqual([[['turn:meta', 'turn:output']]]);
   });
+  it('expires a stored reply when the status read itself crosses the retention boundary', async () => {
+    const completed: DurableTurnRecord = { ...base, status: 'completed', result: 'synthetic final reply' };
+    let data = new Map(Object.entries(encodeDurableTurnRecord(completed)));
+    data.set('other', 'keep');
+    let alarm: number | undefined;
+    const get = vi.fn(async (keys: string[]) => new Map(keys.filter(key => data.has(key)).map(key => [key, data.get(key)!])));
+    const transaction = vi.fn(async (work: (tx: unknown) => Promise<void>) => {
+      const pending = new Map(data);
+      let nextAlarm = alarm;
+      await work({
+        delete: async (keys: string[]) => keys.forEach(key => pending.delete(key)),
+        put: async (values: Record<string, string>) => Object.entries(values).forEach(([key, value]) => pending.set(key, value)),
+        setAlarm: async (timestamp: number) => { nextAlarm = timestamp; },
+      });
+      data = pending;
+      alarm = nextAlarm;
+    });
+    const job = new DurableTurnJob(createDurableTurnStorage({ get, transaction } as unknown as DurableObjectStorage), () => completed.expiresAt);
+
+    const expired = { identity: completed.identity, expiresAt: completed.expiresAt, status: 'expired' };
+    expect(await job.status(completed.identity)).toStrictEqual(expired);
+    expect([...data.keys()].sort()).toEqual(['other', 'turn:meta']);
+    expect(data.get('other')).toBe('keep');
+    expect(alarm).toBe(completed.expiresAt + DURABLE_TURN_LIMITS.expiredRecordRetentionMs);
+    const statusReads = get.mock.calls.map(([keys]) => keys);
+    expect(statusReads[0]).toEqual(['turn:meta', 'turn:output']);
+    expect(statusReads.at(-1)).toEqual(['turn:meta', 'turn:output']);
+
+    expect(await job.status(completed.identity)).toStrictEqual(expired);
+    expect(transaction).toHaveBeenCalledOnce();
+  });
   it('removes only its own turn keys', async () => {
     const data = new Map<string, string>([['turn:meta', '{}'], ['turn:input', 'x'], ['turn:dispatch:0', '{}'], ['other', 'keep']]);
     const storage = { delete: async (keys: string[]) => keys.forEach((key) => data.delete(key)) } as unknown as DurableObjectStorage;
