@@ -401,7 +401,7 @@ export function WeekView({
     setDragVisual(null);
   }
 
-  useTimelineDragCancellation(clearDragSession);
+  useTimelineDragCancellation(clearDragSession, swipeNavigation.onTouchCancel);
 
   useEffect(() => {
     if (dragSessionRef.current?.sourceElement.isConnected === false) clearDragSession();
