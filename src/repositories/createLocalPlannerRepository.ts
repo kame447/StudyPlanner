@@ -37,5 +37,22 @@ export function createLocalPlannerRepository(
       ),
     });
   }
+  coordinated.applyTimetableNormalizationIfCurrent = (mutation, expected) =>
+    runWithStorageAccess(storage, async () => {
+      const owner = mutation.userId;
+      const [scheduleTemplates, timetableTerms, timetablePeriods] = await Promise.all([
+        repository.getScheduleTemplates(owner),
+        repository.getTimetableTerms(owner),
+        repository.getTimetablePeriods(owner),
+      ]);
+      if (JSON.stringify(scheduleTemplates) !== JSON.stringify(expected.scheduleTemplates)
+        || JSON.stringify(timetableTerms) !== JSON.stringify(expected.timetableTerms)
+        || JSON.stringify(timetablePeriods) !== JSON.stringify(expected.timetablePeriods)) {
+        return { scheduleTemplates, timetableTerms, timetablePeriods };
+      }
+      // Use the inner repository; re-entering the facade would wait on this queue.
+      await repository.applyTimetableMutation(mutation);
+      return null;
+    });
   return coordinated;
 }
