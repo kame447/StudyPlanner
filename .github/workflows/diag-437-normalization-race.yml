@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
@@ -21,16 +21,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 7eb78a9550111d64b755d2df55028652b20b3b79
-          test "$(git rev-parse HEAD:src/hooks/usePlannerDataState.timetableReadRecovery.test.tsx)" = 5039098d83ede1c712cc31039f0e53a62ec798a0
+          test "$(git rev-parse HEAD^)" = 012f7348bb0790eb31556f17660b74d6eb67cc57
+          test "$(git rev-parse HEAD^^)" = 7eb78a9550111d64b755d2df55028652b20b3b79
+          test "$(git rev-parse HEAD:src/hooks/usePlannerDataState.timetableReadRecovery.test.tsx)" = 4d3187996bac0dc76c4da37bd3ee12fef69a9a4d
           test "$(git rev-parse HEAD:package-lock.json)" = ff1bd005cbaf33fae0f688dcced19211b74897cd
-          test "$(git diff --name-only HEAD^ HEAD | wc -l)" -eq 2
+          test "$(git diff --name-only HEAD^ HEAD | wc -l)" -eq 5
       - name: Install locked test dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Run one in-memory regression test
+      - name: Run three in-memory timetable cases
         env:
           CI: '1'
-        run: ./node_modules/.bin/vitest run src/hooks/usePlannerDataState.timetableReadRecovery.test.tsx --testNamePattern 'preserves a newer class title across a non-empty legacy timetable normalization' --maxWorkers=1 --reporter=verbose --reporter=junit --outputFile.junit="$RUNNER_TEMP/issue437.xml"
+        run: ./node_modules/.bin/vitest run src/hooks/usePlannerDataState.timetableReadRecovery.test.tsx --testNamePattern 'preserves a newer class title across a non-empty legacy timetable normalization|normalizes a non-empty legacy timetable with no intervening save|class persistence after an accepted full read is repaired, not suppressed' --maxWorkers=1 --reporter=verbose --reporter=junit --outputFile.junit="$RUNNER_TEMP/issue437.xml"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

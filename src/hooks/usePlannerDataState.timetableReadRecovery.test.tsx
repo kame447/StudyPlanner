@@ -99,6 +99,31 @@ it('preserves a newer class title across a non-empty legacy timetable normalizat
   }
 });
 
+it('normalizes a non-empty legacy timetable with no intervening save', async () => {
+  const { repository } = createLocalFixture();
+  const legacyTemplate = { ...template, termId: 'legacy-first' };
+  const legacyTerm = { id: 'legacy-first', userId: 'owner', year: 2026, kind: 'firstHalf' as const,
+    label: 'Legacy first half', startDate: '2026-04-01', endDate: '2026-09-30',
+    isActive: true, createdAt: STAMP, updatedAt: STAMP };
+  await repository.upsertTimetableTerm(legacyTerm);
+  await repository.upsertScheduleTemplate(legacyTemplate);
+  boundary.repository = { ...repository };
+  const expected = normalizePlannerTimetableData('owner', {
+    scheduleTemplates: [legacyTemplate], timetableTerms: [legacyTerm], timetablePeriods: [],
+  }, STAMP);
+  expect(expected.mutation.templateUpserts).toHaveLength(1);
+  const termId = expected.mutation.templateUpserts[0].termId;
+  expect(termId).not.toBe(legacyTerm.id);
+
+  await act(async () => { renderer = create(<Harness />); });
+  await act(async () => { await state.loadPlannerData('owner'); });
+  const durable = await repository.getScheduleTemplates('owner');
+  expect(durable).toMatchObject([{ id: legacyTemplate.id, userId: 'owner', title: 'Old class', termId }]);
+  expect((await repository.getTimetableTerms('owner')).map(term => term.id)).not.toContain(legacyTerm.id);
+  expect((await repository.getTimetableTerms('owner')).map(term => term.id)).toContain(termId);
+  expect(state.scheduleTemplates).toEqual(durable);
+});
+
 const operations = ['class-save', 'class-delete', 'term-activate', 'term-delete', 'term-clear', 'period-save', 'period-delete'] as const;
 type Operation = typeof operations[number];
 async function mountAll() {
