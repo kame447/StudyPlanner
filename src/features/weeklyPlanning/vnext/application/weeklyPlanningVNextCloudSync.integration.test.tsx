@@ -337,6 +337,39 @@ describe('VNext actual application with shared conversation storage', () => {
     expect(a.server.writes).toBe(1);
     expect(ref.current!.state.messages.map(row => row.content)).toContain('英語を30分');
   });
+  it.each(['absent', 'failed'] as const)('keeps a first-use replica local when paused during consent retry (%s)', async outcome => {
+    const a = device();
+    let completeRead!: (value: boolean) => void;
+    let failRead!: (error: Error) => void;
+    const check = new Promise<boolean>((resolve, reject) => { completeRead = resolve; failRead = reject; });
+    const consent = vi.spyOn(a.server.remote, 'consent')
+      .mockRejectedValueOnce(new Error('synthetic first consent read failed'))
+      .mockReturnValueOnce(check);
+    const enable = vi.spyOn(a.server.remote, 'enable');
+    const ref = await mount(a);
+    expect(ref.current!.conversationSync?.status).toBe('error');
+    let retry!: Promise<void>;
+    try {
+      await act(async () => {
+        retry = ref.current!.conversationSync!.retry();
+        await vi.waitFor(() => expect(consent).toHaveBeenCalledTimes(2));
+      });
+      await act(async () => { await ref.current!.conversationSync!.pause(); });
+    } finally {
+      if (outcome === 'absent') completeRead(false);
+      else failRead(new Error('synthetic second consent read failed'));
+      await act(async () => { await retry; });
+    }
+    expect(ref.current!.conversationSync?.status).toBe('paused');
+    expect(enable).not.toHaveBeenCalled();
+    await act(async () => { expect((await ref.current!.submitTurn('数学を60分')).accepted).toBe(true); });
+    expect(a.server.writes).toBe(0);
+    expect(a.savedPlan).not.toHaveBeenCalled(); expect(a.savedActuals).not.toHaveBeenCalled();
+    await act(async () => { await ref.current!.conversationSync!.enable(); });
+    await waitSynced(ref);
+    expect(enable).toHaveBeenCalledTimes(1);
+  });
+
   it('restores the active future-week conversation rather than an older empty week after paused reload', async () => {
     const a = device(); const first = await mount(a); await waitSynced(first);
     const initialChatId = first.current!.chat.index.activeChatId;
