@@ -338,6 +338,8 @@ test('the moving destination handles an immediate trusted tap on its visible con
   }
   await page.evaluate(() => {
     window.__earlyBookClick = null;
+    // Save the first failed sample per gate; no new layout/hit-test reads or polling.
+    window.__earlyBookWaitSamples = {};
     document.addEventListener('click', event => {
       const item = event.target.closest?.('.bookshelf-empty-dashboard button');
       if (!item) return;
@@ -352,12 +354,36 @@ test('the moving destination handles an immediate trusted tap on its visible con
   const point = await page.waitForFunction(() => {
     const button = document.querySelector('.bookshelf-empty-dashboard button');
     const live = button?.closest('main[data-primary-slide-live]');
-    if (!live) return false;
+    const samples = (window.__earlyBookWaitSamples ??= {});
+    if (!live) {
+      samples[button ? 'noLiveMain' : 'noButton'] ??= { translate: null, inViewport: null, hit: null };
+      return false;
+    }
     const translate = getComputedStyle(live).translate;
     const r = button.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
-    if (!(Number.parseFloat(translate) > 7) || x >= innerWidth - 12 || y >= innerHeight - 74) return false;
-    return button.contains(document.elementFromPoint(x,y)) ? {x,y} : false;
-  }, null, { polling: 'raf', timeout: 1700 }).then(h => h.jsonValue());
+    const offset = Number.parseFloat(translate);
+    if (!(offset > 7)) {
+      const numeric = Number.isFinite(offset);
+      samples[numeric ? 'offsetTooSmall' : 'noNumericOffset'] ??= {
+        translate: numeric ? offset : null, inViewport: null, hit: null,
+      };
+      return false;
+    }
+    if (x >= innerWidth - 12 || y >= innerHeight - 74) {
+      samples.outsideViewport ??= { translate: offset, inViewport: false, hit: null };
+      return false;
+    }
+    const hit = button.contains(document.elementFromPoint(x,y));
+    if (!hit) samples.otherHitTarget ??= { translate: offset, inViewport: true, hit: false };
+    return hit ? {x,y} : false;
+  }, null, { polling: 'raf', timeout: 1700 }).then(h => h.jsonValue(), async error => {
+    // Diagnostics are optional and run only after the original wait has failed.
+    await test.step('Attach failed early-tap predicate samples', async () => {
+      const samples = await page.evaluate(() => window.__earlyBookWaitSamples);
+      await testInfo.attach('early-tap-wait-samples.json', { body: Buffer.from(JSON.stringify(samples)), contentType: 'application/json' });
+    }, { timeout: 250 }).catch(() => {});
+    throw error;
+  });
   await page.touchscreen.tap(point.x, point.y);
   const click = await page.evaluate(() => window.__earlyBookClick);
   await testInfo.attach('trusted-in-flight-tool.json', { body: Buffer.from(JSON.stringify(click)), contentType:'application/json' });
