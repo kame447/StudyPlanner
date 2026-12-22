@@ -717,10 +717,37 @@ async function reachMaterialControl(control, testInfo, name, observing = false) 
   await expect(control).toBeFocused();
 }
 
+const longMaterialPreferences = page => page.evaluate(() =>
+  JSON.parse(localStorage.getItem('studyplanner:material-detail:v1:bookshelf-e2e-user:bookshelf-e2e-material')));
+
+async function cancelLongMaterialEdit(page, editor, percent, testInfo, name) {
+  const original = await longMaterialPreferences(page);
+  const first = editor.getByLabel('章・節の名前 1', { exact: true });
+  await first.fill(`破棄する章 ${percent}`);
+  await expect(first).toHaveValue(`破棄する章 ${percent}`);
+  await reachMaterialControl(editor.getByRole('button', { name: 'キャンセル', exact: true }), testInfo, `material-cancel-${name}`);
+  await page.keyboard.press('Enter');
+  await expect(editor).toHaveCount(0);
+  const afterCancel = await longMaterialPreferences(page);
+  expect(afterCancel).toEqual(original);
+  expect(afterCancel.structureItems).toHaveLength(24);
+  return original;
+}
+
+async function reopenLongMaterialEditorAfterFullReload(page) {
+  await openBookshelf(page);
+  await page.locator('.bookshelf-featured-card').filter({ hasText: longMaterialName }).click();
+  await page.getByRole('button', { name: '教材メニューを開く' }).click();
+  await page.getByRole('button', { name: '目次を編集', exact: true }).click();
+  await expect(page.getByLabel('章・節の名前 1', { exact: true })).toHaveValue(`${longMaterialName}1`);
+  await expect(page.getByLabel('章・節の名前 24', { exact: true })).toHaveValue(`${longMaterialName}24`);
+}
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 1080 }, { width: 1280, height: 600 }, { width: 390, height: 844 }]) {
   test.describe(`material long text ${viewport.width}x${viewport.height}`, () => {
     test.use({ viewport, screen: viewport, contextOptions: { reducedMotion: 'reduce' } });
     for (const percent of [100, 200]) {
+      const splitCancelReload = viewport.width === 1920 && viewport.height === 1080 && percent === 100;
       for (const contract of ['detail-cancel', 'save-reload']) {
         const purpose = contract === 'detail-cancel'
           ? 'keeps full detail text and cancels unsaved chapter edits'
@@ -782,22 +809,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 108
           await expect(editor.locator('.bookshelf-modal-title-row p')).toHaveText(longMaterialName);
           await captureMaterialText(editor.locator('.bookshelf-modal-title-row p'), '.bookshelf-structure-editor', testInfo, `material-editor-title-${name}`);
           if (contract === 'detail-cancel') {
-            const original = await page.evaluate(() => JSON.parse(localStorage.getItem('studyplanner:material-detail:v1:bookshelf-e2e-user:bookshelf-e2e-material')));
-            const first = editor.getByLabel('章・節の名前 1', { exact: true });
-            await first.fill(`破棄する章 ${percent}`);
-            await expect(first).toHaveValue(`破棄する章 ${percent}`);
-            await reachMaterialControl(editor.getByRole('button', { name: 'キャンセル', exact: true }), testInfo, `material-cancel-${name}`);
-            await page.keyboard.press('Enter');
-            await expect(editor).toHaveCount(0);
-            const afterCancel = await page.evaluate(() => JSON.parse(localStorage.getItem('studyplanner:material-detail:v1:bookshelf-e2e-user:bookshelf-e2e-material')));
-            expect(afterCancel).toEqual(original);
-            expect(afterCancel.structureItems).toHaveLength(24);
-            await openBookshelf(page);
-            await page.locator('.bookshelf-featured-card').filter({ hasText: longMaterialName }).click();
-            await page.getByRole('button', { name: '教材メニューを開く' }).click();
-            await page.getByRole('button', { name: '目次を編集', exact: true }).click();
-            await expect(page.getByLabel('章・節の名前 1', { exact: true })).toHaveValue(`${longMaterialName}1`);
-            await expect(page.getByLabel('章・節の名前 24', { exact: true })).toHaveValue(`${longMaterialName}24`);
+            await cancelLongMaterialEdit(page, editor, percent, testInfo, name);
+            if (!splitCancelReload || testInfo.project.name !== 'webkit-mobile') {
+              await reopenLongMaterialEditorAfterFullReload(page);
+            }
           } else {
             const last = editor.getByLabel('章・節の名前 24', { exact: true });
             await reachMaterialControl(last, testInfo, `material-last-field-${name}`);
@@ -812,6 +827,42 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 108
             await detail.getByRole('button', { name: '編集', exact: true }).click();
             await expect(editor.getByLabel('章・節の名前 24', { exact: true })).toHaveValue(`保存した章 ${percent}`);
           }
+        });
+      }
+      if (splitCancelReload) {
+        // The persistence journey performs a real cancel. Seeding a clean post-cancel
+        // record would miss a stale draft written by the application during navigation.
+        test(`keeps all chapter edits discarded after full reload at ${percent}%`, async ({ page }, testInfo) => {
+          test.skip(testInfo.project.name !== 'webkit-mobile', 'This split covers the mobile WebKit cancel/reload timeout only.');
+          await seedBookshelf(page, {
+            name: longMaterialName, subject: longMaterialSubject, activity: longMaterialActivity,
+          });
+          await openBookshelf(page);
+          await page.locator('.bookshelf-featured-card').filter({ hasText: longMaterialName }).click();
+          const detail = page.locator('.bookshelf-detail-page');
+          await page.evaluate(percent => { document.documentElement.style.fontSize = `${percent}%`; }, percent);
+          for (const label of ['学習記録', '予定', '目次']) {
+            await detail.getByRole('button', { name: label, exact: true }).click();
+          }
+          await detail.getByRole('button', { name: '編集', exact: true }).click();
+          const editor = page.locator('.bookshelf-structure-editor');
+          const fields = () => editor.locator('.bookshelf-structure-edit-row input, .bookshelf-settings-group input[type="checkbox"]')
+            .evaluateAll(inputs => inputs.map(input => input.type === 'checkbox' ? input.checked : input.value));
+          await expect(editor.getByLabel('章・節の名前 1', { exact: true })).toHaveValue(`${longMaterialName}1`);
+          await expect(editor.locator('.bookshelf-structure-edit-row')).toHaveCount(24);
+          const originalFields = await fields();
+          // Preserve the fixture's once-only guard, and fail if it ever reseeds on reload.
+          await page.evaluate(() => {
+            const marker = 'bookshelf-surface-seeded';
+            if (localStorage.getItem(marker) !== 'true') throw new Error('Initial bookshelf fixture missing');
+            localStorage.setItem(marker, 'cancel-reload-checkpoint');
+          });
+          const name = `${viewport.width}x${viewport.height}-${percent}`;
+          const original = await cancelLongMaterialEdit(page, editor, percent, testInfo, name);
+          await reopenLongMaterialEditorAfterFullReload(page);
+          expect(await page.evaluate(() => localStorage.getItem('bookshelf-surface-seeded'))).toBe('cancel-reload-checkpoint');
+          expect(await longMaterialPreferences(page)).toEqual(original);
+          expect(await fields()).toEqual(originalFields);
         });
       }
       // The reload half is its own journey: it starts from the record the save half stores
