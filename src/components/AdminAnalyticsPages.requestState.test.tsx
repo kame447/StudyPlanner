@@ -147,3 +147,30 @@ for (const { name, Page, service, fixture } of [
     });
   });
 }
+
+it.each([
+  { requestCount: 2, costMicros: 0, unknownCount: 2, expected: '未算出2件' },
+  { requestCount: 2, costMicros: 0, unknownCount: 1, expected: '$0.00 + 未算出1件' },
+  { requestCount: 2, costMicros: 0, unknownCount: 0, expected: '$0.00' },
+  { requestCount: 2, costMicros: 1_250_000, unknownCount: 1, expected: '$1.25 + 未算出1件' },
+])('separates uncalculated AI costs from recorded zero ($unknownCount/$requestCount, $costMicros μUSD)', async ({
+  requestCount, costMicros, unknownCount, expected,
+}) => {
+  const fixture = aiFixture(requestCount);
+  const aggregate = { ...fixture.total, estimatedCostMicros: costMicros, estimatedCostUnknownCount: unknownCount };
+  await act(async () => { renderer = create(<AdminAiApiPage />); });
+  await act(async () => {
+    requests[0].resolve({
+      ...fixture,
+      total: aggregate,
+      byModel: [{ key: 'synthetic-model', aggregate, latencyP50Ms: null, latencyP95Ms: null }],
+    });
+  });
+
+  const costCard = cards().find((card) => (
+    card.findAllByType('span').some((span) => span.children.includes('推定費用'))
+  ));
+  expect(costCard?.findByType('strong').children.join('')).toBe(expected);
+  const costCells = renderer!.root.findAllByProps({ 'data-label': '推定費用' });
+  expect(costCells.map((cell) => cell.children.join(''))).toEqual([expected]);
+});

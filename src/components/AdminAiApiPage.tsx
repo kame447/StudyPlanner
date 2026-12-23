@@ -40,13 +40,18 @@ function formatTokens(value: number, unknownCount: number): string {
   return formatNumber(value);
 }
 
-function formatCost(value: number, unknownCount: number): string {
+function formatCost({
+  estimatedCostMicros: value, estimatedCostUnknownCount: unknownCount, requestCount,
+}: ObservabilityAiDimensionSummary['aggregate']): string {
+  const unknown = unknownCount > 0 ? `未算出${formatNumber(unknownCount)}件` : '';
+  if (unknown && unknownCount === requestCount) return unknown;
+
   const formatted = new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
     maximumFractionDigits: 4,
   }).format(value / 1_000_000);
-  return unknownCount > 0 ? `${formatted} + 未算出${formatNumber(unknownCount)}件` : formatted;
+  return unknown ? `${formatted} + ${unknown}` : formatted;
 }
 
 function formatCostMicros(value: number | null): string {
@@ -158,7 +163,7 @@ function DimensionTable({ title, description, rows }: {
                   <td data-label="失敗内訳">{failureBreakdown(row)}</td>
                   <td data-label="p50">{formatLatency(row.latencyP50Ms)}</td>
                   <td data-label="p95">{formatLatency(row.latencyP95Ms)}</td>
-                  <td data-label="推定費用">{formatCost(row.aggregate.estimatedCostMicros, row.aggregate.estimatedCostUnknownCount)}</td>
+                  <td data-label="推定費用">{formatCost(row.aggregate)}</td>
                 </tr>
               ))}
             </tbody>
@@ -264,7 +269,7 @@ export function AdminAiApiPage() {
             <Metric icon={<Sparkles size={19} />} label="成功率" value={successRate(data.total.successCount, data.total.requestCount)} note={`${formatNumber(data.total.successCount)}件成功`} />
             <Metric icon={<Cpu size={19} />} label="総token" value={formatTokens(data.total.totalTokens, data.total.totalTokensUnknownCount)} note="providerが返したusageのみ" />
             <Metric icon={<Clock3 size={19} />} label="p95 latency" value={formatLatency(data.latencyP95Ms)} note={`p50 ${formatLatency(data.latencyP50Ms)}`} />
-            <Metric icon={<CircleDollarSign size={19} />} label="推定費用" value={formatCost(data.total.estimatedCostMicros, data.total.estimatedCostUnknownCount)} note="pricing未定義は未算出のまま" />
+            <Metric icon={<CircleDollarSign size={19} />} label="推定費用" value={formatCost(data.total)} note="pricing未定義は未算出のまま" />
           </section>
 
           <section className="admin-section-card panel">
