@@ -485,9 +485,11 @@ export async function submitWeeklyPlanningVNextExperimentalTurn(params: {
     if (recordOnly) {
       const { changed, alreadySaved, removedCount } = applied;
       const reply = vnextStudyRecordReply({ alreadySaved, changed, removedCount, all: nextRecords, question, restDays: applied.restDays });
+      // A successfully interpreted record-only turn ends a consecutive failure streak.
+      const { failureRecovery: _previousFailure, ...recordCheckpoint } = withoutStudyRecords(read.checkpoint);
       const raw = serializeWeeklyPlanningVNextSessionCheckpoint({
         ownerId: scope.ownerId, weekStartDate: scope.weekStartDate, conversationId: scope.conversationId,
-        vnext: { ...withoutStudyRecords(read.checkpoint), ...studyRecordFields(nextRecords, nextRecordQuestion),
+        vnext: { ...recordCheckpoint, ...studyRecordFields(nextRecords, nextRecordQuestion),
           messages: [...read.checkpoint.messages, { role: 'user' as const, content: params.userText },
             { role: 'assistant' as const, content: reply }].slice(-VNEXT_RECENT_MESSAGE_LIMIT) },
         savedAt: ports.now(),
