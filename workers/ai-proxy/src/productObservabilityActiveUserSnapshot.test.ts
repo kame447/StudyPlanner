@@ -464,6 +464,31 @@ describe('ProductObservabilityActiveUserSnapshotService', () => {
     )).toBe(false);
   });
 
+  it('resumes mixed flags ordered by actor ID, not by the complete encoded lines', async () => {
+    const firestore = new MemorySnapshotFirestore();
+    const [first] = seedCompleteAccumulator(firestore, 0);
+    first.actorFlags = [
+      'actor-00000000:4',
+      'actor-00000000-:6',
+      'actor-AAAAAAAA:7',
+      'actor-aaaaaaaa:0',
+    ].join('\n');
+
+    await expect(service(firestore).runBatch([TODAY_SOURCE])).resolves.toMatchObject({ published: true });
+    expect(firestore.documents.get('observability_active_user_windows/production:2026-08-28'))
+      .toMatchObject({ today: 1, last7Days: 2, last30Days: 3 });
+  });
+
+  it('rejects noncanonical order even when the complete encoded lines are sorted', async () => {
+    const firestore = new MemorySnapshotFirestore();
+    const [first] = seedCompleteAccumulator(firestore, 0);
+    first.actorFlags = 'actor-00000000-:6\nactor-00000000:4';
+
+    await expect(service(firestore).runBatch([TODAY_SOURCE]))
+      .rejects.toThrow('active_user_snapshot_accumulator_invalid');
+    expect(firestore.transactionSequence).toBe(0);
+  });
+
   it('keeps a near-limit publish below 10 MiB and rejects an oversized publish first', async () => {
     const nearLimitFirestore = new MemorySnapshotFirestore();
     const nearLimitDocuments = seedCompleteAccumulator(nearLimitFirestore, 43_000);

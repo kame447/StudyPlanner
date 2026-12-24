@@ -5,16 +5,19 @@ import { useWeeklyPlanningPersonalization } from '../features/weeklyPlanning/per
 import { useMotionPreference } from '../hooks/useMotionPreference';
 import { MOTION_PREFERENCE_OPTIONS } from '../lib/motionPreference';
 import type { Appearance } from '../lib/appearance';
-import { FONT_PRESET_OPTIONS, FONT_PRESET_SAMPLE_TEXT, loadAllWebFontStylesheets, type FontPreset } from '../lib/fontPreset';
+import { FONT_PRESET_OPTIONS, FONT_PRESET_SAMPLE_TEXT, loadAllWebFontStylesheets, isWebFontPreset, type FontPreset, type WebFontPreset } from '../lib/fontPreset';
 import { THEME_PALETTE_OPTIONS, type ThemeMode, type ThemePalette } from '../lib/themePalette';
 import { DEFAULT_HOME_SCENE_PREFERENCES, HOME_SCENE_STYLE_OPTIONS, type HomeScenePreferences, type HomeSceneStyle } from '../lib/homeScenePreferences';
 import { HomeScene } from './home/HomeScene';
 import { LazyLoadBoundary } from './LazyLoadBoundary';
+import { AiPlanningConversationSync } from './AiPlanningConversationSync';
+import type { ConversationSyncUi } from '../features/weeklyPlanning/application/weeklyPlanningConversationSyncContract';
 
 // Loaded when the settings screen shows it: the entry chunk is at its size budget, and this row is rarely opened.
 const DefaultStudyModeSetting = lazy(() => import('./DefaultStudyModeSetting').then(module => ({ default: module.DefaultStudyModeSetting })));
 
 export interface AppSettingsGeneralProps {
+  conversationSync?: ConversationSyncUi;
   progressPreferences?: StudyProgressPreferences;
   onChangeProgressPreferences?: (preferences: StudyProgressPreferences) => void;
   progressPreferencesError?: string | null;
@@ -49,6 +52,7 @@ function SettingsGroup({ title, children }: { title: string; children: ReactNode
 }
 
 export function AppSettingsGeneral({
+  conversationSync,
   progressPreferences = DEFAULT_STUDY_PROGRESS_PREFERENCES, onChangeProgressPreferences, progressPreferencesError,
   appearance = 'standard', onChangeAppearance, appearanceError,
   homeScenePreferences = DEFAULT_HOME_SCENE_PREFERENCES,
@@ -59,17 +63,20 @@ export function AppSettingsGeneral({
   fontPreset = 'system', onChangeFontPreset, fontError,
 }: AppSettingsGeneralProps) {
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [fontOpen, setFontOpen] = useState(false);
+  const [fontPreview, setFontPreview] = useState<{ retry?: WebFontPreset } | null>(null);
+  const fontOpen = fontPreview !== null;
   const [fontPreviewFailed, setFontPreviewFailed] = useState(false);
   const selectedFont = FONT_PRESET_OPTIONS.find(option => option.id === fontPreset) ?? FONT_PRESET_OPTIONS[0];
   useEffect(() => {
-    if (!fontOpen) return;
+    if (!fontPreview) return;
     let active = true;
-    setFontPreviewFailed(false);
-    // Comparison samples are the explicit request for every candidate face.
-    loadAllWebFontStylesheets().catch(() => { if (active) setFontPreviewFailed(true); });
+    if (!fontPreview.retry) setFontPreviewFailed(false);
+    loadAllWebFontStylesheets(fontPreview.retry).then(
+      () => { if (active) setFontPreviewFailed(false); },
+      () => { if (active) setFontPreviewFailed(true); },
+    );
     return () => { active = false; };
-  }, [fontOpen]);
+  }, [fontPreview]);
   const { weekStartsOn, setWeekStartsOn, resetProfile, saving: preferenceSaving, error: preferenceError } = useWeeklyPlanningPersonalization();
   const selectedPalette = THEME_PALETTE_OPTIONS.find(option => option.id === themePalette) ?? THEME_PALETTE_OPTIONS[0];
   const motion = useMotionPreference();
@@ -121,7 +128,7 @@ export function AppSettingsGeneral({
       {themeError ? <p className="settings-inline-error settings-group-note" role="alert">{themeError}</p> : null}
       {onChangeFontPreset ? <div className="settings-disclosure-row">
         <button className="settings-row settings-row-button" type="button" aria-expanded={fontOpen}
-          aria-controls="settings-font-options" onClick={() => setFontOpen(value => !value)}>
+          aria-controls="settings-font-options" onClick={() => setFontPreview(value => value ? null : {})}>
           <span className="settings-field-label"><Type aria-hidden="true" size={21} />フォント</span>
           <span className="settings-row-value">{selectedFont.label}
             {fontOpen ? <ChevronDown aria-hidden="true" size={20} /> : <ChevronRight aria-hidden="true" size={20} />}
@@ -131,7 +138,10 @@ export function AppSettingsGeneral({
           <div className="font-preset-grid" role="group" aria-label="フォント">
             {FONT_PRESET_OPTIONS.map(option => <button key={option.id} type="button"
               className={fontPreset === option.id ? 'theme-palette-button font-preset-button active' : 'theme-palette-button font-preset-button'}
-              data-font-option={option.id} aria-pressed={fontPreset === option.id} onClick={() => onChangeFontPreset(option.id)}>
+              data-font-option={option.id} aria-pressed={fontPreset === option.id} onClick={() => {
+                onChangeFontPreset(option.id);
+                if (isWebFontPreset(option.id)) setFontPreview({ retry: option.id });
+              }}>
               <span className="theme-palette-copy"><strong className="font-preset-name">{option.label}</strong></span>
               <span className="font-preset-sample" data-font-sample={option.id} aria-hidden="true">{FONT_PRESET_SAMPLE_TEXT}</span>
             </button>)}
@@ -233,6 +243,15 @@ export function AppSettingsGeneral({
       {preferenceSaving ? <p className="settings-group-note" role="status">学習設定を保存しています…</p> : null}
       {preferenceError ? <p className="settings-inline-error settings-group-note" role="alert">{preferenceError}</p> : null}
     </SettingsGroup>
+
+    {conversationSync ? (
+      <section className="settings-group" aria-labelledby="settings-conversation-sync-heading">
+        <h2 className="settings-group-title" id="settings-conversation-sync-heading" tabIndex={-1}>AI会話の同期</h2>
+        <div className="settings-group-card">
+          <AiPlanningConversationSync sync={conversationSync} />
+        </div>
+      </section>
+    ) : null}
 
     <SettingsGroup title="AIについて">
       <div className="settings-row">

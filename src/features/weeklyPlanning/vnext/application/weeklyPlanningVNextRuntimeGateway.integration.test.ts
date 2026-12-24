@@ -24,6 +24,7 @@ import { createInitialPlanningIntakeState, createWeeklyPlanningStableV5DialogueR
 import type { WeeklyPlanningVNextInterpretation, WeeklyPlanningVNextInterpreter } from '../weeklyPlanningVNextInterpretationContract';
 import type { VNextAddFact, VNextTurnDelta } from '../weeklyPlanningVNextTypes';
 import { createWeeklyPlanningVNextProviderInterpreter } from '../semantic/weeklyPlanningVNextProvider';
+import * as confirmedContext from '../weeklyPlanningVNextConfirmedUserContext';
 import { createWeeklyPlanningVNextFocusedInterpreter } from './weeklyPlanningVNextFocusedInterpreter';
 import { createWeeklyPlanningVNextLocalSession } from './weeklyPlanningVNextLocalSession';
 import { buildWeeklyPlanningVNextTurnPayload, createWeeklyPlanningVNextRuntimeGateway } from './weeklyPlanningVNextRuntimeGateway';
@@ -1645,10 +1646,23 @@ describe('confirmed stored memory reaches only the generic interpreter (#294)', 
   });
 
   it.each([['unreadable memory', () => null], ['no stored memory', () => []]])('runs the same turn without the channel for %s', async (_name, records) => {
-    const h = harness({ userContextRecords: records });
-    expect(await h.submit('数学は残り30分。予定案にして')).toMatchObject({ accepted: true });
-    expect(userBodies(h.requests).some(body => body.includes('confirmedUserContext'))).toBe(false);
-    expect(h.getState().previewCandidates?.length).toBeGreaterThan(0);
+    const scope = vi.spyOn(confirmedContext, 'vnextRelevantScopeKeys');
+    const select = vi.spyOn(confirmedContext, 'selectVNextConfirmedUserContext');
+    try {
+      const h = harness({ userContextRecords: records });
+      expect(await h.submit('数学は残り30分。予定案にして')).toMatchObject({ accepted: true });
+      expect(userBodies(h.requests).some(body => body.includes('confirmedUserContext'))).toBe(false);
+      expect(h.getState().previewCandidates?.length).toBeGreaterThan(0);
+      expect(h.local.checkpoint.read()).not.toBeNull();
+      expect(await h.submit('それは火曜にやりたい')).toMatchObject({ accepted: true });
+      expect(userBodies(h.requests).length).toBeGreaterThanOrEqual(2);
+      expect(userBodies(h.requests).some(body => body.includes('confirmedUserContext'))).toBe(false);
+      expect(scope).not.toHaveBeenCalled();
+      expect(select).not.toHaveBeenCalled();
+    } finally {
+      select.mockRestore();
+      scope.mockRestore();
+    }
   });
 
   it('uses only typed scope keys: a scoped memory joins once the checkpoint has a task of that name', async () => {

@@ -179,6 +179,27 @@ describe('Stable V5 placement engine adversarial integration', () => {
     expect(result.candidates.map((candidate) => candidate.date)).toEqual(WEEK.slice(0, 3));
   });
 
+  it('keeps global start and ordered partial slots for independent tasks', () => {
+    const taskIds = ['task-a', 'task-b', 'task-too-long'];
+    const value = twoDayInput([item(taskIds[0], 15), item(taskIds[1], 15), item(taskIds[2], 45)]);
+    value.horizon.endDate = WEEK[0];
+    value.availabilityWindows = value.availabilityWindows.slice(0, 1);
+    const result = scheduleWeeklyPlanningStableV5Preview({
+      input: value,
+      graph: placementGraph(taskIds),
+      notBefore: { date: WEEK[0], time: '09:15' },
+      breakMinutes: 0,
+      retainPartialCandidates: true,
+    });
+
+    expect(result.status).toBe('insufficient_capacity');
+    expect(result.unscheduledWorkItemIds).toEqual(['item-task-too-long']);
+    expect(placedSchedule(result)).toEqual([
+      { taskId: 'task-a', date: WEEK[0], startTime: '09:15', endTime: '09:30', durationMinutes: 15 },
+      { taskId: 'task-b', date: WEEK[0], startTime: '09:30', endTime: '09:45', durationMinutes: 15 },
+    ]);
+  });
+
   it('enforces actual chronology for depends_on when the predecessor is fixed late in the week', () => {
     const value = input([item('task-b')]);
     value.fixedTaskReservations = [{

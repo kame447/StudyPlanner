@@ -1,6 +1,5 @@
 import {
   getDefaultMaterialDetailPreferences,
-  isRecordForMaterial,
   type MaterialDetailPreferences,
   type MaterialStructureItem,
 } from './bookshelfMaterialDetails';
@@ -45,6 +44,23 @@ export function selectFrequentBookshelfMaterials({
   actuals: readonly Actual[];
   preferencesByMaterialId: ReadonlyMap<string, MaterialDetailPreferences>;
 }): StudyMaterial[] {
+  const countsById = new Map<string, number>();
+  const legacyCountsByName = new Map<string, number>();
+  let countedActuals = false;
+  const countFor = (material: StudyMaterial): number => {
+    if (!countedActuals) {
+      for (const actual of actuals) {
+        // As in isRecordForMaterial, an explicit ID never falls back to a name.
+        const { materialId } = actual;
+        const key = materialId || actual.materialName?.trim();
+        if (!key) continue;
+        const counts = materialId ? countsById : legacyCountsByName;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+      countedActuals = true;
+    }
+    return (countsById.get(material.id) ?? 0) + (legacyCountsByName.get(material.name) ?? 0);
+  };
   return materials
     .slice()
     .sort((left, right) => {
@@ -56,8 +72,8 @@ export function selectFrequentBookshelfMaterials({
         return leftPreferences.favorite ? -1 : 1;
       }
 
-      const leftCount = actuals.filter((actual) => isRecordForMaterial(actual, left)).length;
-      const rightCount = actuals.filter((actual) => isRecordForMaterial(actual, right)).length;
+      const leftCount = countFor(left);
+      const rightCount = countFor(right);
       return rightCount - leftCount || right.updatedAt.localeCompare(left.updatedAt);
     })
     .slice(0, 3);

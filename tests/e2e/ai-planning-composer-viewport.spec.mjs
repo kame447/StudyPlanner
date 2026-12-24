@@ -237,7 +237,12 @@ test.describe('AI conversation stays readable with a reduced visual viewport', (
         await input.fill('別のアプリから戻っても下書きを保持');
         await input.evaluate(element => element.blur());
         await expect.poll(async () => (await readLayout(page)).endGap).toBeLessThanOrEqual(2);
-        if (!followsEnd) await scrollConversationToStart(page, conversation, { browserName, isMobile });
+        if (!followsEnd) {
+          // Exercise viewport restoration on a real, readable conversation,
+          // not a midpoint that has not moved onto the screen yet.
+          await expect(page.locator('html')).not.toHaveAttribute('data-primary-page-slide', /.+/);
+          await scrollConversationToStart(page, conversation, { browserName, isMobile });
+        }
         const before = await readLayout(page);
 
         for (let cycle = 0; cycle < 2; cycle += 1) {

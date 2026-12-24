@@ -1,5 +1,5 @@
 import type { MonthEventEditRequest } from '../domain/recurringMonthEvent';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useDataChangeMotion } from '../hooks/useDataChangeMotion';
 import { useExitMotion } from '../hooks/useExitMotion';
@@ -65,8 +65,20 @@ export function MonthView({
   const [eventModalDate, setEventModalDate] = useState<string | null>(null);
   const [eventModalInitialEventId, setEventModalInitialEventId] = useState<string | null>(null);
   const [daySheetDate, setDaySheetDate] = useState<string | null>(null);
+  const daySheetKeyboardLauncher = useRef<HTMLButtonElement | null>(null);
+  const skipDaySheetKeyboardRestore = useRef(false);
+  const keyboardEditorDay = useRef<string | null>(null);
+  const pendingEditorFocusReturn = useRef<string | null>(null);
   const { isExiting: isEventModalClosing, requestExit: requestCloseMonthEventEditor } =
     useExitMotion(() => {
+      pendingEditorFocusReturn.current = null;
+      if (keyboardEditorDay.current && typeof document !== 'undefined') {
+        const active = document.activeElement;
+        if (active === document.body || active?.closest('.month-event-dialog-motion')) {
+          pendingEditorFocusReturn.current = keyboardEditorDay.current;
+        }
+      }
+      keyboardEditorDay.current = null;
       setEventModalDate(null);
       setEventModalInitialEventId(null);
     });
@@ -136,7 +148,19 @@ export function MonthView({
     [grid, gridIndexByDate, onSelectDate],
   );
 
-  function openMonthEventEditor(date: string, initialEventId: string | null = null) {
+  useEffect(() => {
+    if (eventModalDate || !pendingEditorFocusReturn.current) return;
+    const day = pendingEditorFocusReturn.current;
+    pendingEditorFocusReturn.current = null;
+    const cell = cellRefs.current.get(day);
+    if (document.activeElement === document.body && cell?.getClientRects().length) {
+      cell.focus({ preventScroll: true });
+    }
+  }, [eventModalDate]);
+
+  function openMonthEventEditor(date: string, initialEventId: string | null = null, fromKeyboard = false) {
+    skipDaySheetKeyboardRestore.current = true;
+    keyboardEditorDay.current = fromKeyboard ? date : null;
     onSelectDate(date);
     setDaySheetDate(null);
     setEventModalInitialEventId(initialEventId);
@@ -153,7 +177,7 @@ export function MonthView({
     openMonthEventEditor(selectedDate);
   }, [createRequestId, selectedDate]);
 
-  function handleCellClick(date: string) {
+  function handleCellClick(date: string, keyboardLauncher?: HTMLButtonElement) {
     const clickTimestamp = window.performance.now();
 
     if (
@@ -179,6 +203,8 @@ export function MonthView({
     }
 
     pendingCellClickTimeout.current = window.setTimeout(() => {
+      skipDaySheetKeyboardRestore.current = false;
+      daySheetKeyboardLauncher.current = keyboardLauncher ?? null;
       onSelectDate(date);
       setDaySheetDate(date);
       pendingCellClickTimeout.current = null;
@@ -242,15 +268,18 @@ export function MonthView({
     };
   }, [daySheetDate, eventModalDate, moveSelectionByKeyboard, selectedDate]);
 
-  useEffect(() => {
+  // A pending single click belongs to the displayed month. Retire it before
+  // the browser can run its callback after a newer month has committed.
+  useLayoutEffect(() => {
     return () => {
       if (pendingCellClickTimeout.current !== null) {
         window.clearTimeout(pendingCellClickTimeout.current);
+        pendingCellClickTimeout.current = null;
       }
 
       lastCellClick.current = null;
     };
-  }, []);
+  }, [monthDate]);
 
   return (
     <section ref={viewRef} className="panel schedule-month-view" {...swipeNavigation}>
@@ -278,6 +307,8 @@ export function MonthView({
 
       <MonthDaySheet
         openDate={daySheetDate}
+        keyboardLauncher={daySheetDate ? daySheetKeyboardLauncher.current : null}
+        skipKeyboardRestoreRef={skipDaySheetKeyboardRestore}
         userId={userId}
         plans={plans}
         monthEvents={monthEvents}
@@ -287,8 +318,10 @@ export function MonthView({
         timetableTerm={timetableTerm}
         timetableTerms={timetableTerms}
         onCreate={(date) => openMonthEventEditor(date)}
+        onCreateFromKeyboard={(date) => openMonthEventEditor(date, null, true)}
         onEdit={(event) => openMonthEventEditor(daySheetDate ?? event.date, event.id)}
         onOpenDay={(date) => {
+          skipDaySheetKeyboardRestore.current = true;
           setDaySheetDate(null);
           (onOpenDay ?? onOpenWeek)(date);
         }}
@@ -310,6 +343,7 @@ export function MonthView({
                 onSave={onSaveMonthEvent}
                 onDelete={onDeleteMonthEvent}
                 onClose={requestCloseMonthEventEditor}
+                manageKeyboardFocus={keyboardEditorDay.current === eventModalDate}
               />
             </div>,
             document.body,

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type RefObject } from 'react';
+import { handleExplicitDialogTab, useDialogFocus } from '../hooks/useDialogFocus';
 import { getMonthEventColor, getScheduleOccurrenceColor, scheduleEventColorStyle } from '../lib/scheduleEventColor';
 import { Plus, X } from 'lucide-react';
 import {
@@ -31,6 +32,8 @@ function formatHeading(dateString: string): string {
 
 interface MonthDaySheetProps {
   openDate: string | null;
+  keyboardLauncher?: HTMLButtonElement | null;
+  skipKeyboardRestoreRef?: RefObject<boolean>;
   userId?: string;
   plans?: Plan[];
   monthEvents: MonthEvent[];
@@ -40,6 +43,7 @@ interface MonthDaySheetProps {
   timetableTerm?: TimetableTerm | null;
   timetableTerms?: TimetableTerm[];
   onCreate: (date: string) => void;
+  onCreateFromKeyboard?: (date: string) => void;
   onEdit: (event: MonthEvent) => void;
   onOpenDay?: (date: string) => void;
   onClose: () => void;
@@ -155,6 +159,8 @@ function buildEntries(params: {
 
 export function MonthDaySheet({
   openDate,
+  keyboardLauncher = null,
+  skipKeyboardRestoreRef,
   userId,
   plans = [],
   monthEvents,
@@ -164,6 +170,7 @@ export function MonthDaySheet({
   timetableTerm,
   timetableTerms = [],
   onCreate,
+  onCreateFromKeyboard,
   onEdit,
   onOpenDay,
   onClose,
@@ -223,9 +230,18 @@ export function MonthDaySheet({
     ],
   );
 
+  // The exiting sheet stays mounted for its visual transition, but a newly
+  // opened editor or deliberate focus must take precedence over its controls.
+  const { dialogRef, initialFocusRef } = useDialogFocus<HTMLElement>(
+    Boolean(openDate && renderedDate), onClose,
+    { requireHostOnOpen: true, keyboardLauncher, skipKeyboardRestoreRef },
+  );
+
   if (!renderedDate) return null;
 
   const sheetState = isClosing ? 'is-closing' : 'is-open';
+  const createForDate = (detail?: number) =>
+    (detail === 0 && onCreateFromKeyboard ? onCreateFromKeyboard : onCreate)(renderedDate);
 
   return (
     <div
@@ -234,15 +250,19 @@ export function MonthDaySheet({
       onClick={isClosing ? undefined : onClose}
     >
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         className="month-day-sheet"
         role="dialog"
         aria-modal="true"
         aria-label={`${formatHeading(renderedDate)}の予定`}
+        onKeyDown={openDate ? handleExplicitDialogTab : undefined}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="month-day-sheet-handle" aria-hidden="true" />
         <header className="month-day-sheet-header">
           <button
+            ref={(node) => { initialFocusRef.current = node; }}
             className="month-day-sheet-close"
             onClick={onClose}
             type="button"
@@ -254,7 +274,7 @@ export function MonthDaySheet({
           <h2>{formatHeading(renderedDate)}</h2>
           <button
             className="month-day-sheet-add"
-            onClick={() => onCreate(renderedDate)}
+            onClick={(event) => createForDate(event?.detail)}
             type="button"
             aria-label="予定を追加"
             disabled={isClosing}
@@ -292,7 +312,7 @@ export function MonthDaySheet({
           ) : (
             <button
               className="month-day-sheet-empty"
-              onClick={() => onCreate(renderedDate)}
+              onClick={(event) => createForDate(event?.detail)}
               type="button"
               disabled={isClosing}
             >

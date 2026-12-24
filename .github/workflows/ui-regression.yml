@@ -191,6 +191,25 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # Run the short focus suite once per relevant browser, not once per WebKit shard.
+      # A focus failure must fail its existing project gate, not replace the smoke run.
+      - name: Run keyboard focus regressions
+        if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.spec != '') && (matrix.project == 'chromium-desktop' || (matrix.project == 'webkit-mobile' && matrix.shard == 1)) }}
+        timeout-minutes: 3
+        shell: bash
+        env:
+          UI_PROJECT: ${{ matrix.project }}
+        run: |
+          set -euo pipefail
+          case "$UI_PROJECT" in
+            chromium-desktop) projects=(--project=actual-chromium --project=month-chromium-mobile) ;;
+            webkit-mobile) projects=(--project=actual-webkit-mobile --project=month-webkit-mobile) ;;
+            *) exit 2 ;;
+          esac
+          node tests/e2e/node_modules/@playwright/test/cli.js test \
+            --config=tests/e2e/playwright.focus-regression.config.mjs \
+            --global-timeout=120000 "${projects[@]}"
+
       - name: Upload compact cross-browser diagnostics
         if: always()
         uses: actions/upload-artifact@v7
@@ -199,6 +218,8 @@ jobs:
           path: |
             artifacts/playwright-cross-browser-results.json
             artifacts/playwright-cross-browser-results/**/error-context.md
+            artifacts/playwright-focus-results.json
+            artifacts/playwright-focus-results/**/error-context.md
           if-no-files-found: ignore
           retention-days: 14
 
@@ -207,7 +228,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ github.event_name == 'workflow_dispatch' && inputs.spec != '' && 'ui-targeted-webkit' || 'ui-cross-browser' }}-images-${{ matrix.project }}-${{ github.sha }}${{ matrix.shard && format('-shard-{0}', matrix.shard) || '' }}
-          path: artifacts/playwright-cross-browser-results/**/*.png
+          path: |
+            artifacts/playwright-cross-browser-results/**/*.png
+            artifacts/playwright-focus-results/**/*.png
           if-no-files-found: ignore
           retention-days: 14
 

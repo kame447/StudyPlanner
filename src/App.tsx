@@ -6,6 +6,7 @@ import type { HomeAddEntry } from './components/home/TodayScheduleAddMenu';
 import { HomeDisplayClockProvider } from './components/home/HomeDisplayClockContext';
 import { useStudyStreakNavigation } from './hooks/useStudyStreakNavigation';
 import { useSettingsNavigation } from './hooks/useSettingsNavigation';
+import { usePrimaryPageSlide } from './hooks/usePrimaryPageSlide';
 import { HomeSceneAtmosphereProvider } from './components/home/HomeSceneAtmosphereContext';
 import { useHomeScenePreference } from './hooks/useHomeScenePreference';
 import { RootStartupReadyProvider, useRootStartupReady } from './components/RootStartupReadyContext';
@@ -52,6 +53,7 @@ import type { ViewMode } from './types/domain';
 // Shown once, on a user's first run, so its code loads then: the entry chunk is at its size budget. Its stylesheet stays in the
 // entry stylesheet, because a separate lazy stylesheet gzips worse in total and would break the CSS budget.
 import './styles/first-run-tutorial.css';
+import './styles/primary-page-slide.css';
 // Settings and account deletion open on demand, so their code loads then (the entry chunk is at its size budget). The settings stylesheet
 // stays in the entry stylesheet for the same reason as the tutorial's.
 import './styles/app-settings-page.css';
@@ -114,6 +116,12 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
   const [tutorialCompletedOwner, setTutorialCompletedOwner] = useState<string | null>(null);
   const [tutorialReplayOwner, setTutorialReplayOwner] = useState<string | null>(null);
   const settingsNavigation = useSettingsNavigation();
+  const [focusConversationSync, setFocusConversationSync] = useState(false);
+  function openConversationSyncSettings(opener: HTMLButtonElement) {
+    setFocusConversationSync(true);
+    settingsNavigation.open(opener);
+  }
+  const slidePrimaryPage = usePrimaryPageSlide();
   const streakNavigation = useStudyStreakNavigation(state.user?.id, !state.booting);
   const [quickEntry, setQuickEntry] = useState<{ ownerId: string; id: number; materialId?: string } | null>(null);
   const quickEntrySequence = useRef(0);
@@ -412,12 +420,16 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
     setTutorialReplayOwner(null);
   }
 
+  function navigatePrimaryTab(target: PrimaryNavItem, navigate: () => void) {
+    slidePrimaryPage(activePrimaryNav, target, navigate);
+  }
+
   const primaryNavigation = {
-    onOpenAiPlanning: openAiPlanningSurface,
-    onOpenSchedule: openScheduleSurface,
-    onOpenHome: openHomeSurface,
-    onOpenBookshelf: openBookshelfSurface,
-    onOpenTimetable: openTimetableSurface,
+    onOpenAiPlanning: () => navigatePrimaryTab('ai-planning', openAiPlanningSurface),
+    onOpenSchedule: () => navigatePrimaryTab('schedule', openScheduleSurface),
+    onOpenHome: () => navigatePrimaryTab('home', openHomeSurface),
+    onOpenBookshelf: () => navigatePrimaryTab('bookshelf', openBookshelfSurface),
+    onOpenTimetable: () => navigatePrimaryTab('timetable', openTimetableSurface),
   };
 
   if (showTutorial) return <LazyLoadBoundary message="使い方の案内を読み込めませんでした。ページを再読み込みしてください。"><Suspense fallback={null}><FirstRunTutorial
@@ -451,7 +463,7 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
         monthEvents={monthEvents}
         todos={todos}
         onOpenProfile={() => setIsMyPageOpen(true)}
-        onOpenSettings={settingsNavigation.open}
+        onOpenSettings={() => { setFocusConversationSync(false); settingsNavigation.open(); }}
         onOpenStudyStreak={streakNavigation.open}
         className={primaryHeaderClassName}
       />
@@ -509,6 +521,7 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
       ) : null}
 
       <main
+        data-primary-page={activePrimaryNav}
         className={`${isWorkspaceSurface
           ? isScheduleSurface ? 'section-stack schedule-main' : 'section-stack'
           : 'home-main'}${hasPlannerDataRecovery ? ' planner-data-recovery-main' : ''}`}
@@ -565,6 +578,7 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
               active={isActiveAiPlanningSurface}
               starterCatalog={{ todos, materials: studyMaterials, ready: isPlannerDataReadyForOwner(plannerDataAvailability, user.id) }}
               application={weeklyPlanning}
+              onOpenConversationSyncSettings={openConversationSyncSettings}
               userId={user.id}
               selectedDate={selectedDate}
               plans={plans}
@@ -824,6 +838,8 @@ function AppContent({ state, onReady }: { state: PlannerAppSnapshot; onReady?: (
       {deletionOpen ? deletionDialog : null}
       {settingsNavigation.isOpen ? <LazyLoadBoundary message="設定を読み込めませんでした。ページを再読み込みしてください。" onClose={settingsNavigation.close}><Suspense fallback={<main className="app-settings-loading" aria-label="設定"><button type="button" onClick={settingsNavigation.close}>戻る</button><p role="status">読み込み中…</p></main>}>
       <AppSettingsDialog
+        conversationSync={weeklyPlanning.conversationSync}
+        focusConversationSync={focusConversationSync}
         onShowTutorial={() => { settingsNavigation.close(); setTutorialReplayOwner(user.id); }}
         onDeleteAccount={isFirebaseEnabled() ? () => setDeletionOpen(true) : undefined}
         homeScenePreferences={homeScenePreference.preferences}

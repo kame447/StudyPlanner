@@ -264,7 +264,9 @@ test('a cover does not intercept the material open action', async ({ page }) => 
   await openBookshelf(page);
   const pointerEvents = await page.locator('[data-cover-of]').evaluateAll(covers => [...new Set(covers.map(cover => getComputedStyle(cover).pointerEvents))]);
   expect(pointerEvents).toEqual(['none']);
-  // A tap on a cover still opens its own material through the row.
+  // Measure the settled cover for this hit-through test. A separate primary
+  // route test asserts that a visible moving control handles a real tap.
+  await expect(page.locator('html')).not.toHaveAttribute('data-primary-page-slide', /.+/);
   const cover = page.locator('.bookshelf-subject-list [data-cover-of="shelf-b"]');
   const box = await cover.boundingBox();
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);

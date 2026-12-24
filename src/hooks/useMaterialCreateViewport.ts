@@ -8,10 +8,20 @@ export function useMaterialCreateViewport(ref: RefObject<HTMLElement>, active: b
     const viewport = window.visualViewport;
     const overlay = ref.current;
     if (!viewport || !overlay) return;
+    let lastHeight: string | undefined;
+    let lastTop: string | undefined;
     const update = () => {
       if (viewport.scale !== 1 || viewport.height <= 0 || document.visibilityState === 'hidden') return;
-      overlay.style.setProperty('--material-create-viewport-height', `${viewport.height}px`);
-      overlay.style.setProperty('--material-create-viewport-top', `${Math.max(0, viewport.offsetTop)}px`);
+      const height = `${viewport.height}px`;
+      const top = `${Math.max(0, viewport.offsetTop)}px`;
+      if (height !== lastHeight) {
+        overlay.style.setProperty('--material-create-viewport-height', height);
+        lastHeight = height;
+      }
+      if (top !== lastTop) {
+        overlay.style.setProperty('--material-create-viewport-top', top);
+        lastTop = top;
+      }
     };
     update();
     viewport.addEventListener('resize', update);

@@ -814,25 +814,6 @@
   color: var(--home-blue);
 }
 
-.home-nav-active-circle {
-  width: 33px;
-  height: 33px;
-  display: grid;
-  place-items: center;
-  margin-top: -13px;
-  border: 4px solid #fff;
-  border-radius: 50%;
-  background: var(--home-blue);
-  color: #fff;
-  box-shadow: 0 5px 13px rgba(8, 107, 255, 0.24);
-}
-
-.home-nav-active-circle svg {
-  width: 18px;
-  height: 18px;
-  fill: currentColor;
-}
-
 /* Interaction -------------------------------------------------------- */
 
 .home-icon-button:hover,

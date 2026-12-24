@@ -535,12 +535,15 @@ export function expandPlansForDateRange(
   plans: Plan[],
   startDate: string,
   endDate: string,
+  occurrenceDates?: ReadonlySet<string>,
 ): Plan[] {
   const occurrences: Plan[] = [];
   let cursor = startDate;
 
   while (cursor.localeCompare(endDate) <= 0) {
-    occurrences.push(...expandPlansForDate(plans, cursor));
+    if (!occurrenceDates || occurrenceDates.has(cursor)) {
+      occurrences.push(...expandPlansForDate(plans, cursor));
+    }
     cursor = addDays(cursor, 1);
   }
 

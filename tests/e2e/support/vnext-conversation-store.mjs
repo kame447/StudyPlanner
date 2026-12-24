@@ -14,7 +14,7 @@ export const inspectVNextConversationStore = (page, { userText = null, includeCo
     const indexKey = keys.find(name => name.startsWith('studyplanner.aiPlanning.chats.v1.'));
     const ownerId = indexKey?.slice('studyplanner.aiPlanning.chats.v1.'.length) ?? null;
     const index = indexKey ? JSON.parse(localStorage.getItem(indexKey)) : null;
-    const status = document.querySelector('.ai-planning-sync')?.getAttribute('data-sync-state');
+    const status = document.querySelector('.ai-planning-view-shell-v2')?.getAttribute('data-conversation-sync-state');
     const replica = replicaMode ?? ['loading', 'synced', 'pending', 'offline', 'conflict', 'paused', 'error'].includes(status);
     const prefix = 'studyplanner.weeklyPlanning.vnext.' + ownerId + '.';
     let entries;
