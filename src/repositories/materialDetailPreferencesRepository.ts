@@ -51,13 +51,37 @@ export function loadMaterialDetailPreferences(
     return getDefaultMaterialDetailPreferences();
   }
 
+  return readMaterialPreferenceSnapshot(userId, materialId).preferences;
+}
+
+export type MaterialPreferenceSource = 'missing' | 'stored' | 'unreadable';
+
+interface PreferenceSnapshot {
+  preferences: MaterialDetailPreferences;
+  source: MaterialPreferenceSource;
+}
+
+// Keep a missing key distinct from a read failure. A fallback is for display,
+// not evidence that a fresh record can safely be written.
+export function readMaterialPreferenceSnapshot(
+  userId: string,
+  materialId: string,
+): PreferenceSnapshot {
+  const unavailable = (): PreferenceSnapshot => ({
+    preferences: getDefaultMaterialDetailPreferences(),
+    source: 'unreadable',
+  });
   try {
-    const stored = window.localStorage.getItem(getStorageKey(userId, materialId));
-    if (!stored) {
-      return getDefaultMaterialDetailPreferences();
+    if (typeof window === 'undefined') return unavailable();
+    const storage = window.localStorage;
+    if (!storage) return unavailable();
+    const stored = storage.getItem(getStorageKey(userId, materialId));
+    if (stored === null) {
+      return { preferences: getDefaultMaterialDetailPreferences(), source: 'missing' };
     }
 
     const parsed = JSON.parse(stored) as Partial<MaterialDetailPreferences>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return unavailable();
     const structureItems = Array.isArray(parsed.structureItems)
       ? parsed.structureItems
           .map(normalizeStructureItem)
@@ -65,13 +89,16 @@ export function loadMaterialDetailPreferences(
       : [];
 
     return {
-      structureEnabled: parsed.structureEnabled === true,
-      structureVisible: parsed.structureVisible !== false,
-      favorite: parsed.favorite === true,
-      structureItems,
+      source: 'stored',
+      preferences: {
+        structureEnabled: parsed.structureEnabled === true,
+        structureVisible: parsed.structureVisible !== false,
+        favorite: parsed.favorite === true,
+        structureItems,
+      },
     };
   } catch {
-    return getDefaultMaterialDetailPreferences();
+    return unavailable();
   }
 }
 
@@ -79,6 +106,7 @@ export function saveMaterialDetailPreferences(
   userId: string,
   materialId: string,
   preferences: MaterialDetailPreferences,
+  favoriteEdit?: { source: MaterialPreferenceSource },
 ): boolean {
   if (typeof window === 'undefined') {
     return false;
@@ -87,10 +115,21 @@ export function saveMaterialDetailPreferences(
   try {
     const storage = window.localStorage;
     if (!storage) return false;
-    storage.setItem(
-      getStorageKey(userId, materialId),
-      JSON.stringify(preferences),
-    );
+    const key = getStorageKey(userId, materialId);
+    let next: unknown = preferences;
+    if (favoriteEdit) {
+      // An unrelated chapter edit may already have committed in another view.
+      // Preserve the latest raw fields, never replace them with display defaults.
+      const stored = storage.getItem(key);
+      if (stored === null) {
+        if (favoriteEdit.source !== 'missing') return false;
+      } else {
+        const current: unknown = JSON.parse(stored);
+        if (!current || typeof current !== 'object' || Array.isArray(current)) return false;
+        next = { ...current, favorite: preferences.favorite };
+      }
+    }
+    storage.setItem(key, JSON.stringify(next));
     return true;
   } catch {
     return false;
