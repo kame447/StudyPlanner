@@ -4,10 +4,16 @@ import { DEFAULT_STUDY_PROGRESS_PREFERENCES, type StudyProgressPreferences } fro
 
 const STORAGE_KEY_PREFIX = 'study-planner-study-progress:';
 
-function readPreference(userId: string): StudyProgressPreferences {
+function readPreference(userId: string): StudyProgressPreferences | null {
   if (!userId || typeof window === 'undefined') return DEFAULT_STUDY_PROGRESS_PREFERENCES;
+  let raw: string | null;
   try {
-    const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY_PREFIX + encodeURIComponent(userId)) ?? 'null');
+    raw = window.localStorage.getItem(STORAGE_KEY_PREFIX + encodeURIComponent(userId));
+  } catch {
+    return null;
+  }
+  try {
+    const saved = JSON.parse(raw ?? 'null');
     return { includeGeneralEvents: saved?.includeGeneralEvents === true, includeTimetable: saved?.includeTimetable === true };
   } catch {
     return DEFAULT_STUDY_PROGRESS_PREFERENCES;
@@ -38,9 +44,15 @@ export function useStudyProgressPreference(ownerId?: string) {
     return () => { activeSession.current = null; };
   }, [state.session]);
 
-  function setPreferences(preferences: StudyProgressPreferences) {
+  function setPreferences(preferences: StudyProgressPreferences, field?: keyof StudyProgressPreferences) {
     if (!userId || activeSession.current !== state.session) return;
     try {
+      // A failed initial read leaves both boxes unchecked, not confirmed off.
+      if (field && state.preferences === null) {
+        const saved = readPreference(userId);
+        if (!saved) throw new Error('Preference unavailable');
+        preferences = { ...saved, [field]: preferences[field] };
+      }
       window.localStorage.setItem(STORAGE_KEY_PREFIX + encodeURIComponent(userId), JSON.stringify(preferences));
       setState(current => current.session === state.session
         ? { ...current, preferences, error: null }
@@ -52,5 +64,5 @@ export function useStudyProgressPreference(ownerId?: string) {
     }
   }
 
-  return { preferences: state.preferences, setPreferences, error: state.error };
+  return { preferences: state.preferences ?? DEFAULT_STUDY_PROGRESS_PREFERENCES, setPreferences, error: state.error };
 }
