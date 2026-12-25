@@ -27,14 +27,16 @@ export function encodeDurableTurnRecord(record: DurableTurnRecord): Record<strin
 
 export function createDurableTurnStorage(storage: DurableObjectStorage): DurableTurnStorage {
   return {
-    async read() {
-      const values = await storage.get<string>(keys);
+    async read(view = 'execution') {
+      const statusOnly = view === 'status';
+      // Always read status and reply together so they belong to the same turn.
+      const values = await storage.get<string>(statusOnly ? [META, OUTPUT] : keys);
       const metadata = values.get(META);
       if (!metadata) return undefined;
       const record = JSON.parse(metadata) as DurableTurnRecord;
-      if (values.has(INPUT)) record.payload = values.get(INPUT)!;
+      if (!statusOnly && values.has(INPUT)) record.payload = values.get(INPUT)!;
       if (values.has(OUTPUT)) record.result = values.get(OUTPUT)!;
-      if (record.status === 'queued' || record.status === 'running') {
+      if (!statusOnly && (record.status === 'queued' || record.status === 'running')) {
         record.journal = [];
         for (const key of entries) {
           const value = values.get(key);
