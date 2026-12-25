@@ -115,6 +115,22 @@ function findTimedBlocks(renderer: ReactTestRenderer, title: string) {
 }
 
 describe('WeekView schedule occurrence projection', () => {
+  it('renders only the moved copy when a recurring class also covers its old date', () => {
+    const weekly = importedTimetablePlan({ id: 'a-weekly', date: '2026-08-17',
+      sourceDate: '2026-08-17', repeat: 'weekly' });
+    const moved = importedTimetablePlan({ id: 'z-moved', date: '2026-08-25',
+      sourceDate: '2026-08-24', startTime: '16:00', endTime: '17:00' });
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<WeekView selectedDate="2026-08-24" userId="user-1"
+        plans={[weekly, moved]} actuals={[]} monthEvents={[]} onOpenDay={vi.fn()} />);
+    });
+    const blocks = findTimedBlocks(renderer, '情報学演習');
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].props.title).toBe('情報学演習 / 16:00-17:00');
+    expect(blocks[0].props['data-schedule-occurrence-id']).toBe('timetable:class-1:2026-08-24');
+  });
+
   it('shows same-day MonthEvent-only commitments on the hourly plan timeline', () => {
     let renderer!: ReactTestRenderer;
 
