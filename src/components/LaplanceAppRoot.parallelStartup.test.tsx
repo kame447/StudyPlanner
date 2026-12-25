@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import { LaplanceAppRoot } from './LaplanceAppRoot';
 import { SplashScreen } from './SplashScreen';
 import { createFakeAuthSession } from '../test/fakeAuthSession';
-import { createLocalFixture, deferred, MemoryStorage, microtasks, STAMP } from '../repositories/localPersistenceConcurrency.testUtils';
+import { createPlanDraftFromPlan } from '../domain/planner';
+import { plan, createLocalFixture, deferred, MemoryStorage, microtasks, STAMP } from '../repositories/localPersistenceConcurrency.testUtils';
 import type { StartupSessionCapability } from '../lib/startupSessionScope';
 import type { PlannerRepository } from '../repositories/repositoryContracts';
 import type { User } from '../types/domain';
@@ -228,6 +229,78 @@ it('a late old owner cannot release or populate a newer startup', async () => {
   await release(memoryGate); await release(plannerGate);
   expect(splash()).toBe(0);
   expect(fixture.content.mock.lastCall?.[0].user.id).toBe('b');
+});
+it.each(['a', 'b'])('does not normalize an old timetable while React is still switching to %s', async nextOwner => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const write = vi.spyOn(fixture.repository, 'applyTimetableMutation');
+  await act(async () => {
+    renderer = create(<LaplanceAppRoot authSession={fake.session} />, {
+      createNodeMock: () => null, unstable_isConcurrent: true,
+    } as Parameters<typeof create>[1]);
+  });
+  expect(snapshotSpy).toHaveBeenCalledExactlyOnceWith('a');
+  const oldPlanner = plannerGate;
+  plannerGate = deferred();
+  fixture.profile.mockResolvedValue(owner(nextOwner));
+  await act(async () => {
+    if (nextOwner === 'a') fake.emit(null);
+    fake.emit({ id: nextOwner, requiresEmailVerification: false });
+    // Settle the previous read before the old tree's effect cleanup.
+    oldPlanner.resolve(undefined);
+    await microtasks();
+  });
+  expect(write).not.toHaveBeenCalled();
+  expect(snapshotSpy.mock.calls).toEqual([['a'], [nextOwner]]);
+  await release(memoryGate);
+  expect(splash()).toBe(1);
+  await release(plannerGate);
+  expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: nextOwner }));
+  expect(splash()).toBe(0);
+  expect(fixture.content.mock.lastCall?.[0].user.id).toBe(nextOwner);
+});
+it.each(['edit', 'refresh'])('does not refresh a retired owner when the recurring %s settles', async pending => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const source = plan({ userId: 'a', repeat: 'daily', repeatUntil: '2026-12-31' });
+  snapshotSpy.mockResolvedValueOnce({ plans: [source], monthEvents: [] });
+  const edit = deferred();
+  const mutate = vi.spyOn(fixture.repository, 'applyRecurringPlanMutation').mockReturnValueOnce(edit.promise);
+  const write = vi.spyOn(fixture.repository, 'applyTimetableMutation');
+  const state = () => fixture.content.mock.lastCall?.[0];
+  await act(async () => {
+    renderer = create(<LaplanceAppRoot authSession={fake.session} />, {
+      createNodeMock: () => null, unstable_isConcurrent: true,
+    } as Parameters<typeof create>[1]);
+  });
+  await release(memoryGate);
+  expect(splash()).toBe(0);
+  await act(async () => { state().openEditPlan(source); });
+  await act(async () => { await state().savePlanDraft({ ...createPlanDraftFromPlan(source), title: 'rename' }); });
+  let done!: Promise<boolean>;
+  await act(async () => {
+    done = state().confirmRecurringPlanScope('all').then(() => true, () => false);
+    if (pending === 'refresh') edit.reject(new Error('edit failed'));
+    await microtasks();
+  });
+  expect(mutate).toHaveBeenCalledOnce();
+  expect(snapshotSpy).toHaveBeenCalledTimes(pending === 'refresh' ? 2 : 1);
+  const old = plannerGate;
+  plannerGate = deferred(); memoryGate = deferred();
+  fixture.profile.mockResolvedValue(owner('b'));
+  await act(async () => {
+    fake.emit({ id: 'b', requiresEmailVerification: false });
+    if (pending === 'edit') edit.reject(new Error('edit failed'));
+    old.resolve(undefined);
+    await microtasks();
+  });
+  await release(memoryGate);
+  expect(splash()).toBe(1);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(snapshotSpy.mock.calls).toEqual(pending === 'refresh' ? [['a'], ['a'], ['b']] : [['a'], ['b']]);
+  await release(plannerGate);
+  expect(await done).toBe(true);
+  expect(splash()).toBe(0);
+  expect(state().user.id).toBe('b');
 });
 it('requires a fresh gate when the same owner signs out and returns', async () => {
   await mount(); await release(memoryGate); await release(plannerGate); expect(splash()).toBe(0);
