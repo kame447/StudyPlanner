@@ -11,6 +11,7 @@ import {
   parseTimeToMinutes,
   sortByDateTime,
 } from '../lib/date';
+import { getEntryDurationMinutes } from '../lib/entryTimeRange';
 import type { WeekPlanMoveTarget } from '../lib/weekPlanDrag';
 import { buildLanes, type WeekViewLane } from '../lib/weekViewLayout';
 import type { Plan } from '../types/domain';
@@ -45,17 +46,32 @@ interface AiPlanningPreviewDialogProps {
 interface PreviewGroup {
   date: string;
   blocks: Array<WeeklyPlanDraftBlock & WeekViewLane>;
-  existingPlans: Array<Plan & WeekViewLane>;
+  existingPlans: Array<Plan & WeekViewLane & { layoutEndTime: string }>;
+}
+
+function existingPlanLayoutEndTime(plan: Plan): string {
+  if (plan.classTemplateId || plan.sourceType === 'timetable') return plan.endTime;
+  const duration = getEntryDurationMinutes(plan.startTime, plan.endTime);
+  return duration > 0 && minutesFromTime(plan.startTime) + duration > MINUTES_PER_DAY
+    ? '24:00'
+    : plan.endTime;
 }
 
 function previewGroupForDate(date: string, blocks: WeeklyPlanDraftBlock[], plans: Plan[]): PreviewGroup {
   const entries = buildLanes([
     ...blocks.filter(block => block.date === date).map(block => ({ ...block, previewKind: 'draft' as const })),
-    ...sortByDateTime(plans.filter(plan => plan.date === date)).map(plan => ({ ...plan, previewKind: 'existing' as const })),
+    ...sortByDateTime(plans.filter(plan => plan.date === date)).map(plan => ({
+      plan,
+      previewKind: 'existing' as const,
+      startTime: plan.startTime,
+      endTime: existingPlanLayoutEndTime(plan),
+    })),
   ]);
   return { date,
     blocks: entries.filter(entry => entry.previewKind === 'draft'),
-    existingPlans: entries.filter(entry => entry.previewKind === 'existing'),
+    // Keep saved clocks and identity; only the preview layout uses the clipped end.
+    existingPlans: entries.filter(entry => entry.previewKind === 'existing')
+      .map(({ plan, endTime: layoutEndTime, lane, laneCount }) => ({ ...plan, layoutEndTime, lane, laneCount })),
   };
 }
 
@@ -541,7 +557,7 @@ export function AiPlanningPreviewDialog({
                               key={plan.id}
                               data-motion-key={`plan:${plan.id}`}
                               data-motion-signature={`${plan.startTime}-${plan.endTime} ${plan.title}`}
-                              style={overviewBlockStyle(plan.startTime, plan.endTime, plan)}
+                              style={overviewBlockStyle(plan.startTime, plan.layoutEndTime, plan)}
                               title={`${plan.title} ${plan.startTime}-${plan.endTime}`}
                             >
                               <strong>{plan.title}</strong>
@@ -777,7 +793,7 @@ export function AiPlanningPreviewDialog({
                         key={plan.id}
                         data-motion-key={`plan:${plan.id}`}
                         data-motion-signature={`${plan.startTime}-${plan.endTime} ${plan.title}`}
-                        style={detailBlockStyle(plan.startTime, plan.endTime, plan)}
+                        style={detailBlockStyle(plan.startTime, plan.layoutEndTime, plan)}
                       >
                         <strong>{plan.title}</strong>
                         <small>{plan.startTime}-{plan.endTime}</small>
