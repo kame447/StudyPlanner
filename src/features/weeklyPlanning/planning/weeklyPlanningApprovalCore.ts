@@ -13,6 +13,7 @@ import type {
 
 export const WEEKLY_APPROVAL_LEDGER_VERSION = 1;
 export const WEEKLY_APPROVAL_LEDGER_MAX_ITEMS = 200;
+const WEEKLY_APPROVAL_LEDGER_MAX_CHARS = 1_000_000;
 
 export type WeeklyPreviewApprovalGuardResult =
   | { allowed: true; metadata: WeeklyPreviewMetadata }
@@ -284,11 +285,23 @@ export function deriveApprovalOperationStatus(
 export function serializeWeeklyApprovalLedger(
   operations: readonly WeeklyDraftApprovalOperation[],
 ): string {
-  const envelope: WeeklyApprovalLedgerEnvelope = {
-    version: WEEKLY_APPROVAL_LEDGER_VERSION,
-    operations: operations.slice(-WEEKLY_APPROVAL_LEDGER_MAX_ITEMS).map(cloneOperation),
-  };
-  return JSON.stringify(envelope);
+  const prefix = `{"version":${WEEKLY_APPROVAL_LEDGER_VERSION},"operations":[`;
+  const suffix = ']}';
+  const envelopeLength = prefix.length + suffix.length;
+  const entries: string[] = [];
+  let length = envelopeLength;
+  const first = Math.max(0, operations.length - WEEKLY_APPROVAL_LEDGER_MAX_ITEMS);
+  for (let i = operations.length - 1; i >= first; i -= 1) {
+    const entry = JSON.stringify(cloneOperation(operations[i]!));
+    // One record can contain many escaped strings. If it cannot fit even alone,
+    // do not let it make all other complete records unreadable.
+    if (envelopeLength + entry.length > WEEKLY_APPROVAL_LEDGER_MAX_CHARS) continue;
+    const nextLength = length + entry.length + (entries.length ? 1 : 0);
+    if (nextLength > WEEKLY_APPROVAL_LEDGER_MAX_CHARS) break;
+    entries.push(entry);
+    length = nextLength;
+  }
+  return prefix + entries.reverse().join(',') + suffix;
 }
 
 function isApprovalItem(value: unknown, maxIdentifierLength = 300): value is WeeklyDraftApprovalItem {
@@ -330,7 +343,7 @@ export function isWeeklyDraftApprovalOperation(
 }
 
 export function parseWeeklyApprovalLedger(value: string): WeeklyApprovalLedgerEnvelope | null {
-  if (value.length > 1_000_000) return null;
+  if (value.length > WEEKLY_APPROVAL_LEDGER_MAX_CHARS) return null;
   try {
     const parsed = JSON.parse(value) as unknown;
     if (!isPlainObject(parsed)
