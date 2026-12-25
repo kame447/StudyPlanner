@@ -126,6 +126,35 @@ describe('Stage A P1: provider failure after an unsaved VNext plan', () => {
     expect(failed.reply).toMatch(/今回.*(?:反映|適用).*ません/u);
   });
 
+  it('does not count outages as consecutive when a successful record-only turn intervenes', async () => {
+    const h = await prepared([
+      new Error('synthetic provider unavailable'),
+      { ...reading('discuss'), studyRecords: [{ dateExpression: '2026-11-02', subject: '英語', minutes: 20 }] },
+      new Error('synthetic provider unavailable'),
+    ]);
+    const before = structuredClone(h.stored());
+    const first = await h.turn('数学を90分に変えてください。');
+    expect(first.outcome).toBe('interpretation_failed');
+    expect(h.stored().failureRecovery).toEqual({ reason: 'provider_error', consecutiveCount: 1 });
+
+    const record = await h.turn('今日は英語を20分勉強しました。');
+    expect(record.outcome).toBe('applied');
+    expect(record.actualRecords).toEqual([expect.objectContaining({ subject: '英語', minutes: 20, status: 'pending' })]);
+    const afterSuccessfulRecord = h.stored().failureRecovery;
+
+    const next = await h.turn('数学を45分に変えてください。');
+    expect(next.outcome).toBe('interpretation_failed');
+    expect({
+      afterSuccessfulRecord, atNextFailure: h.stored().failureRecovery, nextReply: next.reply,
+    }).toEqual({
+      afterSuccessfulRecord: undefined, atNextFailure: { reason: 'provider_error', consecutiveCount: 1 }, nextReply: first.reply,
+    });
+    expect(h.stored().state.graph).toEqual(before.state.graph);
+    expect(h.stored().preview).toEqual(before.preview);
+    expect(h.stored().actualRecords).toEqual(record.actualRecords);
+    expect(h.savedPlans).toEqual([]);
+  });
+
   it('records repeated technical failures and offers a route from retained state', async () => {
     const h = await prepared([new Error('synthetic provider unavailable'), new Error('synthetic provider unavailable')]);
     const first = await h.turn('数学を90分に変えてください。');
