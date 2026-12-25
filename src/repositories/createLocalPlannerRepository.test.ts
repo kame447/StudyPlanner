@@ -206,7 +206,11 @@ describe('local planner shared storage access', () => {
         const spy = vi.spyOn(facadeModule, 'createScheduleEventBackedPlannerRepository').mockImplementation((...args) => { raw = original(...args); raw.getPlans = () => { throw failure; }; raw.getTodos = async () => { entered.resolve(); await release.promise; return []; }; return raw; });
         const repository = createLocalPlannerRepository(new MemoryStorage());
         spy.mockRestore();
-        expect(Object.keys(repository).sort()).toEqual(Object.keys(raw!).sort());
+        // The local facade adds one capability that owns the shared queue itself.
+        expect(Object.keys(repository).sort()).toEqual(
+            [...Object.keys(raw!), 'applyTimetableNormalizationIfCurrent'].sort(),
+        );
+        expect(typeof repository.applyTimetableNormalizationIfCurrent).toBe('function');
         for (const key of Object.keys(raw!) as (keyof typeof repository)[])
             expect(repository[key]).not.toBe(raw![key]);
         const first = repository.getTodos('owner');

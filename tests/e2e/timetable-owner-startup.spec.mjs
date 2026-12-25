@@ -87,7 +87,9 @@ test('owner-scoped timetable startup preserves a foreign legacy term and six cla
   const startupWrites = await timetableWrites(page);
   expect(startupWrites.map(write => write.key).sort()).toEqual(TIMETABLE_STORAGE_KEYS.slice(0, 2).sort());
   const startupCalls = (await repositorySnapshot(page)).calls;
-  expect(startupCalls.filter(call => call.method === 'applyTimetableMutation' && call.phase === 'returned')).toHaveLength(1);
+  expect(startupCalls.filter(call => call.method === 'applyTimetableNormalizationIfCurrent').map(call => call.phase))
+    .toEqual(['called', 'durable-result', 'returned']);
+  expect(startupCalls.filter(call => call.method === 'applyTimetableMutation')).toEqual([]);
   expect(startupCalls.filter(call => call.phase === 'rejected' || call.phase === 'failed')).toEqual([]);
 
   await navigate(page, '時間割');

@@ -573,13 +573,14 @@ export function usePlannerDataState({
       return;
     }
 
+    const capturedTimetable = {
+      scheduleTemplates: nextScheduleTemplates,
+      timetableTerms: nextTimetableTerms,
+      timetablePeriods: nextTimetablePeriods,
+    };
     const normalizedTimetable = normalizePlannerTimetableData(
       nextUserId,
-      {
-        scheduleTemplates: nextScheduleTemplates,
-        timetableTerms: nextTimetableTerms,
-        timetablePeriods: nextTimetablePeriods,
-      },
+      capturedTimetable,
       new Date().toISOString(),
     );
     let committedScheduleTemplates = normalizedTimetable.scheduleTemplates;
@@ -587,7 +588,22 @@ export function usePlannerDataState({
     let committedTimetablePeriods = normalizedTimetable.timetablePeriods;
 
     try {
-      await startupTiming.measure('timetable-write', () => plannerRepository.applyTimetableMutation(normalizedTimetable.mutation));
+      const mutation = normalizedTimetable.mutation;
+      const hasChanges = mutation.termUpserts.length || mutation.termDeletes.length
+        || mutation.templateUpserts.length || mutation.templateDeletes.length
+        || mutation.periodUpserts.length || mutation.periodDeletes.length;
+      await startupTiming.measure('timetable-write', async () => {
+        if (hasChanges && plannerRepository.applyTimetableNormalizationIfCurrent) {
+          const fresh = await plannerRepository.applyTimetableNormalizationIfCurrent(mutation, capturedTimetable);
+          if (fresh) {
+            committedScheduleTemplates = fresh.scheduleTemplates;
+            committedTimetableTerms = fresh.timetableTerms;
+            committedTimetablePeriods = fresh.timetablePeriods;
+          }
+        } else {
+          await plannerRepository.applyTimetableMutation(mutation);
+        }
+      });
     } catch (error) {
       if (!isCurrentRead()) {
         return;

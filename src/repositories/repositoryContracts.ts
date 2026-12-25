@@ -112,6 +112,12 @@ export interface TimetableMutation {
   periodDeletes: readonly TimetablePeriod[];
 }
 
+export interface TimetableNormalizationSnapshot {
+  scheduleTemplates: ScheduleTemplate[];
+  timetableTerms: TimetableTerm[];
+  timetablePeriods: TimetablePeriod[];
+}
+
 export interface PlannerScheduleSnapshot {
   plans: Plan[];
   monthEvents: MonthEvent[];
@@ -153,6 +159,12 @@ export interface PlannerRepository {
     mutation: StudySubjectMaterialMutation,
   ): Promise<void>;
   applyTimetableMutation(mutation: TimetableMutation): Promise<void>;
+  // Local-only capability: compare and apply under the same storage queue.
+  // A fresh snapshot means the stale normalization was deferred without writes.
+  applyTimetableNormalizationIfCurrent?(
+    mutation: TimetableMutation,
+    expected: TimetableNormalizationSnapshot,
+  ): Promise<TimetableNormalizationSnapshot | null>;
   upsertPlan(plan: Plan): Promise<Plan>;
   deletePlan(userId: string, planId: string): Promise<void>;
   upsertActual(actual: Actual): Promise<Actual>;
