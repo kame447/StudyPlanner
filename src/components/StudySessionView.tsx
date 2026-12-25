@@ -386,7 +386,7 @@ function StudySessionView({
   }
 
   function resumeTimer() {
-    if (phaseRef.current !== 'timer') return;
+    if (savePending.current || phaseRef.current !== 'timer') return;
     const resumedAt = Date.now();
     setNowMs(resumedAt);
     setTracker(current => {
@@ -396,7 +396,7 @@ function StudySessionView({
   }
 
   function finishTimer() {
-    if (phaseRef.current !== 'timer' || tracker.anchorMs === null) return;
+    if (savePending.current || phaseRef.current !== 'timer' || tracker.anchorMs === null) return;
 
     const finishedAt = Date.now();
     const measurement = getStudySessionFinishMeasurement(tracker, finishedAt, activePomodoro.current, pomodoroCompletedAt.current);
@@ -469,6 +469,10 @@ function StudySessionView({
     }
 
     onClose(sessionId);
+  }
+
+  function editRecord(update: () => void) {
+    if (!savePending.current) update();
   }
 
   async function saveRecord() {
@@ -656,13 +660,13 @@ function StudySessionView({
                   <button
                     type="button"
                     className="study-session-control primary"
-                    disabled={isPomodoroComplete}
+                    disabled={saving || isPomodoroComplete}
                     onClick={tracker.runningFromMs === null ? resumeTimer : pauseTimer}
                   >
                     {tracker.runningFromMs === null ? <Play size={22} aria-hidden="true" /> : <Pause size={22} aria-hidden="true" />}
                     {isPomodoroComplete ? '完了' : tracker.runningFromMs === null ? '再開' : '一時停止'}
                   </button>
-                  <button type="button" className="study-session-control danger" onClick={finishTimer}>
+                  <button type="button" className="study-session-control danger" disabled={saving} onClick={finishTimer}>
                     <Square size={19} aria-hidden="true" />終了する
                   </button>
                 </div>
@@ -691,8 +695,8 @@ function StudySessionView({
               <details className="study-session-time-adjust" open={needsDateAdjustment || undefined}>
                 <summary>記録時刻を調整</summary>
                 <div>
-                  <label>開始<input type="time" value={recordDraft.actualStartTime} onChange={(event) => { setRecordDraft({ ...recordDraft, actualStartTime: event.target.value }); setNeedsDateAdjustment(false); setError(''); }} /></label>
-                  <label>終了<input type="time" value={recordDraft.actualEndTime} onChange={(event) => { setRecordDraft({ ...recordDraft, actualEndTime: event.target.value }); setNeedsDateAdjustment(false); setError(''); }} /></label>
+                  <label>開始<input type="time" value={recordDraft.actualStartTime} disabled={saving} onChange={(event) => editRecord(() => { setRecordDraft({ ...recordDraft, actualStartTime: event.target.value }); setNeedsDateAdjustment(false); setError(''); })} /></label>
+                  <label>終了<input type="time" value={recordDraft.actualEndTime} disabled={saving} onChange={(event) => editRecord(() => { setRecordDraft({ ...recordDraft, actualEndTime: event.target.value }); setNeedsDateAdjustment(false); setError(''); })} /></label>
                 </div>
               </details>
             </section>
@@ -700,28 +704,28 @@ function StudySessionView({
             <section className="study-session-card study-session-record-card">
               <h3>{plan ? '予定との対応' : '学習内容'}</h3>
               {plan ? <div className="study-session-segments">
-                <button type="button" className={recordDraft.isAlignedToPlan ? 'active' : ''} onClick={() => setRecordDraft({ ...recordDraft, isAlignedToPlan: true, title: plan.title, subject: plan.subject, materialId: plan.materialId ?? null, materialName: plan.materialName ?? '' })}>
+                <button type="button" className={recordDraft.isAlignedToPlan ? 'active' : ''} disabled={saving} onClick={() => editRecord(() => setRecordDraft({ ...recordDraft, isAlignedToPlan: true, title: plan.title, subject: plan.subject, materialId: plan.materialId ?? null, materialName: plan.materialName ?? '' }))}>
                   予定通り <CheckCircle2 size={18} aria-hidden="true" />
                 </button>
-                <button type="button" className={!recordDraft.isAlignedToPlan ? 'active' : ''} onClick={() => setRecordDraft({ ...recordDraft, isAlignedToPlan: false })}>違う内容</button>
+                <button type="button" className={!recordDraft.isAlignedToPlan ? 'active' : ''} disabled={saving} onClick={() => editRecord(() => setRecordDraft({ ...recordDraft, isAlignedToPlan: false }))}>違う内容</button>
               </div> : null}
 
               {plan && recordDraft.isAlignedToPlan ? (
                 <div className="study-session-aligned-card"><strong>{plan.title}</strong>{plan.subject ? <span>{plan.subject}</span> : null}</div>
               ) : (
                 <div className="study-session-field-grid">
-                  <label>実際にやった内容<input value={recordDraft.title} onChange={(event) => setRecordDraft({ ...recordDraft, title: event.target.value })} /></label>
+                  <label>実際にやった内容<input value={recordDraft.title} disabled={saving} onChange={(event) => editRecord(() => setRecordDraft({ ...recordDraft, title: event.target.value }))} /></label>
                   <label>実際の科目
-                    <select aria-label="登録済みの科目" value={subjects.find(subject => subject.name === recordDraft.subject)?.id ?? ''}
-                      onChange={(event) => {
+                    <select aria-label="登録済みの科目" value={subjects.find(subject => subject.name === recordDraft.subject)?.id ?? ''} disabled={saving}
+                      onChange={(event) => editRecord(() => {
                         const subject = subjects.find(subject => subject.id === event.target.value);
                         setRecordDraft({ ...recordDraft, subject: subject?.name ?? '' });
-                      }}>
+                      })}>
                       <option value="">未設定・自由入力</option>
                       {subjects.map(subject => <option key={subject.id} value={subject.id}>{subject.name}</option>)}
                     </select>
                   </label>
-                  <label>科目を入力（任意）<input aria-label="科目を入力" placeholder="科目を入力（任意）" value={recordDraft.subject} onChange={(event) => setRecordDraft({ ...recordDraft, subject: event.target.value })} />
+                  <label>科目を入力（任意）<input aria-label="科目を入力" placeholder="科目を入力（任意）" value={recordDraft.subject} disabled={saving} onChange={(event) => editRecord(() => setRecordDraft({ ...recordDraft, subject: event.target.value }))} />
                   </label>
                   <p className="muted">保存後も、日表示でこの記録を開くと科目を変更できます。</p>
                 </div>
@@ -746,7 +750,8 @@ function StudySessionView({
                       min="0"
                       step="any"
                       value={progressInput}
-                      onChange={(event) => setProgressInput(event.target.value)}
+                      disabled={saving}
+                      onChange={(event) => editRecord(() => setProgressInput(event.target.value))}
                       placeholder="0"
                     />
                     <span>{materialUnitLabel}</span>
@@ -770,7 +775,8 @@ function StudySessionView({
                       max={plan.weeklyPlanningObservationSource.targetAmount}
                       step="any"
                       value={observationProgressInput}
-                      onChange={(event) => setObservationProgressInput(event.target.value)}
+                      disabled={saving}
+                      onChange={(event) => editRecord(() => setObservationProgressInput(event.target.value))}
                       placeholder="0"
                     />
                     <span>{plan.weeklyPlanningObservationSource.unitLabel}</span>
@@ -784,7 +790,8 @@ function StudySessionView({
                 <textarea
                   rows={3}
                   value={recordDraft.note}
-                  onChange={(event) => setRecordDraft({ ...recordDraft, note: event.target.value })}
+                  disabled={saving}
+                  onChange={(event) => editRecord(() => setRecordDraft({ ...recordDraft, note: event.target.value }))}
                   placeholder="つまずいた点や気づき"
                 />
               </label>
