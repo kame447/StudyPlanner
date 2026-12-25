@@ -14,7 +14,23 @@ function mount(changes: Partial<StudyMaterial> = {}, preferences = getDefaultMat
 }
 function tab(label: string) { act(() => renderer.root.findByProps({ 'aria-label': '教材詳細タブ' }).findAllByType('button').find(node => text(node) === label)!.props.onClick()); }
 
+function expectSelectedSection(label: string) {
+  const buttons = renderer.root.findByProps({ 'aria-label': '教材詳細タブ' }).findAllByType('button');
+  expect(buttons.filter(button => button.props['aria-pressed'] === true).map(text)).toEqual([label]);
+  for (const button of buttons) {
+    expect(button.props['aria-pressed']).toBe(text(button) === label);
+  }
+}
+
 describe('material detail configured content', () => {
+  it('exposes exactly the selected detail section on its native buttons', () => {
+    mount();
+    expectSelectedSection('概要');
+    for (const label of ['学習記録', '予定', '概要']) {
+      tab(label);
+      expectSelectedSection(label);
+    }
+  });
   it.each([false, undefined])('hides unconfigured progress even if old quantities remain (%s)', paceEnabled => {
     mount({ paceEnabled });
     expect(text(renderer.root)).not.toContain('%');
@@ -42,8 +58,10 @@ describe('material detail configured content', () => {
     expect(text(renderer.root)).not.toContain('%');
     expect(text(renderer.root)).not.toContain('現在地');
     tab('目次'); expect(text(renderer.root)).toContain('第1節');
+    expectSelectedSection('目次');
     act(() => renderer.update(<BookshelfMaterialDetail {...(renderer.root.findByType(BookshelfMaterialDetail).props as ComponentProps<typeof BookshelfMaterialDetail>)} preferences={{ ...preferences, structureVisible: false }} />));
     expect(text(renderer.root)).not.toContain('第1章');
     expect(text(renderer.root)).not.toContain('目次');
+    expectSelectedSection('概要');
   });
 });
