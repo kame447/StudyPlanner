@@ -115,9 +115,10 @@ export async function executeDurableWeeklyTurn<Result extends IsolatedWeeklyPlan
   while (ports.now() < deadline) {
     if (options.isCurrent?.() === false) throw new Error('会話が切り替わったため、古い返信の反映を止めました。');
     const token = await ports.token(receipt.ownerId);
+    const submit = maySubmit && !needsReconcile;
+    if (submit && options.isCurrent?.() === false) throw new Error('会話が切り替わったため、古い返信の反映を止めました。');
     let response: Response;
     try {
-      const submit = maySubmit && !needsReconcile;
       response = await ports.fetch(submit ? ports.endpoint : url, {
         method: submit ? 'POST' : 'GET', signal: AbortSignal.timeout(DURABLE_CLIENT_TIMING.requestTimeoutMs),
         headers: { Authorization: `Bearer ${token}`, ...(submit ? { 'Content-Type': 'application/json' } : {}) },
