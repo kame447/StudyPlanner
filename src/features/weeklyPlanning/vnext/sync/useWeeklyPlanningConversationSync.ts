@@ -89,8 +89,16 @@ export function useWeeklyPlanningConversationSync(ownerId: string, services: {
         const dependencies = await load(ticket); if (!dependencies || !valid(ticket)) return;
         if (isPaused()) { await install(ticket); return; }
         if (!hasMarker()) {
-          const alreadyEnabled = await dependencies.remote.consent();
-          if (!alreadyEnabled) await dependencies.remote.enable();
+          const consent = await dependencies.remote.consent().then(
+            enabled => ({ enabled }),
+            error => ({ error }),
+          );
+          if (!valid(ticket)) return;
+          // A retry can finish after the user paused this device. Do not create
+          // remote consent then; hydrate the local replica even if the read failed.
+          if (isPaused()) { await install(ticket); return; }
+          if ('error' in consent) throw consent.error;
+          if (!consent.enabled) await dependencies.remote.enable();
           if (!valid(ticket)) return;
           services.storage.setItem(conversationSyncPreferenceKey(ownerId), CONVERSATION_SYNC_POLICY);
         }
