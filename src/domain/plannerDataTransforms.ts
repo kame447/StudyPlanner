@@ -52,21 +52,24 @@ export function normalizePlannerTimetableData(
           updatedAt: now,
         };
   });
+  const sourcePeriodUpdatedAt = new WeakMap<TimetablePeriod, string>();
+  const originalUpdatedAt = (period: TimetablePeriod) => sourcePeriodUpdatedAt.get(period) ?? period.updatedAt;
   const {
     periods: resolvedTimetablePeriods,
     obsoletePeriodIds,
   } = mergeTimetablePeriodsByTermAndNumber(
     nextTimetablePeriods.map((period) => {
       const nextTermId = remapTimetableTermId(period.termId, termIdMap);
+      if (nextTermId === period.termId) return period;
 
-      return nextTermId === period.termId
-        ? period
-        : {
-            ...period,
-            termId: nextTermId,
-            updatedAt: now,
-          };
+      const remapped = { ...period, termId: nextTermId, updatedAt: now };
+      sourcePeriodUpdatedAt.set(remapped, period.updatedAt);
+      return remapped;
     }),
+    // Migration time is not edit recency. On equal original times, keep the
+    // existing remapped timestamp comparison and first-winner behavior.
+    (candidate, current) => originalUpdatedAt(candidate).localeCompare(originalUpdatedAt(current))
+      || candidate.updatedAt.localeCompare(current.updatedAt),
   );
 
   const termUpserts = resolvedTimetableTerms.filter((term) => {

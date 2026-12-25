@@ -1,3 +1,8 @@
+import { buildQuickEntryPlanDraft } from '../../../lib/quickEntryDrafts';
+import { isValidPlanEntryTimeRange } from '../../../lib/entryTimeRange';
+import { createPlanFromDraft } from '../../../domain/planner';
+import { createScheduleOccurrenceProjection } from '../../../domain/scheduleOccurrence';
+import { buildPlacementBusyIntervals, minutesFromPlacementTime } from './weeklyPlanningStableV5PlacementAvailability';
 import { describe, expect, it } from 'vitest';
 import type { Plan } from '../../../types/domain';
 import {
@@ -422,4 +427,128 @@ describe('accepted plan-wide preferred availability reaches ordinary placement',
     expect(result.candidates[0]).toMatchObject({ date: '2026-07-27', startTime: expectedStart, durationMinutes: 45 });
     expect(JSON.stringify(value)).toBe(frozen);
   });
+});
+
+describe('ordinary retained overnight Plan reduces new placement even without an external selection', () => {
+  const date = '2026-09-09', nextDate = '2026-09-10', timestamp = `${date}T00:00:00Z`;
+  const occupied: Plan = { ...existingPlan(), id: 'manual-night', seriesId: 'manual-night', title: '夜間予定',
+    sourceType: 'manual', busy: true, date, startTime: '23:00', endTime: '00:30', createdAt: timestamp, updatedAt: timestamp };
+  const work = workItem({
+    label: '部屋の掃除 30分', estimatedMinutes: 30, quantity: { ...workItem().quantity, amount: 30 },
+  });
+  const preview = (slotDate: string, start: string, endDate: string, end: string) => {
+    const base = schedulerInput();
+    return scheduleWeeklyPlanningStableV5Preview({
+      input: schedulerInput({ horizon: { ...base.horizon, startDate: slotDate, endDate: slotDate }, movableWorkItems: [work],
+        availabilityWindows: [{
+          id: 'hard-available', kind: 'available', start: { date: slotDate, time: start }, end: { date: endDate, time: end },
+          timeZone: base.horizon.timeZone, constraintLevel: 'hard', sourceKind: 'user_declaration',
+          sourceRef: 'user-hard-available', ownerId: occupied.userId, graphRevision: base.graphRevision,
+        }],
+      }),
+      graph: placementGraph(graph()), plans: [occupied],
+    });
+  };
+
+  it('does not place any new work into the occupied start-day window', () => {
+    const result = preview(date, '23:00', nextDate, '00:00');
+    expect(result).toMatchObject({ status: 'insufficient_capacity', candidates: [], unscheduledWorkItemIds: [work.id] });
+  });
+
+  it('places real work after the overnight tail into the available second-day window', () => {
+    const result = preview(nextDate, '00:00', nextDate, '02:00');
+    expect(result.status).toBe('ready');
+    expect(result.unscheduledWorkItemIds).toEqual([]);
+    expect(result.candidates).toHaveLength(1);
+    const candidate = result.candidates[0];
+    expect(candidate).toMatchObject({ date: nextDate, durationMinutes: 30, workItemKey: work.id, approvalStatus: 'unapproved' });
+    expect(minutesFromPlacementTime(candidate.startTime)).toBeGreaterThanOrEqual(40);
+    expect(minutesFromPlacementTime(candidate.endTime)).toBeLessThanOrEqual(120);
+    expect(minutesFromPlacementTime(candidate.endTime) - minutesFromPlacementTime(candidate.startTime)).toBe(30);
+  });
+});
+
+it('blocks raw 00:00 and 24:00 as the same canonical end of day without occupying the following date', () => {
+  const root = schedulerInput();
+  const date = '2026-10-15', nextDate = '2026-10-16';
+  const acceptedDraft = buildQuickEntryPlanDraft({
+    mode: 'scheduled', userId: root.ownerId, title: '終端の合成予定', subject: 'Math', type: 'study', memo: '',
+    date, startTime: '23:30', estimatedMinutes: 30, repeatKind: 'daily', weekdays: [],
+  });
+  expect(acceptedDraft).toMatchObject({ date, userId: root.ownerId, sourceType: 'manual', repeat: 'none',
+    startTime: '23:30', endTime: '00:00' });
+  if (!acceptedDraft) throw new Error('Expected a valid QuickEntry draft');
+  const drafts = [acceptedDraft, { ...acceptedDraft, endTime: '24:00' }];
+  const planned = drafts.map(draft => {
+    expect(isValidPlanEntryTimeRange(draft)).toBe(true);
+    const plan = createPlanFromDraft(draft);
+    expect(plan).toMatchObject({ userId: root.ownerId, date, startTime: '23:30', endTime: draft.endTime });
+    const projection = (startDate: string, endDate: string) => createScheduleOccurrenceProjection({
+      ownerId: root.ownerId, startDate, endDate, plans: [plan], scheduleTemplates: [],
+    });
+    const current = projection(date, date);
+    expect(current.issues).toEqual([]);
+    expect(current.occurrences).toHaveLength(1);
+    expect(current.occurrences[0]).toMatchObject({ busy: true, start: { date, time: '23:30' },
+      end: { date: nextDate, time: '00:00' } });
+    expect(projection(nextDate, nextDate).occurrences).toEqual([]);
+    return plan;
+  });
+
+  const item = workItem({ label: '部屋の掃除 30分', estimatedMinutes: 30,
+    quantity: { ...workItem().quantity, amount: 30 } });
+  const run = (plans: Plan[], slotDate: string, startTime: string, endDate: string, endTime: string) => {
+    const input = schedulerInput({
+      horizon: { ...root.horizon, startDate: slotDate, endDate: slotDate }, movableWorkItems: [item],
+      availabilityWindows: [{ id: 'user-hard-available', kind: 'available', start: { date: slotDate, time: startTime },
+        end: { date: endDate, time: endTime }, timeZone: root.horizon.timeZone, constraintLevel: 'hard',
+        sourceKind: 'user_declaration', sourceRef: 'declared-window', ownerId: root.ownerId, graphRevision: root.graphRevision }],
+    });
+    expect(input.sourceSelections).toEqual([]);
+    const result = scheduleWeeklyPlanningStableV5Preview({ input, graph: placementGraph(graph()), plans,
+      notBefore: { date, time: '22:00' } });
+    return { status: result.status, unscheduled: result.unscheduledWorkItemIds,
+      candidates: result.candidates.map(({ date, startTime, endTime, durationMinutes }) => ({ date, startTime, endTime, durationMinutes })) };
+  };
+  const nextBaseline = run([], nextDate, '00:00', nextDate, '02:00');
+  expect(nextBaseline).toEqual({ status: 'ready', unscheduled: [],
+    candidates: [{ date: nextDate, startTime: '00:00', endTime: '00:30', durationMinutes: 30 }] });
+  const knownStart = minutesFromPlacementTime('23:30'), knownEnd = minutesFromPlacementTime('24:00');
+  const results = planned.map(plan => {
+    const startDay = run([plan], date, '23:30', nextDate, '00:00');
+    const nextDay = run([plan], nextDate, '00:00', nextDate, '02:00');
+    const overlap = startDay.candidates.map(candidate => Math.max(0,
+      Math.min(knownEnd, minutesFromPlacementTime(candidate.endTime))
+      - Math.max(knownStart, minutesFromPlacementTime(candidate.startTime))));
+    return { rawEndTime: plan.endTime, startDay, overlap, nextDay };
+  });
+  console.info('raw-midnight-control-observation', JSON.stringify({ canonicalStartDay: [knownStart, knownEnd],
+    canonicalNextDay: [], sameOwner: root.ownerId, nextBaseline, results }));
+  expect(results).toEqual([
+    { rawEndTime: '00:00', startDay: { status: 'insufficient_capacity', unscheduled: [item.id], candidates: [] }, overlap: [],
+      nextDay: nextBaseline },
+    { rawEndTime: '24:00', startDay: { status: 'insufficient_capacity', unscheduled: [item.id], candidates: [] },
+      overlap: [], nextDay: nextBaseline },
+  ]);
+
+  const ordinary = planned[0];
+  const busyFor = (plan: Plan, dates = [date, nextDate]) => buildPlacementBusyIntervals({
+    input: root, dates, plans: [plan], scheduleTemplates: [],
+  });
+  expect(busyFor(ordinary)).toEqual([{ date, start: 1400, end: 1440 }]);
+  expect(busyFor(ordinary, [nextDate])).toEqual([]);
+  for (const unaffected of [
+    { ...ordinary, userId: 'other-owner' },
+    { ...ordinary, busy: false },
+    { ...ordinary, classTemplateId: 'class' },
+    { ...ordinary, sourceType: 'timetable' as const, sourceId: 'imported' },
+    { ...ordinary, excludedDates: [date] },
+    { ...ordinary, startTime: '23:30:00' },
+  ]) {
+    expect(busyFor(unaffected)).toEqual([]);
+  }
+  // The existing entry-duration helper treats this exact end-role full day as legal.
+  const fullDay = { ...ordinary, startTime: '00:00' };
+  expect(isValidPlanEntryTimeRange(fullDay)).toBe(true);
+  expect(busyFor(fullDay)).toEqual([{ date, start: 0, end: 1440 }]);
 });

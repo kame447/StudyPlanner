@@ -1,8 +1,10 @@
 import { createScheduleOccurrenceProjection } from '../../../domain/scheduleOccurrence';
+import { getEntryDurationMinutes } from '../../../lib/entryTimeRange';
 import { doesMonthEventOccurOnDate } from '../../../lib/monthEvents';
 import { getRecurrenceWeekday } from '../../../lib/planRecurrence';
 import { buildTimetableImportCandidates } from '../../../lib/timetableImport';
 import type { MonthEvent, Plan, ScheduleTemplate } from '../../../types/domain';
+import { addCalendarDays } from './weeklyPlanningCalendarResolver';
 import type { GenericSchedulerInput } from './weeklyPlanningGenericSchedulerInput';
 import type { WeeklyPlanningPlacementNotBeforeV5 } from './weeklyPlanningStableV5PlacementPolicy';
 
@@ -84,16 +86,38 @@ function addCrossDateInterval(params: {
 function existingPlanIntervals(
   plans: readonly Plan[],
   dates: readonly string[],
+  ownerId: string,
 ): MinuteInterval[] {
   const dateSet = new Set(dates);
+  const previousDates = new Set(dates.map((date) => addCalendarDays(date, -1)));
   return plans.flatMap((plan) => {
-    if (!dateSet.has(plan.date) || plan.excludedDates?.includes(plan.occurrenceDate ?? plan.date)) return [];
-    const interval = clipInterval({
+    const startsInRange = dateSet.has(plan.date);
+    const canSplit = (startsInRange || previousDates.has(plan.date)) && plan.userId === ownerId;
+    if (!startsInRange && !canSplit) return [];
+    if (plan.excludedDates?.includes(plan.occurrenceDate ?? plan.date)) return [];
+    const start = minutesFromPlacementTime(plan.startTime);
+    const end = minutesFromPlacementTime(plan.endTime);
+
+    const ownOrdinaryBusy = canSplit && plan.busy !== false && !plan.classTemplateId && plan.sourceType !== 'timetable';
+    // Split only valid ordinary busy plans with actual time after midnight.
+    const duration = ownOrdinaryBusy && end < start ? getEntryDurationMinutes(plan.startTime, plan.endTime) : 0;
+    const nextDate = duration > 0 && start + duration > MINUTES_PER_DAY
+      ? addCalendarDays(plan.date, 1)
+      : null;
+    // Raw 00:00 in the end role is this day's end, not an added slice.
+    const endsAtDayEnd = startsInRange && ownOrdinaryBusy && plan.endTime === '00:00'
+      && getEntryDurationMinutes(plan.startTime, plan.endTime) > 0;
+    const first = startsInRange ? clipInterval({
       date: plan.date,
-      start: minutesFromPlacementTime(plan.startTime) - EXISTING_PLAN_BUFFER_MINUTES,
-      end: minutesFromPlacementTime(plan.endTime) + EXISTING_PLAN_BUFFER_MINUTES,
-    });
-    return interval ? [interval] : [];
+      start: start - EXISTING_PLAN_BUFFER_MINUTES,
+      end: nextDate || endsAtDayEnd ? MINUTES_PER_DAY : end + EXISTING_PLAN_BUFFER_MINUTES,
+    }) : null;
+    const tail = nextDate && dateSet.has(nextDate) ? clipInterval({
+      date: nextDate,
+      start: 0,
+      end: end + EXISTING_PLAN_BUFFER_MINUTES,
+    }) : null;
+    return [first, tail].filter((interval) => interval !== null);
   });
 }
 
@@ -223,7 +247,7 @@ export function buildPlacementBusyIntervals(params: {
 }): MinuteInterval[] {
   return [
     ...hardConstraintIntervals({ input: params.input, dates: params.dates }),
-    ...existingPlanIntervals(params.plans, params.dates),
+    ...existingPlanIntervals(params.plans, params.dates, params.input.ownerId),
     ...monthEventIntervals({
       ownerId: params.input.ownerId,
       monthEvents: params.monthEvents,
