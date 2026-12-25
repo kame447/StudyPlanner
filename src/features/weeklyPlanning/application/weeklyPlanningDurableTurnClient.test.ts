@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { executeDurableWeeklyTurn, cancelDurableWeeklyTurn, readDurableWeeklyTurnReceipt, saveDurableWeeklyTurnReceipt, durableReceiptKey, type DurableTurnClientPorts } from './weeklyPlanningDurableTurnClient';
+import { executeDurableWeeklyTurn, cancelDurableWeeklyTurn, readDurableWeeklyTurnReceipt, saveDurableWeeklyTurnReceipt, durableReceiptKey, DURABLE_CLIENT_TIMING, type DurableTurnClientPorts } from './weeklyPlanningDurableTurnClient';
 import { createMemoryStorageHarness, installWeeklyPlanningTestStorage } from '../testUtils/weeklyPlanningApplicationTestHarness';
 import { durableReceipt } from './weeklyPlanningDurableTurn.testUtils';
 vi.mock('../../../lib/firebaseClient', () => ({ getFirebaseAuth: () => ({ currentUser: {
@@ -77,6 +77,26 @@ describe('durable browser turn transport', () => {
     const h = harness(); h.fetch.mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(h.response('running')).mockResolvedValueOnce(h.response('completed'));
     await executeDurableWeeklyTurn(h.receipt, { ports: h.ports, resumeOnly: true });
     expect(h.fetch.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
+  });
+  it('keeps status-only 503 retries bounded by the existing receipt deadline', async () => {
+    const h = harness();
+    const waits: number[] = [];
+    const now = h.ports.now();
+    h.ports.wait = async (ms) => { waits.push(ms); };
+    h.ports.now = () => now + DURABLE_CLIENT_TIMING.retentionMs - (waits.length ? 0 : 1);
+    h.fetch.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    await expect(executeDurableWeeklyTurn(h.receipt, { ports: h.ports, resumeOnly: true })).rejects.toThrow('保存期限');
+    expect(waits).toEqual([DURABLE_CLIENT_TIMING.pollBaseMs]);
+    expect(h.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['GET']);
+  });
+  it('does not retry an unavailable admission or an unavailable status after an uncertain admission', async () => {
+    for (const uncertain of [false, true]) {
+      const h = harness();
+      if (uncertain) h.fetch.mockRejectedValueOnce(new TypeError('connection closed'));
+      h.fetch.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+      await expect(executeDurableWeeklyTurn(h.receipt, { ports: h.ports })).rejects.toThrow('受け付けられません');
+      expect(h.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(uncertain ? ['POST', 'GET'] : ['POST']);
+    }
   });
   it('does not create a replacement when a resumed request is missing or failed', async () => {
     for (const response of [new Response(null, { status: 404 }), harness().response('failed')]) {
