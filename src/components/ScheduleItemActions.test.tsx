@@ -12,6 +12,8 @@ import { ScheduleItemRadialMenu, type ScheduleItemRadialMenuProps } from './Sche
 import { DragUndoRedoControls } from './DragUndoRedoControls';
 import { createScheduleOccurrenceProjection, type ScheduleOccurrence } from '../domain/scheduleOccurrence';
 import { createCompletionDraft } from '../lib/scheduleItemActions';
+import { createPlanDraftFromPlan } from '../domain/planner';
+import { normalizeRecurrenceRule } from '../lib/planRecurrence';
 import type { Actual, Plan } from '../types/domain';
 
 vi.mock('react-dom', async original => ({ ...await original<typeof import('react-dom')>(), createPortal: (node: ReactNode) => node }));
@@ -333,5 +335,57 @@ describe('week spanning major-event keyboard actions', () => {
     expect(keyEvent.preventDefault).toHaveBeenCalledOnce();
     expect(renderer!.root.findAllByProps({ role: 'menu' })).toHaveLength(1);
     expect(renderer!.root.findByProps({ role: 'menu' }).props['aria-label']).toBe('終日行事の操作');
+  });
+});
+
+describe('week spanning recurring Plan keyboard actions', () => {
+  const daily: Plan = { ...plan, date: '2026-09-28', startTime: '00:00', endTime: '24:00',
+    repeat: 'daily', repeatUntil: '2026-10-11' };
+  const override: Plan = { ...daily, repeat: 'none', recurrenceRules: [
+    normalizeRecurrenceRule({ kind: 'daily', startDate: daily.date, startTime: '08:00', endTime: '09:00' }, 0),
+    normalizeRecurrenceRule({ kind: 'date', startDate: daily.date, dates: ['2026-10-07'],
+      startTime: '23:15', endTime: '00:45', title: '補講', memo: '追加分' }, 1),
+  ] };
+
+  it.each([
+    { name: 'all-day', source: daily, date: '2026-10-07', title: daily.title },
+    { name: 'overnight from previous week', source: { ...daily, startTime: '23:00', endTime: '01:00' }, date: '2026-10-04', title: daily.title },
+    { name: 'date override', source: override, date: '2026-10-07', title: '補講' },
+  ])('opens the same $name occurrence by native activation and Shift+F10 → edit', async ({ source, date, title }) => {
+    const before = structuredClone(source);
+    const ui = setup('week', [], { plans: [source] });
+    const id = `plan:${source.id}:${date}`;
+    const card = renderer!.root.findByProps({ 'data-schedule-occurrence-id': id });
+    expect(card.type).toBe('button');
+    expect(card.props['data-week-spanning-event']).toBe('true');
+    expect(card.props['aria-label']).toContain(title);
+    expect(card.props.disabled).not.toBe(true);
+    expect(card.props.tabIndex).not.toBe(-1);
+    expect(card.props.onKeyDown).toBeUndefined();
+    const target = new FakeElement(id);
+    for (const key of ['Tab', 'Enter', ' ']) {
+      const keyEvent = { ...ui.event(target), key, shiftKey: false };
+      act(() => ui.section().props.onKeyDown(keyEvent));
+      expect(keyEvent.preventDefault).not.toHaveBeenCalled();
+    }
+    expect(ui.callbacks.onEditPlan).not.toHaveBeenCalled();
+    // Native activation dispatches a click with zero detail; React fixtures do not emulate focus traversal.
+    const click = { ...ui.event(target), currentTarget: target, detail: 0 };
+    act(() => ui.section().props.onClickCapture(click));
+    expect(click.preventDefault).not.toHaveBeenCalled();
+    act(() => card.props.onClick(click));
+    expect(ui.callbacks.onEditPlan).toHaveBeenCalledOnce();
+    expect(renderer!.root.findAllByProps({ role: 'menu' })).toHaveLength(0);
+
+    const keyEvent = { ...ui.event(target), key: 'F10', shiftKey: true };
+    act(() => ui.section().props.onKeyDown(keyEvent));
+    expect(keyEvent.preventDefault).toHaveBeenCalledOnce();
+    await ui.select('編集');
+    expect(ui.callbacks.onEditPlan).toHaveBeenCalledTimes(2);
+    const [[primary], [menu]] = ui.callbacks.onEditPlan.mock.calls;
+    expect(menu).toMatchObject({ date, occurrenceDate: date, sourceDate: source.date, title });
+    expect(createPlanDraftFromPlan(primary)).toMatchObject({ date, title });
+    expect(primary).toEqual(menu);
+    expect(source).toEqual(before);
   });
 });
