@@ -123,6 +123,7 @@ function BookshelfMaterialDialogSession({
   );
   const [status, setStatus] = useState('');
   const [statusTone, setStatusTone] = useState<'info' | 'error'>('info');
+  // The submitted snapshot is fixed. Do not accept edits that would be lost on close.
   const [isSubmitting, setIsSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const coverRevision = useRef(0);
@@ -336,6 +337,7 @@ function BookshelfMaterialDialogSession({
             {!material ? (
               <BookshelfMaterialSearch
                 compact
+                disabled={isSubmitting}
                 onSelectionFocusReturn={() => setCatalogFocusRequest(request => request + 1)}
                 onSelectionPendingChange={(pending) => {
                   pendingCatalogSelection.current = pending;
@@ -397,7 +399,7 @@ function BookshelfMaterialDialogSession({
                       )}
                       <div className="material-metadata-selected-actions">
                         {catalogCandidate.pageCount ? (
-                          <button className="ghost-button" onClick={applyCatalogPageCount} type="button">
+                          <button className="ghost-button" disabled={isSubmitting} onClick={applyCatalogPageCount} type="button">
                             ページ数をペース管理に使う
                           </button>
                         ) : null}
@@ -432,6 +434,7 @@ function BookshelfMaterialDialogSession({
                   <label className="field">
                     <span>教材名{!material ? <small className="material-create-required" aria-hidden="true">必須</small> : null}</span>
                     <input
+                      disabled={isSubmitting}
                       aria-label="教材名"
                       aria-required={!material || undefined}
                       value={name}
@@ -446,6 +449,7 @@ function BookshelfMaterialDialogSession({
                   <label className="field">
                     <span>教科{!material ? <small className="material-create-required" aria-hidden="true">必須</small> : null}</span>
                     <select
+                      disabled={isSubmitting}
                       aria-label="教科"
                       aria-required={!material || undefined}
                       value={subjectId}
@@ -462,6 +466,7 @@ function BookshelfMaterialDialogSession({
                   <label className="field">
                     <span>学習状態</span>
                     <select
+                      disabled={isSubmitting}
                       aria-label="学習状態"
                       value={studyStatus}
                       onChange={(event) => setStudyStatus(event.target.value === 'completed' ? 'completed' : 'studying')}
@@ -477,6 +482,7 @@ function BookshelfMaterialDialogSession({
                   <CreationLayout enabled={!material}>
                     <div className="row-actions">
                       <button
+                        disabled={isSubmitting}
                         className="ghost-button"
                         onClick={() => fileInputRef.current?.click()}
                         type="button"
@@ -485,6 +491,7 @@ function BookshelfMaterialDialogSession({
                       </button>
                       {coverPreviewSource ? (
                         <button
+                          disabled={isSubmitting}
                           className="ghost-button"
                           onClick={() => {
                             beginCoverSelection();
@@ -499,6 +506,7 @@ function BookshelfMaterialDialogSession({
                         </button>
                       ) : null}
                       <input
+                        disabled={isSubmitting}
                         ref={fileInputRef}
                         className="hidden-file-input"
                         accept="image/jpeg,image/png,image/webp"
@@ -517,6 +525,7 @@ function BookshelfMaterialDialogSession({
             <section className="material-pace-settings">
               <label className="material-pace-toggle">
                 <input
+                  disabled={isSubmitting}
                   checked={paceEnabled}
                   onChange={(event) => setPaceEnabled(event.target.checked)}
                   type="checkbox"
@@ -531,6 +540,7 @@ function BookshelfMaterialDialogSession({
                   <label className="field">
                     <span>単位</span>
                     <select
+                      disabled={isSubmitting}
                       value={progressUnit}
                       onChange={(event) =>
                         setProgressUnit(event.target.value as StudyMaterialProgressUnit)
@@ -548,6 +558,7 @@ function BookshelfMaterialDialogSession({
                     <label className="field">
                       <span>単位名</span>
                       <input
+                        disabled={isSubmitting}
                         value={progressUnitLabel}
                         onChange={(event) => setProgressUnitLabel(event.target.value)}
                         placeholder="例: レッスン"
@@ -558,6 +569,7 @@ function BookshelfMaterialDialogSession({
                   <label className="field">
                     <span>総量</span>
                     <input
+                      disabled={isSubmitting}
                       min="0"
                       step="1"
                       value={totalUnits}
@@ -570,6 +582,7 @@ function BookshelfMaterialDialogSession({
                   <label className="field">
                     <span>現在位置</span>
                     <input
+                      disabled={isSubmitting}
                       max={parsedTotalUnits ?? undefined}
                       min="0"
                       step="1"
@@ -583,6 +596,7 @@ function BookshelfMaterialDialogSession({
                   <label className="field">
                     <span>目標日</span>
                     <input
+                      disabled={isSubmitting}
                       value={targetDate}
                       onChange={(event) => setTargetDate(event.target.value)}
                       type="date"
@@ -592,6 +606,7 @@ function BookshelfMaterialDialogSession({
                   <label className="field">
                     <span>1単位あたりの目安時間</span>
                     <input
+                      disabled={isSubmitting}
                       min="0"
                       step="1"
                       value={estimatedMinutesPerUnit}
@@ -604,6 +619,7 @@ function BookshelfMaterialDialogSession({
                   <label className="field">
                     <span>1日の最大量</span>
                     <input
+                      disabled={isSubmitting}
                       min="0"
                       step="1"
                       value={maxUnitsPerDay}
