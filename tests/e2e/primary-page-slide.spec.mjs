@@ -398,6 +398,7 @@ test('the moving destination handles an immediate trusted tap on its visible con
     await expect(page.getByRole('dialog')).toBeVisible();
   } catch (error) {
     const evidence = await page.evaluate(() => window.__earlyBookDiagnostics).catch(() => null);
+    console.error('trusted-in-flight-probe', JSON.stringify(evidence));
     await testInfo.attach('trusted-in-flight-probe.json', { body: Buffer.from(JSON.stringify(evidence)), contentType:'application/json' }).catch(() => {});
     throw error;
   }
