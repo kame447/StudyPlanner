@@ -166,7 +166,15 @@ async function boot(page, mode) {
     ['firebaseClient.ts', 'function getFirebaseAuth() {', 'return { currentUser: { uid: "planner-recovery-owner", getIdToken: async () => "local-fixture-session" } };'],
   ]) {
     await page.route(`**/src/lib/${file}*`, async route => {
-      const response = await route.fetch(); const code = await response.text();
+      const request = route.request();
+      const origin = new globalThis.URL(request.url()).origin;
+      if (origin !== 'http://127.0.0.1:4177') {
+        audit.blockedExternal.push(origin); return route.abort();
+      }
+      expect(request.method()).toBe('GET');
+      const response = await route.fetch({ maxRetries: 1, maxRedirects: 0 });
+      expect(response.ok()).toBe(true);
+      const code = await response.text();
       expect(code.split(marker)).toHaveLength(2); // Fail closed on a changed seam.
       audit.replacedModules.push(file);
       return route.fulfill({ response, body: code.replace(marker, `${marker}\n${injected}`) });
