@@ -343,6 +343,7 @@ test('the moving destination handles an immediate trusted tap on its visible con
   await expect(page.locator('html[data-primary-page-slide]')).toHaveCount(0);
   await page.evaluate(() => {
     window.__earlyBookClick = null;
+    window.__earlyBookDiagnostics = {};
     document.addEventListener('click', event => {
       const item = event.target.closest?.('.bookshelf-empty-dashboard button');
       if (!item) return;
@@ -353,25 +354,51 @@ test('the moving destination handles an immediate trusted tap on its visible con
       };
     }, true);
   });
-  const [pointHandle] = await Promise.all([page.waitForFunction(() => {
-    const button = document.querySelector('.bookshelf-empty-dashboard button');
-    const live = button?.closest('main[data-primary-slide-live]');
-    if (!live) return false;
-    const translate = getComputedStyle(live).translate.split(' ')[0];
-    const offset = Number.parseFloat(translate);
-    const dx = offset * (translate.endsWith('%') ? live.getBoundingClientRect().width / 100 : 1);
-    const r = button.getBoundingClientRect(), y = r.y + r.height / 2;
-    // The live page is moving left. Choose the intersection with the final button rectangle.
-    const left = Math.max(r.left, 0), right = Math.min(r.right - dx, innerWidth - 12);
-    const x = (left + right) / 2;
-    if (!(offset > 7) || x >= innerWidth - 12 || y >= innerHeight - 74 || right - left <= 2) return false;
-    return button.contains(document.elementFromPoint(x,y)) ? {x,y} : false;
-  }, null, { polling: 'raf', timeout: 1700 }), tab(page, 'bookshelf').tap()]);
-  const point = await pointHandle.jsonValue();
-  await page.touchscreen.tap(point.x, point.y);
-  const click = await page.evaluate(() => window.__earlyBookClick);
-  await testInfo.attach('trusted-in-flight-tool.json', { body: Buffer.from(JSON.stringify(click)), contentType:'application/json' });
-  expect(click).toMatchObject({ trusted: true, direction: 'right', received: '教材を追加' });
-  expect(click.offset).toBeGreaterThan(0);
-  await expect(page.getByRole('dialog')).toBeVisible();
+  try {
+    const [pointHandle] = await Promise.all([page.waitForFunction(() => {
+      // Keep first/last samples and counts only, even under repeated RAF polling.
+      const observe = (reason, details = {}) => {
+        const sample = { t: performance.now(), direction: document.documentElement.dataset.primaryPageSlide ?? null, ...details };
+        const bucket = window.__earlyBookDiagnostics[reason];
+        if (bucket) { bucket.count++; bucket.last = sample; }
+        else window.__earlyBookDiagnostics[reason] = { count: 1, first: sample, last: sample };
+        return false;
+      };
+      const button = document.querySelector('.bookshelf-empty-dashboard button');
+      const live = button?.closest('main[data-primary-slide-live]');
+      if (!live) return observe('no-live', { button: Boolean(button),
+        route: document.querySelector('main[data-primary-page]:not([hidden])')?.dataset.primaryPage ?? null });
+      const translate = getComputedStyle(live).translate.split(' ')[0];
+      const offset = Number.parseFloat(translate);
+      // Match the actual screen/layout coordinate space used by route-entry-fade.
+      const dx = live.getBoundingClientRect().x - (live.offsetLeft
+        + (live.offsetParent?.getBoundingClientRect().x ?? -window.scrollX)
+        + (live.offsetParent?.clientLeft ?? 0));
+      const r = button.getBoundingClientRect(), y = r.y + r.height / 2;
+      // The live page is moving left. Choose the intersection with the final button rectangle.
+      const left = Math.max(r.left, 0), right = Math.min(r.right - dx, innerWidth - 12);
+      const x = (left + right) / 2;
+      const sample = { translate, offset, dx, left, right, x, y, buttonLeft: r.left, buttonRight: r.right };
+      if (!(offset > 7)) return observe('offset-low-or-unreadable', sample);
+      if (!(dx > 0)) return observe('layout-dx-not-positive', sample);
+      if (x >= innerWidth - 12 || y >= innerHeight - 74) return observe('outside-viewport', sample);
+      if (right - left <= 2) return observe('no-intersection', sample);
+      const hit = document.elementFromPoint(x, y);
+      if (!button.contains(hit)) return observe('hit-test-miss', { ...sample, hit: hit?.tagName ?? null,
+        hitClass: hit?.getAttribute('class')?.slice(0, 100) ?? null });
+      observe('point-selected', sample);
+      return {x,y};
+    }, null, { polling: 'raf', timeout: 1700 }), tab(page, 'bookshelf').tap()]);
+    const point = await pointHandle.jsonValue();
+    await page.touchscreen.tap(point.x, point.y);
+    const click = await page.evaluate(() => window.__earlyBookClick);
+    await testInfo.attach('trusted-in-flight-tool.json', { body: Buffer.from(JSON.stringify(click)), contentType:'application/json' });
+    expect(click).toMatchObject({ trusted: true, direction: 'right', received: '教材を追加' });
+    expect(click.offset).toBeGreaterThan(0);
+    await expect(page.getByRole('dialog')).toBeVisible();
+  } catch (error) {
+    const evidence = await page.evaluate(() => window.__earlyBookDiagnostics).catch(() => null);
+    await testInfo.attach('trusted-in-flight-probe.json', { body: Buffer.from(JSON.stringify(evidence)), contentType:'application/json' }).catch(() => {});
+    throw error;
+  }
 });
