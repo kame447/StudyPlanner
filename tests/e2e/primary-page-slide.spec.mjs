@@ -336,6 +336,11 @@ test('the moving destination handles an immediate trusted tap on its visible con
     await expect(page.getByRole('dialog')).toBeVisible();
     return;
   }
+  // Exercise a warm, live destination; the separate cold-route test covers the loading handoff.
+  await tab(page, 'bookshelf').tap(); await assertFinal(page, 'bookshelf');
+  await expect(page.locator('html[data-primary-page-slide]')).toHaveCount(0);
+  await tab(page, 'home').tap(); await assertFinal(page, 'home');
+  await expect(page.locator('html[data-primary-page-slide]')).toHaveCount(0);
   await page.evaluate(() => {
     window.__earlyBookClick = null;
     document.addEventListener('click', event => {
@@ -348,16 +353,21 @@ test('the moving destination handles an immediate trusted tap on its visible con
       };
     }, true);
   });
-  await tab(page, 'bookshelf').tap();
-  const point = await page.waitForFunction(() => {
+  const [pointHandle] = await Promise.all([page.waitForFunction(() => {
     const button = document.querySelector('.bookshelf-empty-dashboard button');
     const live = button?.closest('main[data-primary-slide-live]');
     if (!live) return false;
-    const translate = getComputedStyle(live).translate;
-    const r = button.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
-    if (!(Number.parseFloat(translate) > 7) || x >= innerWidth - 12 || y >= innerHeight - 74) return false;
+    const translate = getComputedStyle(live).translate.split(' ')[0];
+    const offset = Number.parseFloat(translate);
+    const dx = offset * (translate.endsWith('%') ? live.getBoundingClientRect().width / 100 : 1);
+    const r = button.getBoundingClientRect(), y = r.y + r.height / 2;
+    // The live page is moving left. Choose the intersection with the final button rectangle.
+    const left = Math.max(r.left, 0), right = Math.min(r.right - dx, innerWidth - 12);
+    const x = (left + right) / 2;
+    if (!(offset > 7) || x >= innerWidth - 12 || y >= innerHeight - 74 || right - left <= 2) return false;
     return button.contains(document.elementFromPoint(x,y)) ? {x,y} : false;
-  }, null, { polling: 'raf', timeout: 1700 }).then(h => h.jsonValue());
+  }, null, { polling: 'raf', timeout: 1700 }), tab(page, 'bookshelf').tap()]);
+  const point = await pointHandle.jsonValue();
   await page.touchscreen.tap(point.x, point.y);
   const click = await page.evaluate(() => window.__earlyBookClick);
   await testInfo.attach('trusted-in-flight-tool.json', { body: Buffer.from(JSON.stringify(click)), contentType:'application/json' });
