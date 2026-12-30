@@ -319,9 +319,9 @@ function actorShard(actorSubjectId: string): number {
 }
 
 function encodeActorFlags(actors: Readonly<Record<string, number>>): string {
-  return Object.entries(actors)
-    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
-    .map(([actorSubjectId, flags]) => `${actorSubjectId}:${flags}`)
+  return Object.keys(actors)
+    .sort()
+    .map((actorSubjectId) => `${actorSubjectId}:${actors[actorSubjectId]}`)
     .join('\n');
 }
 
@@ -814,10 +814,9 @@ export class ProductObservabilityActiveUserSnapshotService {
           value: nextJob as unknown as Record<string, unknown>,
         },
       ],
-      Array.from({ length: ACTIVE_USER_SNAPSHOT_SHARD_COUNT }, (_, index) => ({
-        collection: ACTIVE_USER_SNAPSHOT_ACCUMULATOR_COLLECTION,
-        id: accumulatorId(index),
-      })),
+      // Both reads cover every slot. Only explicit misses can be omitted:
+      // even stale or empty shards must be removed when present.
+      keys.filter((_, index) => index >= controlKeys.length && values[index] !== null),
     );
     if (!committed) {
       return {

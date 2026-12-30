@@ -13,6 +13,7 @@ import type {
 
 export const WEEKLY_APPROVAL_LEDGER_VERSION = 1;
 export const WEEKLY_APPROVAL_LEDGER_MAX_ITEMS = 200;
+const WEEKLY_APPROVAL_LEDGER_MAX_CHARS = 1_000_000;
 
 export type WeeklyPreviewApprovalGuardResult =
   | { allowed: true; metadata: WeeklyPreviewMetadata }
@@ -284,14 +285,28 @@ export function deriveApprovalOperationStatus(
 export function serializeWeeklyApprovalLedger(
   operations: readonly WeeklyDraftApprovalOperation[],
 ): string {
-  const envelope: WeeklyApprovalLedgerEnvelope = {
-    version: WEEKLY_APPROVAL_LEDGER_VERSION,
-    operations: operations.slice(-WEEKLY_APPROVAL_LEDGER_MAX_ITEMS).map(cloneOperation),
-  };
-  return JSON.stringify(envelope);
+  const prefix = `{"version":${WEEKLY_APPROVAL_LEDGER_VERSION},"operations":[`;
+  const suffix = ']}';
+  const envelopeLength = prefix.length + suffix.length;
+  const entries: string[] = [];
+  let length = envelopeLength;
+  const first = Math.max(0, operations.length - WEEKLY_APPROVAL_LEDGER_MAX_ITEMS);
+  for (let i = operations.length - 1; i >= first; i -= 1) {
+    const entry = JSON.stringify(cloneOperation(operations[i]!));
+    // One record can contain many escaped strings. If it cannot fit even alone,
+    // do not let it make all other complete records unreadable.
+    if (envelopeLength + entry.length > WEEKLY_APPROVAL_LEDGER_MAX_CHARS) continue;
+    const nextLength = length + entry.length + (entries.length ? 1 : 0);
+    if (nextLength > WEEKLY_APPROVAL_LEDGER_MAX_CHARS) break;
+    entries.push(entry);
+    length = nextLength;
+  }
+  return prefix + entries.reverse().join(',') + suffix;
 }
 
-function isApprovalItem(value: unknown, maxIdentifierLength = 300): value is WeeklyDraftApprovalItem {
+function isApprovalItem(
+  value: unknown, maxIdentifierLength: number, maxSavedPlanIdLength: number,
+): value is WeeklyDraftApprovalItem {
   if (!isPlainObject(value)
     || !nonemptyBoundedString(value.sourceDraftBlockId, maxIdentifierLength)
     || !ITEM_STATUSES.has(value.status as WeeklyDraftApprovalItemStatus)
@@ -300,7 +315,7 @@ function isApprovalItem(value: unknown, maxIdentifierLength = 300): value is Wee
     || !nonemptyBoundedString(value.updatedAt, 100)) {
     return false;
   }
-  if (value.savedPlanId !== undefined && !nonemptyBoundedString(value.savedPlanId, maxIdentifierLength)) return false;
+  if (value.savedPlanId !== undefined && !nonemptyBoundedString(value.savedPlanId, maxSavedPlanIdLength)) return false;
   if (value.lastErrorCode !== undefined && !nonemptyBoundedString(value.lastErrorCode, 300)) return false;
   return true;
 }
@@ -309,6 +324,7 @@ export function isWeeklyDraftApprovalOperation(
   value: unknown,
   maxItems = WEEKLY_APPROVAL_LEDGER_MAX_ITEMS,
   maxIdentifierLength = 300,
+  maxSavedPlanIdLength = maxIdentifierLength,
 ): value is WeeklyDraftApprovalOperation {
   if (!isPlainObject(value)
     || !nonemptyBoundedString(value.approvalOperationId, maxIdentifierLength)
@@ -321,7 +337,7 @@ export function isWeeklyDraftApprovalOperation(
     || !Array.isArray(value.items)
     || value.items.length === 0
     || value.items.length > maxItems
-    || !value.items.every((item) => isApprovalItem(item, maxIdentifierLength))) {
+    || !value.items.every((item) => isApprovalItem(item, maxIdentifierLength, maxSavedPlanIdLength))) {
     return false;
   }
   if (value.completedAt !== undefined && !nonemptyBoundedString(value.completedAt, 100)) return false;
@@ -330,14 +346,17 @@ export function isWeeklyDraftApprovalOperation(
 }
 
 export function parseWeeklyApprovalLedger(value: string): WeeklyApprovalLedgerEnvelope | null {
-  if (value.length > 1_000_000) return null;
+  if (value.length > WEEKLY_APPROVAL_LEDGER_MAX_CHARS) return null;
   try {
     const parsed = JSON.parse(value) as unknown;
     if (!isPlainObject(parsed)
       || parsed.version !== WEEKLY_APPROVAL_LEDGER_VERSION
       || !Array.isArray(parsed.operations)
       || parsed.operations.length > WEEKLY_APPROVAL_LEDGER_MAX_ITEMS
-      || !parsed.operations.every((operation) => isWeeklyDraftApprovalOperation(operation))) {
+      // Only the saved Plan ID is a repository-encoded document ID (see safeDocumentId).
+      || !parsed.operations.every((operation) => isWeeklyDraftApprovalOperation(
+        operation, WEEKLY_APPROVAL_LEDGER_MAX_ITEMS, 300, 1_400,
+      ))) {
       return null;
     }
     return {

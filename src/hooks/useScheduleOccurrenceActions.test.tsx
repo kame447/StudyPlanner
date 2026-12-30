@@ -63,3 +63,43 @@ it('disables every action for a missing current occurrence and rechecks a retain
   await act(async () => { await oldSelect('complete', occurrences[0]); });
   expect(save).not.toHaveBeenCalled();
 });
+
+it('keeps the latest plan and duration when a retained move button opens the dialog', async () => {
+  act(() => { renderer = create(<Harness />); });
+  await act(async () => { await state.select('move', occurrences[0]); });
+  const previousOpen = state.openMoveDialog;
+  const edit = { ...plan, title: '数学演習', memo: '新版', endTime: '12:30' };
+  act(() => { renderer!.update(<Harness source={edit} />); });
+  expect(state.armedMove?.title).toBe(edit.title);
+  act(() => { previousOpen(); });
+  expect(state.movingPlan).toMatchObject({ title: edit.title, memo: edit.memo, endTime: edit.endTime });
+});
+
+it('does not revive the old move or a retained button when a plan leaves and returns', async () => {
+  act(() => { renderer = create(<Harness />); });
+  await act(async () => { await state.select('move', occurrences[0]); });
+  const previousOpen = state.openMoveDialog;
+  act(() => { renderer!.update(<Harness source={{ ...plan, excludedDates: [plan.date] }} />); });
+  act(() => { renderer!.update(<Harness />); });
+  expect(state.armedMove).toBeNull();
+  act(() => { previousOpen(); });
+  expect(state.movingPlan).toBeNull();
+});
+
+it('does not transfer a move to a replacement Plan sharing a timetable occurrence key', async () => {
+  const original: Plan = { ...plan, sourceType: 'timetable', sourceId: 'slot-1', sourceDate: plan.date };
+  const replacement = { ...original, id: 'replacement' };
+  const project = (source: Plan) => createScheduleOccurrenceProjection({
+    ownerId: plan.userId, startDate: plan.date, endDate: plan.date, plans: [source],
+  }).occurrences[0];
+  const target = project(original);
+  expect(project(replacement).id).toBe(target.id);
+  act(() => { renderer = create(<Harness source={original} />); });
+  await act(async () => { await state.select('move', target); });
+  expect(state.armedMove?.plan.id).toBe(original.id);
+  const previousOpen = state.openMoveDialog;
+  act(() => { renderer!.update(<Harness source={replacement} />); });
+  act(() => { previousOpen(); });
+  expect(state.movingPlan).toBeNull();
+  expect(state.armedMove).toBeNull();
+});
