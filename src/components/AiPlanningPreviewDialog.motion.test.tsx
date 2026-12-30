@@ -1,8 +1,10 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WeeklyPlanDraftBlock } from '../features/weeklyPlanning/types';
-import { createEmptyPlanDraft, createPlanFromDraft } from '../domain/planner';
+import { createEmptyPlanDraft, createPlanDraftFromPlan, createPlanFromDraft } from '../domain/planner';
 import type { Plan } from '../types/domain';
+import { isValidPlanEntryTimeRange } from '../lib/entryTimeRange';
+import { buildTimetableImportCandidates, createPlanDraftFromTimetableImportCandidate } from '../lib/timetableImport';
 import { installFakeMotionEnvironment } from '../lib/motionPreference.testUtils';
 import { AiPlanningPreviewDialog } from './AiPlanningPreviewDialog';
 
@@ -119,6 +121,90 @@ describe('plan preview motion', () => {
     expect(style('block:a')).toEqual({ top: '342px', height: '38px' });
     expect(style('block:b')).toEqual({ top: '380px', height: '38px' });
     expect(style(`plan:${saved.id}`)).toEqual({ top: '418px', height: '38px' });
+  });
+
+  it('clips only a saved non-class overnight plan on its start day and keeps its original clocks', () => {
+    const startDay = '2026-10-17';
+    const nextDay = '2026-10-18';
+    const midnightDay = '2026-10-19';
+    const classDay = '2026-10-20';
+    const timetableDay = '2026-10-21';
+    const savedAt = (date: string, title: string, endTime: string, classTemplateId?: string) => Object.freeze(createPlanFromDraft({
+      ...createEmptyPlanDraft('preview-user', date), title, startTime: '23:00', endTime, type: 'other',
+      ...(classTemplateId ? { classTemplateId } : {}),
+    }));
+    const overnight = savedAt(startDay, 'overnight', '00:30');
+    const dayEnd = savedAt(nextDay, 'explicit day end', '24:00');
+    const midnight = savedAt(midnightDay, 'ordinary midnight', '00:00');
+    const classLinked = savedAt(classDay, 'class-linked legacy row', '00:30', 'class-preview-test');
+    // Import a valid daytime row, then edit its clocks through the existing saved-Plan path.
+    const [lesson] = buildTimetableImportCandidates({
+      date: timetableDay, weekday: 'wed', termId: 'default',
+      templates: [{
+        id: 'imported-lesson', userId: 'preview-user', title: 'imported lesson', subject: 'math',
+        type: 'school-event', weekday: 'wed', startTime: '09:00', endTime: '10:00',
+        memo: '', active: true, createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z',
+      }],
+    });
+    expect(lesson).toBeDefined();
+    const imported = createPlanFromDraft(createPlanDraftFromTimetableImportCandidate(lesson!, 'preview-user', timetableDay));
+    const editedDraft = { ...createPlanDraftFromPlan(imported), startTime: '23:00', endTime: '00:30' };
+    expect(isValidPlanEntryTimeRange(editedDraft)).toBe(true);
+    const timetableSourced = Object.freeze(createPlanFromDraft(editedDraft, imported));
+    expect(timetableSourced).toMatchObject({
+      id: imported.id, sourceType: 'timetable', sourceId: 'imported-lesson', date: timetableDay,
+      startTime: '23:00', endTime: '00:30',
+    });
+    expect(timetableSourced.classTemplateId).toBeUndefined();
+    const planKey = (plan: Plan) => 'plan:' + plan.id;
+    const candidateKey = 'block:late candidate';
+    const label = (plan: Plan) => renderer!.root.findByProps({ 'data-motion-key': planKey(plan) })
+      .findByType('small').children.join('');
+    const next = () => act(() => renderer!.root.findByProps({ 'aria-label': '翌日を表示' }).props.onClick());
+    props.onSave.mockClear();
+    props.onPromote.mockClear();
+    show([
+      block('late candidate', '23:30', '23:50'),
+      { ...block('next-day anchor'), date: nextDay },
+      { ...block('class-day anchor'), date: classDay },
+      { ...block('timetable-day anchor'), date: timetableDay },
+    ], true, [overnight, dayEnd, midnight, classLinked, timetableSourced]);
+
+    const assertOverlap = () => {
+      expect.soft(style(planKey(overnight))).toMatchObject({ left: 'calc(0% + 2px)', width: 'calc(50% - 4px)' });
+      expect.soft(style(candidateKey)).toMatchObject({ left: 'calc(50% + 2px)', width: 'calc(50% - 4px)' });
+    };
+    expect.soft(style(planKey(overnight))).toMatchObject({
+      top: '95.83333333333334%', height: 'max(4.166666666666666%, 12px)',
+    });
+    assertOverlap();
+    expect(label(overnight)).toBe('23:00-00:30');
+    expect(style(planKey(dayEnd)).height).toBe('max(4.166666666666666%, 12px)');
+    expect(style(planKey(midnight)).height).toBe('max(4.166666666666666%, 12px)');
+    expect(style(planKey(classLinked)).height).toBe('max(0.06944444444444445%, 12px)');
+    expect.soft(style(planKey(timetableSourced)).height).toBe('max(0.06944444444444445%, 12px)');
+    expect(label(timetableSourced)).toBe('23:00-00:30');
+
+    dayMode();
+    expect.soft(style(planKey(overnight))).toMatchObject({ top: '874px', height: '38px' });
+    assertOverlap();
+    expect(label(overnight)).toBe('23:00-00:30');
+    expect(overnight.endTime).toBe('00:30');
+    next();
+    expect(renderer!.root.findAllByProps({ 'data-motion-key': planKey(overnight) })).toHaveLength(0);
+    expect(style(planKey(dayEnd))).toEqual({ top: '874px', height: '38px' });
+    expect(label(dayEnd)).toBe('23:00-24:00');
+    next();
+    expect(style(planKey(midnight))).toEqual({ top: '874px', height: '38px' });
+    expect(label(midnight)).toBe('23:00-00:00');
+    next();
+    expect(style(planKey(classLinked))).toEqual({ top: '874px', height: '24px' });
+    expect(label(classLinked)).toBe('23:00-00:30');
+    next();
+    expect.soft(style(planKey(timetableSourced))).toEqual({ top: '874px', height: '24px' });
+    expect(label(timetableSourced)).toBe('23:00-00:30');
+    expect(props.onSave).not.toHaveBeenCalled();
+    expect(props.onPromote).not.toHaveBeenCalled();
   });
 
   it('keeps the promotion control inert and exposes Save as a separate explicit action', () => {
