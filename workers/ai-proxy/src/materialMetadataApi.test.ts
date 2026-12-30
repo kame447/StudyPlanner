@@ -48,6 +48,7 @@ function mockCatalogFlow(options: {
   provider?: 'success' | 'empty' | 'failure' | 'network-failure';
   providerXml?: string;
   details?: 'http-failure' | 'network-failure' | 'body-failure' | 'parse-failure' | 'aborted';
+  cover?: (signal: AbortSignal | null | undefined) => Response | Promise<Response>;
 } = {}) {
   const operations: string[] = [];
   const writes: Array<{ fields: Record<string, unknown> }> = [];
@@ -96,6 +97,7 @@ function mockCatalogFlow(options: {
     }
     if (url.hostname === 'api.openbd.jp') {
       operations.push('cover');
+      if (options.cover) return options.cover(init?.signal);
       return Response.json([{ summary: { isbn: '9784023315686', cover: coverImageUrl } }]);
     }
     throw new Error(`Unexpected fetch: ${url}`);
@@ -124,6 +126,75 @@ function requestMetadata(endpoint: 'search' | 'details', query = '9784023315686'
     { getToken: async () => 'test-service-token' },
   );
 }
+
+describe('optional material cover enrichment', () => {
+  it.each([
+    { endpoint: 'search', phase: 'headers' },
+    { endpoint: 'details', phase: 'body' },
+  ] as const)('returns known $endpoint metadata when the cover $phase time out', async ({ endpoint, phase }) => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    let entered!: () => void;
+    const coverStarted = new Promise<void>((resolve) => { entered = resolve; });
+    let coverSignal: AbortSignal | null | undefined;
+    const { operations, writes } = mockCatalogFlow({
+      cache: 'hit',
+      cover(signal) {
+        coverSignal = signal;
+        if (!signal) {
+          entered();
+          return new Response(null, { status: 503 });
+        }
+        if (phase === 'headers') {
+          return new Promise<Response>((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            entered();
+          });
+        }
+        return new Response(new ReadableStream({
+          start(controller) {
+            signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+          },
+          pull() { entered(); },
+        }, { highWaterMark: 0 }));
+      },
+    });
+
+    const pending = requestMetadata(endpoint);
+    await coverStarted;
+    deadline.abort(new DOMException('Synthetic cover timeout', 'TimeoutError'));
+    const response = await pending;
+    expect(timeout.mock.calls).toEqual([[2_000]]);
+    expect(coverSignal).toBe(deadline.signal);
+    expect(response.status).toBe(200);
+
+    if (endpoint === 'search') {
+      expect(await response.json()).toEqual({ results: [catalogCandidate], cacheHit: true });
+      expect(operations).toEqual(['auth', 'catalog-get', 'cover']);
+      expect(writes).toHaveLength(0);
+    } else {
+      expect(await response.json()).toEqual({
+        candidate: { ...catalogCandidate, edition: '改訂版', pageCount: 381 },
+      });
+      expect(operations).toEqual(['auth', 'catalog-get', 'ndl-details', 'catalog-write', 'cover']);
+      expect(writes).toHaveLength(1);
+      expect(writes[0].fields).not.toHaveProperty('coverImageUrl');
+    }
+  });
+
+  it('does not adopt a cover with the same title but a different ISBN', async () => {
+    const { operations } = mockCatalogFlow({
+      cache: 'hit',
+      cover: () => Response.json([{ summary: {
+        isbn: '9780000000002', title: catalogCandidate.title, cover: 'https://fixture.example/other.jpg',
+      } }]),
+    });
+    const response = await requestMetadata('search');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ results: [catalogCandidate], cacheHit: true });
+    expect(operations).toEqual(['auth', 'catalog-get', 'cover']);
+  });
+});
 
 describe('admitted catalog projection', () => {
   it.each(['absent', 'empty', 'populated'] as const)('preserves optional presence and the response allowlist: %s', async (mode) => {
