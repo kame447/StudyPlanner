@@ -45,6 +45,7 @@ const NDL_OPENSEARCH_URL = 'https://ndlsearch.ndl.go.jp/api/opensearch';
 const NDL_SRU_URL = 'https://ndlsearch.ndl.go.jp/api/sru';
 const NDL_DATA_PROVIDER_ID = 'iss-ndl-opac-national';
 const OPENBD_GET_URL = 'https://api.openbd.jp/v1/get';
+const OPENBD_COVER_TIMEOUT_MS = 2_000;
 const MAX_QUERY_BODY_BYTES = 2048;
 const MAX_RESULTS = 8;
 const MAX_TOC_ITEMS = 80;
@@ -436,6 +437,7 @@ async function enrichCoverUrls(
         Accept: 'application/json',
         'User-Agent': 'StudyPlanner material cover lookup',
       },
+      signal: AbortSignal.timeout(OPENBD_COVER_TIMEOUT_MS),
     });
     if (!response.ok) return candidates;
     const covers = parseOpenBdCoverMap(await response.json());

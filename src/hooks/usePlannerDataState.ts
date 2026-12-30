@@ -8,6 +8,7 @@ import { buildDayTimetableTimeEdit, type DayTimetableTimeChange } from '../domai
 import { buildDayOccurrenceCancellation } from '../domain/dayOccurrenceCancellation';
 import { requireCurrentTimetableImportTemplates } from '../domain/timetableImportAdmission';
 import type { ScheduleOccurrence } from '../domain/scheduleOccurrence';
+import type { StartupSessionCapability } from '../lib/startupSessionScope';
 import { startupTiming } from '../lib/startupTiming';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { PlannerMutationReconciliation } from '../domain/plannerMutationReconciliation';
@@ -97,6 +98,7 @@ import type { DurationActual } from '../types/domain';
 interface UsePlannerDataStateOptions {
   userId: string | null;
   showNotice: ShowNotice;
+  startupScope?: Pick<StartupSessionCapability, 'isCurrent'>;
   deferDayNotes?: boolean;
 }
 
@@ -271,6 +273,7 @@ export function usePlannerDataState(options: UsePlannerDataStateOptions & { defe
 export function usePlannerDataState({
   userId,
   showNotice: showOwnerNotice,
+  startupScope,
   deferDayNotes = false,
 }: UsePlannerDataStateOptions): DeferredDayNotesPlannerDataStateResult {
   const { scope: mutationScope, invalidate: invalidateMutationScope } = usePlannerMutationScope(userId);
@@ -519,10 +522,13 @@ export function usePlannerDataState({
   const isRecurringPlanEdit = isScopedRecurringEditCandidate(editingPlan);
 
   const readPlannerData = useCallback(async (nextUserId: string, bootstrap = false) => {
-    if (!mounted.current) return;
+    if (!mounted.current || startupScope?.isCurrent() === false) return;
     reconciliation.activateOwner(nextUserId);
     const fullReadActivity = reconciliation.captureActivity();
     const loadStart = plannerDataReadAuthority.begin(nextUserId, new Date().toISOString());
+    // A UI session can be revoked before React cleans up the old tree.
+    const isCurrentRead = () => plannerDataReadAuthority.isCurrent(loadStart.token)
+      && startupScope?.isCurrent() !== false;
     publishReadSnapshot();
     if (loadStart.ownerChanged) {
       invalidateMutationScope();
@@ -563,7 +569,7 @@ export function usePlannerDataState({
       startupTiming.measure('periods', () => plannerRepository.getTimetablePeriods(nextUserId)),
     ]);
 
-    if (!plannerDataReadAuthority.isCurrent(loadStart.token)) {
+    if (!isCurrentRead()) {
       return;
     }
 
@@ -583,7 +589,7 @@ export function usePlannerDataState({
     try {
       await startupTiming.measure('timetable-write', () => plannerRepository.applyTimetableMutation(normalizedTimetable.mutation));
     } catch (error) {
-      if (!plannerDataReadAuthority.isCurrent(loadStart.token)) {
+      if (!isCurrentRead()) {
         return;
       }
       console.warn('[Timetable] term canonicalization failed', error);
@@ -593,7 +599,7 @@ export function usePlannerDataState({
       showOwnerNotice('時間割データを整合化できませんでした。再読み込みしてください。', 'error');
     }
 
-      if (!plannerDataReadAuthority.isCurrent(loadStart.token)) {
+      if (!isCurrentRead()) {
         return;
       }
 
@@ -632,6 +638,7 @@ export function usePlannerDataState({
         publishReadSnapshot();
       }
     } catch (error) {
+      if (!isCurrentRead()) return;
       const failedAvailability = plannerDataReadAuthority.fail(
         loadStart.token,
         new Date().toISOString(),
@@ -644,7 +651,7 @@ export function usePlannerDataState({
     } finally {
       reconciliation.pump();
     }
-  }, [clearPlannerDataCollections, deferDayNotes, invalidateMutationScope, plannerDataReadAuthority, publishReadSnapshot, readDayNotes, reconciliation, replaceDayNotes, showOwnerNotice]);
+  }, [clearPlannerDataCollections, deferDayNotes, invalidateMutationScope, plannerDataReadAuthority, publishReadSnapshot, readDayNotes, reconciliation, replaceDayNotes, showOwnerNotice, startupScope]);
 
   // Explicit full refresh remains fresh and covers every repository collection.
   const loadPlannerData = useCallback((ownerId: string) => readPlannerData(ownerId), [readPlannerData]);

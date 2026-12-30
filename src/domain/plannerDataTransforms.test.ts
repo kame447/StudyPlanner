@@ -113,6 +113,55 @@ describe('normalizePlannerTimetableData', () => {
     });
   });
 
+  it.each(['canonical-newer', 'legacy-newer', 'same-time'] as const)(
+    'uses original edit recency for a %s period collision in either order',
+    (scenario) => {
+      const older = '2026-05-01T00:00:00.000Z';
+      const newer = '2026-06-01T00:00:00.000Z';
+      const legacyTerm = term({ id: 'legacy' });
+      const terms = [term(), legacyTerm];
+      const legacy = period({
+        id: 'legacy-period', termId: legacyTerm.id, startTime: '09:00', endTime: '10:00',
+        updatedAt: scenario === 'legacy-newer' ? newer : older,
+      });
+      const canonical = period({
+        id: 'canonical-period', startTime: '11:00', endTime: '12:00',
+        updatedAt: scenario === 'canonical-newer' ? newer : older,
+      });
+      const remapped = { ...legacy, termId: canonicalTermId, updatedAt: now };
+      const legacyWins = scenario !== 'canonical-newer';
+
+      for (const periods of [[legacy, canonical], [canonical, legacy]]) {
+        const result = normalizePlannerTimetableData('owner', {
+          timetableTerms: terms, scheduleTemplates: [], timetablePeriods: periods,
+        }, now);
+        expect(result.timetablePeriods).toEqual([legacyWins ? remapped : canonical]);
+        expect(result.mutation.periodUpserts).toEqual(legacyWins ? [remapped] : []);
+        expect(result.mutation.periodDeletes).toEqual([legacyWins ? canonical : legacy]);
+        expect(normalizePlannerTimetableData('owner', result, '2026-10-03T12:00:00.000Z').mutation).toEqual({
+          userId: 'owner', termUpserts: [], termDeletes: [],
+          templateUpserts: [], templateDeletes: [], periodUpserts: [], periodDeletes: [],
+        });
+      }
+    },
+  );
+
+  it('keeps the first remapped period on a genuine tie in either order', () => {
+    const terms = [term(), term({ id: 'legacy-a' }), term({ id: 'legacy-b' })];
+    const a = period({ id: 'a', termId: 'legacy-a' });
+    const b = period({ id: 'b', termId: 'legacy-b' });
+
+    for (const [first, second] of [[a, b], [b, a]]) {
+      const result = normalizePlannerTimetableData('owner', {
+        timetableTerms: terms, scheduleTemplates: [], timetablePeriods: [first, second],
+      }, now);
+      const remapped = { ...first, termId: canonicalTermId, updatedAt: now };
+      expect(result.timetablePeriods).toEqual([remapped]);
+      expect(result.mutation.periodUpserts).toEqual([remapped]);
+      expect(result.mutation.periodDeletes).toEqual([second]);
+    }
+  });
+
   it('keeps canonical timestamps and references when no persistence changes are needed', () => {
     const source = {
       timetableTerms: [term()], timetablePeriods: [period()], scheduleTemplates: [template()],

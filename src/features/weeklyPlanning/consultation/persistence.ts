@@ -8,11 +8,12 @@ import {
   type ConsultationSessionState,
   type ContextFingerprintInput,
   type ContextSourceBinding,
+  type ContextSourceEnvelope,
   type RequestTemporalContext,
   type ProposalAnswer,
   type ReviewDecision,
 } from './contracts';
-import { buildContextFingerprint } from './context';
+import { buildContextFingerprint, sameContextFingerprint, selectConsumedSourceBindings } from './context';
 import { hasExactKeys, isRecord, isNonEmptyString, isIsoDate, validateAdviceAnswerDocument, type ValidationResult } from './validation';
 
 /** The active leaf plus at most three earlier proposals. */
@@ -48,22 +49,25 @@ function fail<T>(reason: string): ValidationResult<T> { return { ok: false, erro
  * The fingerprint is not an authority or a freshness check; the owner must still re-read the same sources.
  * No raw source items, signals, evidence or material bindings are admitted by this phase.
  */
-function validStoredFingerprint(value: unknown, withdrawn: boolean): boolean {
-  if (!isRecord(value) || !hasExactKeys(value, ['version', 'digest', 'canonicalBasis'])) return false;
-  if (value.digest === CONSULTATION_NO_FRESHNESS_FINGERPRINT.digest) return sameJson(value, CONSULTATION_NO_FRESHNESS_FINGERPRINT);
+function decodeStoredFingerprint(value: unknown, withdrawn: boolean):
+  | { kind: 'legacy' }
+  | { kind: 'source_only'; input: ContextFingerprintInput }
+  | null {
+  if (!isRecord(value) || !hasExactKeys(value, ['version', 'digest', 'canonicalBasis'])) return null;
+  if (value.digest === CONSULTATION_NO_FRESHNESS_FINGERPRINT.digest) return sameJson(value, CONSULTATION_NO_FRESHNESS_FINGERPRINT) ? { kind: 'legacy' } : null;
   if (withdrawn || value.version !== LEARNING_CONSULTATION_FINGERPRINT_VERSION
-    || typeof value.canonicalBasis !== 'string' || typeof value.digest !== 'string' || !/^[0-9a-f]{8}$/.test(value.digest)) return false;
+    || typeof value.canonicalBasis !== 'string' || typeof value.digest !== 'string' || !/^[0-9a-f]{8}$/.test(value.digest)) return null;
   let basis: unknown;
-  try { basis = JSON.parse(value.canonicalBasis); } catch { return false; }
+  try { basis = JSON.parse(value.canonicalBasis); } catch { return null; }
   if (!isRecord(basis) || !hasExactKeys(basis, ['requestTemporalContext', 'sources', 'deterministicSignals', 'evidenceDigests', 'materialBindingBasis'])
-    || !Array.isArray(basis.sources) || basis.sources.length === 0) return false;
-  if (![basis.deterministicSignals, basis.evidenceDigests, basis.materialBindingBasis].every(items => Array.isArray(items) && items.length === 0)) return false;
+    || !Array.isArray(basis.sources) || basis.sources.length === 0) return null;
+  if (![basis.deterministicSignals, basis.evidenceDigests, basis.materialBindingBasis].every(items => Array.isArray(items) && items.length === 0)) return null;
 
   const temporal = basis.requestTemporalContext;
   if (!isRecord(temporal) || !hasExactKeys(temporal, ['currentDate', 'currentDateTime', 'timezone', 'weekStartsOn', 'authoritativeDates'])
     || !isIsoDate(temporal.currentDate) || !isTimestamp(temporal.currentDateTime) || !isNonEmptyString(temporal.timezone)
     || !isCount(temporal.weekStartsOn) || temporal.weekStartsOn > 6 || !isRecord(temporal.authoritativeDates)
-    || !Object.entries(temporal.authoritativeDates).every(([key, date]) => isNonEmptyString(key) && isIsoDate(date))) return false;
+    || !Object.entries(temporal.authoritativeDates).every(([key, date]) => isNonEmptyString(key) && isIsoDate(date))) return null;
 
   const identities = new Set<string>();
   const sources: ContextSourceBinding[] = [];
@@ -73,7 +77,7 @@ function validStoredFingerprint(value: unknown, withdrawn: boolean): boolean {
       || (source.requirement !== 'required' && source.requirement !== 'optional')
       || (source.status !== 'available' && source.status !== 'empty')
       || !(source.sourceBasis === null || isNonEmptyString(source.sourceBasis))
-      || !isNonEmptyString(source.semanticDigest) || !isNonEmptyString(source.authority)) return false;
+      || !isNonEmptyString(source.semanticDigest) || !isNonEmptyString(source.authority)) return null;
     identities.add(source.sourceIdentity);
     sources.push(source as ContextSourceBinding);
   }
@@ -82,7 +86,27 @@ function validStoredFingerprint(value: unknown, withdrawn: boolean): boolean {
     sources, deterministicSignals: [], evidenceDigests: [], materialBindingBasis: [],
   };
   const rebuilt = buildContextFingerprint(input);
-  return rebuilt.canonicalBasis === value.canonicalBasis && rebuilt.digest === value.digest;
+  return rebuilt.canonicalBasis === value.canonicalBasis && rebuilt.digest === value.digest
+    ? { kind: 'source_only', input } : null;
+}
+
+/**
+ * Compare only the source bindings consumed by a stored proposal against current owner reads.
+ * The caller must obtain authoritative owner envelopes. The original temporal context is held
+ * fixed for this comparison, so an unchanged result does not prove temporal freshness,
+ * authorize adoption/promotion, or permit any write.
+ */
+export function recheckStoredSourceBindings(
+  stored: AdviceProposal['contextFingerprint'],
+  currentSources: readonly ContextSourceEnvelope[],
+): 'unchanged' | 'changed' | 'non_revalidatable' {
+  const decoded = decodeStoredFingerprint(stored, false);
+  if (decoded?.kind !== 'source_only') return 'non_revalidatable';
+  const { input } = decoded;
+  const current = selectConsumedSourceBindings(input.sources.map(source => source.sourceIdentity), currentSources);
+  if (!current.ready) return 'non_revalidatable';
+  const rebuilt = buildContextFingerprint({ ...input, sources: current.bindings });
+  return sameContextFingerprint(stored, rebuilt) ? 'unchanged' : 'changed';
 }
 
 function validProposal(value: unknown, state: { consultationId: string }): AdviceProposal | string {
@@ -92,7 +116,7 @@ function validProposal(value: unknown, state: { consultationId: string }): Advic
     || !isId(value.sourceQuestionTurnId) || !(value.supersedes === null || isId(value.supersedes)) || !(value.supersededBy === null || isId(value.supersededBy))
     || !isTimestamp(value.createdAt)) return 'proposal fields';
   if (byteLength(value) > CONSULTATION_MAX_PROPOSAL_BYTES) return 'proposal size';
-  if (!validStoredFingerprint(value.contextFingerprint, value.withdrawnAt !== undefined)) return 'proposal fingerprint';
+  if (!decodeStoredFingerprint(value.contextFingerprint, value.withdrawnAt !== undefined)) return 'proposal fingerprint';
   // Nothing in this slice resolves a date or a material, so a stored proposal carries none.
   if (!Array.isArray(value.temporalResolutions) || value.temporalResolutions.length !== 0
     || !Array.isArray(value.materialBindings) || value.materialBindings.length !== 0) return 'proposal bindings';
