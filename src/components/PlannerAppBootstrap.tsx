@@ -24,7 +24,7 @@ export function PlannerAppBootstrap({ ownerId, children, startupScope, authSessi
       return Boolean(user && user.id === ownerId && !user.requiresEmailVerification);
     } catch { return false; }
   }, [authSession, ownerId, startupScope]);
-  const state = usePlannerAppState({ noticeAutoDismiss: surfaceReady, expectedUserId: ownerId, onBootstrapSettled, isSessionCurrent: startupScope && authSession ? isSessionCurrent : undefined });
+  const state = usePlannerAppState({ noticeAutoDismiss: surfaceReady, expectedUserId: ownerId, onBootstrapSettled, startupScope, isSessionCurrent: startupScope && authSession ? isSessionCurrent : undefined });
   const onReady = useCallback(() => setSurfaceReady(true), []);
   return children(state, onReady);
 }
