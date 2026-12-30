@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ConsultationSessionState, ProposalAnswer, ReviewDecision } from './contracts';
 import {
   CONSULTATION_MAX_PROPOSALS, CONSULTATION_MAX_PROPOSAL_BYTES, CONSULTATION_NO_FRESHNESS_FINGERPRINT, CONSULTATION_WITHDRAWN_ANSWER,
-  validateConsultationSessionState,
+  validateConsultationSessionState, recheckStoredSourceBindings,
 } from './persistence';
 import { buildContextFingerprint } from './context';
 import { withdrawProposalsDerivedFrom } from './storage';
@@ -102,6 +102,26 @@ describe('consultation persistence reader (#246 slice 3)', () => {
     rawBasis.sources[0].items = ['raw content'];
     expect(check(withFingerprint({ ...fingerprint, canonicalBasis: JSON.stringify(rawBasis) })).ok).toBe(false);
     expect(check(propose(fresh(), 'legacy')).ok).toBe(true);
+  });
+
+  it('rechecks the stored consumed owner sources without treating unrelated reads or prompt items as authority', () => {
+    const source = { sourceDomain: 'memory', sourceIdentity: 'memory:record-a', requirement: 'optional' as const,
+      status: 'available' as const, sourceBasis: 'rev-7', semanticDigest: 'digest-7', authority: 'owner_memory',
+      observedAt: NOW, items: [{ id: 'record-a' }] };
+    const fingerprint = buildContextFingerprint({
+      requestTemporalContext: { currentDate: '2026-11-08', currentDateTime: NOW, timezone: 'Asia/Tokyo',
+        weekStartsOn: 1, authoritativeDates: {} },
+      sources: [source], deterministicSignals: [], evidenceDigests: [], materialBindingBasis: [],
+    });
+    const unrelated = { ...source, sourceIdentity: 'memory:record-b', status: 'unavailable' as const, items: [], semanticDigest: null };
+    expect(recheckStoredSourceBindings(fingerprint, [unrelated, { ...source, observedAt: '2026-11-09T09:00:00Z', items: [{ otherProjection: true }] }])).toBe('unchanged');
+    expect(recheckStoredSourceBindings(fingerprint, [{ ...source, semanticDigest: 'digest-8' }])).toBe('changed');
+    expect(recheckStoredSourceBindings(fingerprint, [{ ...source, sourceBasis: 'rev-8' }])).toBe('changed');
+    expect(recheckStoredSourceBindings(fingerprint, [unrelated])).toBe('non_revalidatable');
+    expect(recheckStoredSourceBindings(fingerprint, [source, source])).toBe('non_revalidatable');
+    expect(recheckStoredSourceBindings(fingerprint, [{ ...source, status: 'stale' }])).toBe('non_revalidatable');
+    expect(recheckStoredSourceBindings(CONSULTATION_NO_FRESHNESS_FINGERPRINT, [source])).toBe('non_revalidatable');
+    expect(recheckStoredSourceBindings({ ...fingerprint, digest: '00000000' }, [source])).toBe('non_revalidatable');
   });
 
   it('removes a new fingerprint together with forgotten advice, preserving its review history', () => {

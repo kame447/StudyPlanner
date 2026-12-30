@@ -250,6 +250,8 @@ export function remapTimetableTermId(
 
 export function mergeTimetablePeriodsByTermAndNumber(
   periods: TimetablePeriod[],
+  compareRecency: (candidate: TimetablePeriod, current: TimetablePeriod) => number =
+    (candidate, current) => candidate.updatedAt.localeCompare(current.updatedAt),
 ): {
   periods: TimetablePeriod[];
   obsoletePeriodIds: string[];
@@ -261,7 +263,7 @@ export function mergeTimetablePeriodsByTermAndNumber(
     const key = `${period.termId}:${period.periodNumber}`;
     const current = periodByKey.get(key);
 
-    if (!current || period.updatedAt.localeCompare(current.updatedAt) > 0) {
+    if (!current || compareRecency(period, current) > 0) {
       if (current) {
         obsoletePeriodIds.push(current.id);
       }

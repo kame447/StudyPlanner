@@ -57,10 +57,13 @@ export function loadWebFontStylesheet(preset: WebFontPreset): Promise<void> {
   return load;
 }
 
-export function loadAllWebFontStylesheets(): Promise<void> {
+// Opening the picker requests all samples. A later choice retries only that
+// face and checks the others in the cache, without redownloading failed ones.
+export function loadAllWebFontStylesheets(retry?: WebFontPreset): Promise<void> {
   const presets = FONT_PRESET_OPTIONS.map(option => option.id).filter(isWebFontPreset);
-  return Promise.allSettled(presets.map(loadWebFontStylesheet)).then(results => {
-    if (results.some(result => result.status === 'rejected')) throw new Error('Font stylesheet failed');
+  const requests = presets.map(id => !retry || id === retry ? loadWebFontStylesheet(id) : stylesheetLoads.get(id));
+  return Promise.allSettled(requests).then(results => {
+    if (requests.includes(undefined) || results.some(result => result.status === 'rejected')) throw new Error('Font stylesheet failed');
   });
 }
 
