@@ -79,7 +79,8 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
             const clientLeft = offsetParent?.clientLeft ?? 0;
             liveProbe = { beforeLiveId: probeId(beforeLive), afterLiveId: probeId(live), offsetParentId: probeId(offsetParent),
               beforeLiveX, afterLiveX, offsetLeft, offsetParentX, clientLeft, offsetParentScrollLeft: offsetParent?.scrollLeft ?? null,
-              bodyOffsetLeft: node.offsetLeft, bodyOffsetParentId: probeId(node.offsetParent), scrollX: window.scrollX };
+              bodyOffsetLeft: node.offsetLeft, bodyOffsetParentId: probeId(node.offsetParent), scrollX: window.scrollX,
+              slideDirectionActive: document.documentElement.hasAttribute('data-primary-page-slide') };
             return live ? afterLiveX - (offsetLeft + offsetParentX + clientLeft) : 0;
           })() : live ? live.getBoundingClientRect().x - (live.offsetLeft
             + (live.offsetParent?.getBoundingClientRect().x ?? -window.scrollX)
@@ -124,6 +125,27 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       await expect.poll(() => body.evaluate(node => node.getAnimations().filter(a => a.animationName === 'ui-surface-fade').length)).toBe(0);
       await expect(body).toHaveCSS('opacity', '1');
       await expect.poll(() => page.evaluate(({ route, phase }) => window.__entryFade.samples.filter(s => s.route === route && s.phase === phase && s.visible && !s.pending).length, { route, phase })).toBeGreaterThan(0);
+      // Diagnostic-only coverage: an opaque warm AI route can be recorded
+      // before the slide starts. Keep the same phase until genuine movement
+      // and a later frame without either slide marker have both been observed.
+      if (phase === 'warm-ai' && level === 'standard') {
+        await expect.poll(() => page.evaluate(({ route, phase }) => {
+          const visible = window.__entryFade.samples.filter(s => s.route === route && s.phase === phase && s.visible && !s.pending);
+          const moving = s => s.liveProbe?.afterLiveId != null &&
+            s.liveProbe.beforeLiveId === s.liveProbe.afterLiveId &&
+            s.liveProbe.slideDirectionActive && Math.abs(s.parentX) > 1;
+          const firstIndex = visible.findIndex(moving), first = visible[firstIndex];
+          const progressedIndex = firstIndex < 0 ? -1 : visible.findIndex((s, n) => n > firstIndex &&
+            moving(s) && s.id === first.id && s.liveProbe.afterLiveId === first.liveProbe.afterLiveId &&
+            Math.abs(first.parentX) - Math.abs(s.parentX) >= 8);
+          const settled = progressedIndex >= 0 && visible.slice(progressedIndex + 1).some(s => s.id === first.id &&
+            s.liveProbe?.beforeLiveId === null && s.liveProbe?.afterLiveId === null &&
+            !s.liveProbe.slideDirectionActive && s.parentX === 0);
+          return { motion: progressedIndex >= 0, settled, visible: visible.length, live: visible.filter(moving).length };
+        }, { route, phase }), { timeout: 1500, intervals: [50, 100, 200],
+          message: 'warm AI diagnostic: actual primary movement and a later settled frame must be observed' })
+          .toMatchObject({ motion: true, settled: true });
+      }
       const data = await page.evaluate(({ route, phase }) => ({ samples: window.__entryFade.samples.filter(s => s.route === route && s.phase === phase), entries: window.__entryFade.entries.filter(e => e.route === route && e.phase === phase) }), { route, phase });
       if (opaque) {
         expect(data.entries).toHaveLength(0);
