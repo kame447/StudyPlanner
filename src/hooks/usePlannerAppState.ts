@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { PlannerMutationScopeExpiredError, usePlannerMutationScope, useScopedPlannerState } from './usePlannerMutationScope';
 import { createPlanFromDraft } from '../domain/planner';
 import type { PlannerDataAvailability, PlannerDataRecovery } from '../domain/plannerDataReadAuthority';
+import type { StartupSessionCapability } from '../lib/startupSessionScope';
 import { upsertByKey } from '../lib/collections';
 import { minutesBetween, sortByDateTime } from '../lib/date';
 import {
@@ -147,7 +148,13 @@ interface PlannerAppState {
   currentDayNote: DayNote | DayNoteDraft | null;
 }
 
-export function usePlannerAppState({ noticeAutoDismiss = true, expectedUserId, onBootstrapSettled, isSessionCurrent }: { noticeAutoDismiss?: boolean; expectedUserId?: string; onBootstrapSettled?: () => void; isSessionCurrent?: () => boolean } = {}): PlannerAppState {
+export function usePlannerAppState({ noticeAutoDismiss = true, expectedUserId, onBootstrapSettled, isSessionCurrent, startupScope }: {
+  noticeAutoDismiss?: boolean;
+  expectedUserId?: string;
+  onBootstrapSettled?: () => void;
+  isSessionCurrent?: () => boolean;
+  startupScope?: Pick<StartupSessionCapability, 'isCurrent'>;
+} = {}): PlannerAppState {
   const { notice, showNotice, dismissNotice } = useNoticeState(noticeAutoDismiss);
   const weeklyPlanningApprovalPlanRepository =
     getWeeklyPlanningApprovalPlanRepository();
@@ -238,6 +245,7 @@ export function usePlannerAppState({ noticeAutoDismiss = true, expectedUserId, o
   } = usePlannerDataState({
     userId: user?.id ?? null,
     showNotice,
+    startupScope,
     deferDayNotes: true,
   });
   const { scope: approvalScope, invalidate: invalidateApprovalScope } = usePlannerMutationScope(user?.id ?? null);

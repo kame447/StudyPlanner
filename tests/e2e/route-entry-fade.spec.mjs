@@ -138,7 +138,11 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       expect(unstableFrames).toEqual([]);
       const visible = data.samples.filter(s => s.visible && !s.pending);
       expect(new Set(visible.map(s => s.id)).size).toBe(1);
-      for (const dimension of ['x', 'y', 'width']) expect(Math.max(...visible.map(s => s[dimension])) - Math.min(...visible.map(s => s[dimension]))).toBeLessThanOrEqual(1);
+      for (const dimension of ['x', 'y', 'width']) {
+        const values = visible.map(s => s[dimension]);
+        const min = Math.min(...values), max = Math.max(...values);
+        expect(max - min, `${route}/${phase} ${dimension}: min=${min}, max=${max}`).toBeLessThanOrEqual(1);
+      }
       const bars = visible.map(s => s.chrome.find(c => c?.selector === '.primary-bottom-nav'));
       expect(bars.every(Boolean)).toBe(true);
       for (const dimension of ['x', 'y', 'width', 'height']) expect(Math.max(...bars.map(b => b[dimension])) - Math.min(...bars.map(b => b[dimension]))).toBeLessThanOrEqual(1);

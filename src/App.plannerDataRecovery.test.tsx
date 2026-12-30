@@ -15,6 +15,7 @@ import { HomeAddFlow } from './components/HomeAddFlow';
 import { PrimaryBottomNav } from './components/PrimaryBottomNav';
 import { usePlannerAppState } from './hooks/usePlannerAppState';
 import type { MonthEvent, User } from './types/domain';
+import { createFakeAuthSession } from './test/fakeAuthSession';
 
 const fixture = vi.hoisted(() => ({
   state: {} as Partial<ReturnType<typeof usePlannerAppState>>,
@@ -207,6 +208,59 @@ it('retains the previous App view and Home entry instance while settings owns th
   expect(renderer!.root.findByType('main').props.className).toBe('section-stack schedule-main planner-data-recovery-main');
 });
 
+
+it('revokes the old planner scope immediately on a trace-disabled sign-out and return', async () => {
+  vi.stubEnv('VITE_WEEKLY_PLANNING_TRACE_ENABLED', 'false');
+  const { LaplanceAppRoot } = await import('./components/LaplanceAppRoot');
+  const currentUser = { id: 'owner-a', requiresEmailVerification: false };
+  const fake = createFakeAuthSession({ currentUser });
+  await act(async () => { renderer = create(<LaplanceAppRoot authSession={fake.session} />); });
+  const scope = () => vi.mocked(usePlannerAppState).mock.lastCall?.[0]?.startupScope;
+  const first = scope();
+  expect(first?.isCurrent()).toBe(true);
+  act(() => {
+    fake.emit(null);
+    expect(first?.isCurrent()).toBe(false);
+    fake.emit(currentUser);
+  });
+  expect(scope()).not.toBe(first);
+  expect(scope()?.isCurrent()).toBe(true);
+});
+
+it('revokes the anonymous planner scope before a same-batch Google sign-in completes', async () => {
+  vi.stubEnv('VITE_WEEKLY_PLANNING_TRACE_ENABLED', 'false');
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const { LaplanceAppRoot } = await import('./components/LaplanceAppRoot');
+  const fake = createFakeAuthSession();
+  fixture.state.user = null;
+  const scope = () => vi.mocked(usePlannerAppState).mock.lastCall?.[0]?.startupScope;
+  const currentAtGoogleCompletion = vi.fn();
+  let completeGoogle!: () => void;
+  const googleResult = new Promise<void>(resolve => { completeGoogle = resolve; });
+  fixture.state.signInWithGoogle = vi.fn(async () => {
+    await googleResult;
+    currentAtGoogleCompletion(anonymousScope?.isCurrent());
+  });
+  await act(async () => {
+    renderer = create(<LaplanceAppRoot authSession={fake.session} />, {
+      createNodeMock: () => null,
+      unstable_isConcurrent: true,
+    } as Parameters<typeof create>[1]);
+  });
+  await act(async () => { fake.emit(null); });
+  const anonymousScope = scope();
+  const signInWithGoogle = renderer!.root.findByType(AuthScreen).props.onSignInWithGoogle;
+  let signingIn!: Promise<void>;
+  await act(async () => { signingIn = signInWithGoogle(); });
+  await act(async () => {
+    fake.emit({ id: 'owner-a', requiresEmailVerification: false });
+    completeGoogle();
+    await signingIn;
+  });
+  expect(currentAtGoogleCompletion).toHaveBeenCalledExactlyOnceWith(false);
+  expect(scope()).not.toBe(anonymousScope);
+  expect(scope()?.isCurrent()).toBe(true);
+});
 
 it('standalone and trace-disabled App retain a healthy intro after boot while suppressing notice dismissal and preload', () => {
   vi.stubGlobal('window', { ...window, matchMedia: () => ({ matches: false }) });
