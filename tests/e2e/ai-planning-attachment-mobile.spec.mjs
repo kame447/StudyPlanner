@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { waitForPrimaryPageSlideToSettle } from './support/primary-page-layout.mjs';
 
 async function seedHome(page) {
   await page.addInitScript(() => {
@@ -47,20 +48,27 @@ async function addPreviewCardLayoutFixture(page) {
 async function expectPreviewCardCenteredAndContained(page) {
   const conversation = page.locator('.ai-planning-conversation');
   const previewCard = page.locator('[data-testid="ai-preview-layout-fixture"]');
-  const [scrollContent, previewBox] = await Promise.all([
-    conversation.evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      const style = getComputedStyle(element);
-      const paddingLeft = Number.parseFloat(style.paddingLeft);
-      const paddingRight = Number.parseFloat(style.paddingRight);
+  await waitForPrimaryPageSlideToSettle(page);
+  await expect(previewCard).toBeVisible();
+  // Measure the parent and its card in the same layout snapshot.
+  const { scrollContent, previewBox } = await conversation.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const paddingLeft = Number.parseFloat(style.paddingLeft);
+    const paddingRight = Number.parseFloat(style.paddingRight);
+    const card = element.querySelector('[data-testid="ai-preview-layout-fixture"]');
+    const box = card?.getBoundingClientRect();
 
-      return {
+    return {
+      scrollContent: {
         left: rect.left + paddingLeft,
         right: rect.left + element.clientWidth - paddingRight,
-      };
-    }),
-    previewCard.boundingBox(),
-  ]);
+      },
+      previewBox: box && box.width > 0 && box.height > 0 && getComputedStyle(card).visibility === 'visible'
+        ? { x: box.x, y: box.y, width: box.width, height: box.height }
+        : null,
+    };
+  });
 
   expect(previewBox).not.toBeNull();
 
