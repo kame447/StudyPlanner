@@ -86,7 +86,7 @@ describe('LaplanceAppRoot', () => {
       accept: vi.fn(async () => true), refresh: vi.fn(async () => undefined),
     };
     state.personalization = {
-      loading: false, profile: null, error: '', readFailed: false,
+      loading: false, reading: false, profile: null, error: '', readFailed: false,
       setWeekStartsOn: vi.fn(async () => true), refresh: vi.fn(async () => undefined),
       setDefaultStudyMode: vi.fn(async () => true), resetProfile: vi.fn(async () => true),
     };
@@ -112,10 +112,10 @@ describe('LaplanceAppRoot', () => {
       state.policy.status = 'unavailable'; rerender();
       expect(consentFinished).toHaveBeenCalledExactlyOnceWith('error');
       expect(renderer.root.findAllByType(InitialPrivacyConsentScreen)).toHaveLength(1);
-      state.personalization.loading = true;
+      state.personalization.loading = true; state.personalization.reading = true;
       state.policy.status = 'accepted'; rerender();
       expect(spy).toHaveBeenCalledWith('preferences');
-      state.personalization.loading = false;
+      state.personalization.loading = false; state.personalization.reading = false;
       state.personalization.error = 'fixture failure'; rerender();
       expect(preferencesFinished).toHaveBeenCalledExactlyOnceWith('error');
       expect(renderer.root.findAllByType(InitialWeekStartPreferenceScreen)).toHaveLength(1);
@@ -256,11 +256,11 @@ describe('LaplanceAppRoot', () => {
     expect(state.policy.accept).toHaveBeenCalledTimes(1);
 
     state.policy.status = 'accepted';
-    state.personalization.loading = true;
+    state.personalization.loading = true; state.personalization.reading = true;
     rerender();
     expect(renderer.root.findAllByType(InitialPrivacyConsentScreen)).toHaveLength(0);
     expect(renderer.root.findAllByType(App)).toHaveLength(0);
-    state.personalization.loading = false;
+    state.personalization.loading = false; state.personalization.reading = false;
     rerender();
     const preference = renderer.root.findByType(InitialWeekStartPreferenceScreen);
     await act(async () => { await preference.props.onSave('sunday'); });
@@ -294,14 +294,14 @@ describe('LaplanceAppRoot', () => {
 
   it('waits for personalization and app readiness for an already consented user', () => {
     state.policy.status = 'accepted';
-    state.personalization.loading = true;
+    state.personalization.loading = true; state.personalization.reading = true;
     mount();
     act(() => fake.emit(verifiedUser));
     expect(renderer.root.findAllByType(SplashScreen)).toHaveLength(1);
     expect(renderer.root.findAllByType(App)).toHaveLength(0);
     state.personalization = {
       ...state.personalization,
-      loading: false,
+      loading: false, reading: false,
       profile: {
         schemaVersion: 2,
         weekStartsOn: {

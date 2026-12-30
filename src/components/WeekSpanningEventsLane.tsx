@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react';
+import { resolvePlanOccurrence } from '../lib/planRecurrence';
 import { getScheduleOccurrenceColor, scheduleEventWeekStyle } from '../lib/scheduleEventColor';
 import type { WeekSpanningOccurrenceLayout } from '../lib/scheduleOccurrencePresentation';
 import type { Plan } from '../types/domain';
@@ -96,7 +97,11 @@ export function WeekSpanningEventsLane({
               aria-label={`${occurrence.title}。終日または日を跨ぐ予定。${plan ? 'タップで編集、長押しで操作' : 'タップまたは長押しで操作'}`}
               aria-haspopup={plan ? undefined : 'menu'}
               onClick={plan
-                ? () => onOpenPlan?.(plan)
+                ? () => onOpenPlan?.(
+                    plan.repeat !== 'none' || plan.recurrenceRules.length > 0
+                      ? resolvePlanOccurrence(plan, occurrence.start.date)
+                      : plan,
+                  )
                 : (event) => onOpenOccurrence(occurrence, event.currentTarget)}
               onContextMenu={(event) => event.preventDefault()}
               style={{ ...commonProps.style, cursor: 'pointer' }}

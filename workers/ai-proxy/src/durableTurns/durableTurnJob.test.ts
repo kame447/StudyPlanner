@@ -198,6 +198,33 @@ describe('expired identifier record retention', () => {
     expect(h.storage.remove).toHaveBeenCalledTimes(1); expect(h.read()).toBeUndefined();
     await expect(job.accept(h.input)).rejects.toMatchObject({ code: 'expired_request' });
   });
+  it('does not return a completed result through cancellation after retention without an alarm', async () => {
+    const h = harness();
+    const job = h.create();
+    await job.accept(h.input);
+    await job.run(async () => 'synthetic result');
+    const expiresAt = h.read()!.expiresAt;
+    h.advance(limits.retentionMs - 1);
+    expect(await job.cancel(h.input)).toMatchObject({ status: 'completed', result: 'synthetic result' });
+    h.advance(1);
+    expect(await job.cancel({ ...h.input, ownerId: 'bob' })).toBeNull();
+    expect(h.read()).toHaveProperty('result', 'synthetic result');
+    const expired = await job.cancel(h.input);
+    expect(expired).toMatchObject({ status: 'expired' });
+    expect(expired).not.toHaveProperty('result');
+    expect(h.read()).not.toHaveProperty('result');
+    expect(h.alarms.at(-1)).toBe(expiresAt + limits.expiredRecordRetentionMs);
+
+    const late = harness();
+    const lateJob = late.create();
+    await lateJob.accept(late.input);
+    await lateJob.run(async () => 'another synthetic result');
+    late.advance(purge(late));
+    expect(await lateJob.cancel(late.input)).toBeNull();
+    expect(late.storage.remove).toHaveBeenCalledTimes(1);
+    expect(late.read()).toBeUndefined();
+    await expect(lateJob.accept(late.input)).rejects.toMatchObject({ code: 'expired_request' });
+  });
   it('after the purge, the stale-baseRevision fence is gone by design while a repeated requestId stays refused', async () => {
     const h = harness(); const job = h.create(); await job.accept(h.input); await job.run(async () => 'secret');
     h.advance(purge(h)); await job.run(async () => { throw new Error('must not run'); });
