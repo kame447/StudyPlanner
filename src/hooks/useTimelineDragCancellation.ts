@@ -2,9 +2,11 @@ import { SCHEDULE_RADIAL_GESTURE_START } from '../lib/scheduleRadialGesture';
 import { useEffect, useRef } from 'react';
 
 /** End a gesture when the browser can no longer reliably deliver its release. */
-export function useTimelineDragCancellation(cancelDrag: () => void) {
+export function useTimelineDragCancellation(cancelDrag: () => void, onMultitouch?: () => void) {
   const cancelDragRef = useRef(cancelDrag);
+  const onMultitouchRef = useRef(onMultitouch);
   cancelDragRef.current = cancelDrag;
+  onMultitouchRef.current = onMultitouch;
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -14,7 +16,9 @@ export function useTimelineDragCancellation(cancelDrag: () => void) {
       if (document.visibilityState === 'hidden') cancel();
     };
     const cancelMultitouch = (event: TouchEvent) => {
-      if (event.touches.length !== 1) cancel();
+      if (event.touches.length === 1) return;
+      cancel();
+      if (event.touches.length > 1) onMultitouchRef.current?.();
     };
     const cancelOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') cancel();

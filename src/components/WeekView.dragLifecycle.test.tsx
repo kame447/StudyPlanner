@@ -204,4 +204,106 @@ describe('WeekView touch drag lifecycle', () => {
     await f.end();
     expect(f.onMovePlan).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['undo', 'pointer'], ['redo', 'pointer'],
+    ['undo', 'touch'], ['redo', 'touch'],
+    ['undo', 'rejected'], ['redo', 'rejected'],
+    ['undo', 'fifo'], ['redo', 'fifo'],
+  ] as const)('retains a newer independent drag during %s (%s)', async (operation, order) => {
+    let rows = [plan, { ...plan, id: 'other', seriesId: 'other', title: '国語', startTime: '13:00', endTime: '14:00' }];
+    let ack: Promise<void> | undefined;
+    const onMovePlan = vi.fn(async (item: Plan, target: { date: string; startTime: string; endTime: string }) => {
+      // Mirror the optimistic UI update; persistence may settle later.
+      rows = rows.map(row => row.id === item.id ? { ...row, ...target } : row);
+      renderer!.update(tree());
+      try {
+        await ack;
+      } catch (error) {
+        rows = rows.map(row => row.id === item.id ? item : row);
+        renderer!.update(tree());
+        throw error;
+      }
+    });
+    function tree() {
+      return <WeekView selectedDate={plan.date} plans={rows} actuals={[]} onOpenDay={vi.fn()} onMovePlan={onMovePlan} />;
+    }
+    act(() => { renderer = create(tree()); });
+    const history = (label: string) => renderer!.root.findByProps({ 'aria-label': label });
+    const undo = () => history('変更を元に戻す');
+    const redo = () => history('変更をやり直す');
+    const scroll = { scrollLeft: 0, scrollTop: 23, scrollWidth: 300, clientWidth: 300 };
+    const column = { getBoundingClientRect: () => ({ width: 300, height: 1440 }) };
+    const card = {
+      isConnected: true, setPointerCapture: vi.fn(),
+      closest: (s: string) => s === '.schedule-week-preview-scroll' ? scroll : column,
+      getBoundingClientRect: () => ({ left: 20, top: 80, width: 260, height: 60 }),
+    };
+    const button = (name: string) => renderer!.root.findAllByType('button').find(node =>
+      node.props.className?.includes('schedule-week-plan-button') && node.props.title?.startsWith(name),
+    )!;
+    const swipe = (y: number) => ({ currentTarget: card, touches: [{ identifier: 1, clientX: 100, clientY: y }],
+      preventDefault: vi.fn(), stopPropagation: vi.fn() });
+    async function drag(name: string) {
+      if (order !== 'pointer') {
+        act(() => button(name).props.onTouchStart(swipe(100)));
+        act(() => { vi.advanceTimersByTime(SCHEDULE_LONG_PRESS_MS); });
+        expect(isLocked()).toBe(true);
+        act(() => button(name).props.onTouchMove(swipe(160)));
+        expect(overlays()).toHaveLength(1);
+        await act(async () => { button(name).props.onTouchEnd({ ...swipe(160), touches: [] }); });
+        expect(isLocked()).toBe(false);
+        expect(overlays()).toHaveLength(0);
+        return;
+      }
+      const evt = { pointerType: 'mouse', pointerId: 1, isPrimary: true, button: 0, currentTarget: card,
+        clientX: 100, clientY: 100, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+      act(() => button(name).props.onPointerDown(evt));
+      act(() => button(name).props.onPointerMove({ ...evt, clientY: 160 }));
+      expect(overlays()).toHaveLength(1);
+      await act(async () => { button(name).props.onPointerUp({ ...evt, clientY: 160 }); });
+      expect(overlays()).toHaveLength(0);
+    }
+    await drag('数学');
+    expect(rows[0].startTime).toBe('10:00');
+    if (operation === 'redo') await act(async () => { undo().props.onClick(); });
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    ack = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
+    await act(async () => { (operation === 'undo' ? undo() : redo()).props.onClick(); });
+    ack = undefined;
+    expect(undo().props.disabled && redo().props.disabled).toBe(true);
+    expect(rows[0].startTime).toBe(operation === 'undo' ? '09:00' : '10:00');
+    const beforeRepeat = onMovePlan.mock.calls.length;
+    await act(async () => { undo().props.onClick(); redo().props.onClick(); });
+    expect(onMovePlan).toHaveBeenCalledTimes(beforeRepeat);
+    if (order === 'fifo') await act(async () => { resolve(); });
+    await drag('国語');
+    expect(rows[1].startTime).toBe('14:00');
+    expect(undo().props.disabled && redo().props.disabled).toBe(order !== 'fifo');
+    // The very next swipe is below the long-press threshold. It must neither
+    // claim the drag lock nor submit a third movement, even with a late save.
+    const count = onMovePlan.mock.calls.length;
+    const movement = swipe(24);
+    act(() => button('国語').props.onTouchStart(swipe(100)));
+    act(() => button('国語').props.onTouchMove(movement));
+    expect(movement.preventDefault).not.toHaveBeenCalled();
+    expect(nativeMove()).toBe(false);
+    act(() => button('国語').props.onTouchEnd({ ...swipe(24), touches: [] }));
+    expect(onMovePlan).toHaveBeenCalledTimes(count);
+    if (order !== 'fifo') await act(async () => {
+      if (order === 'rejected') reject(new Error('save failed'));
+      else resolve();
+    });
+    const aAtOrigin = (operation === 'undo') !== (order === 'rejected');
+    const expectedA = aAtOrigin ? '09:00' : '10:00';
+    expect(undo().props.disabled).toBe(false);
+    const staleRedo = !redo().props.disabled;
+    await act(async () => { undo().props.onClick(); });
+    expect({ staleRedo, target: onMovePlan.mock.calls[onMovePlan.mock.calls.length - 1][0].id, starts: rows.map(row => row.startTime) })
+      .toEqual({ staleRedo: false, target: 'other', starts: [expectedA, '13:00'] });
+    expect(undo().props.disabled).toBe(aAtOrigin);
+    expect(redo().props.disabled).toBe(false);
+    expect(scroll.scrollTop).toBe(23);
+  });
 });

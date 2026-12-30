@@ -63,7 +63,7 @@ async function boot(page, motion = 'standard', reducedMotion = 'no-preference', 
 let nextNativeProbeId = 0;
 function observesNativeReturn(page, from, to) {
   const size = page.viewportSize();
-  return from === 'ai-planning' && to === 'home' && size?.width === 390 && size?.height === 844;
+  return (from === 'ai-planning' || from === 'schedule') && to === 'home' && size?.width === 390 && size?.height === 844;
 }
 
 async function arm(page, from, to, nativeProbeId = null) {
@@ -81,7 +81,7 @@ async function arm(page, from, to, nativeProbeId = null) {
     };
     const state = { from, to, frames: [], active: [], departures: [], routes: [], directions: [], input: [],
       baseline: { nav: measure(navbar), header: measure(header) } };
-    const diagnoseReturn = from === 'ai-planning' && to === 'home';
+    const diagnoseReturn = (from === 'ai-planning' && to === 'home') || (from === 'schedule' && to === 'home' && observeNative);
     const diagIds = new WeakMap(); let nextDiagId = 1;
     const diagId = node => { if (!node) return null; if (!diagIds.has(node)) diagIds.set(node, nextDiagId++); return diagIds.get(node); };
     const scalar = value => typeof value === 'number' ? value :
