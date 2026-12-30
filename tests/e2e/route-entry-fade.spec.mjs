@@ -60,10 +60,24 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           const node = document.querySelector(selector);
           if (!node?.getClientRects().length) continue;
           const style = getComputedStyle(node);
-          const diagnoseWarmAi = route === 'ai' && phase === 'warm-ai';
-          const beforeLive = diagnoseWarmAi ? node.closest('main[data-primary-slide-live]') : null;
-          const beforeLiveX = beforeLive?.getBoundingClientRect().x ?? null;
+          const diagnoseEntryMotion = (route === 'ai' && phase === 'warm-ai')
+            || (route === 'home' && (phase === 'cold-home' || phase === 'warm-home'));
+          const beforeMain = diagnoseEntryMotion ? node.closest('main') : null;
+          const beforeLive = diagnoseEntryMotion ? node.closest('main[data-primary-slide-live]') : null;
+          const beforeOffsetParent = beforeLive?.offsetParent ?? null;
+          const beforeOffsetLeft = beforeLive?.offsetLeft ?? null;
+          const beforeOffsetParentX = beforeLive ? beforeOffsetParent?.getBoundingClientRect().x ?? -window.scrollX : null;
+          const beforeClientLeft = beforeLive ? beforeOffsetParent?.clientLeft ?? 0 : null;
+          const beforeOffsetParentScrollLeft = beforeOffsetParent?.scrollLeft ?? null;
+          const beforeScrollX = diagnoseEntryMotion ? window.scrollX : null;
+          const beforeDirection = diagnoseEntryMotion ? document.documentElement.getAttribute('data-primary-page-slide') : null;
+          const beforeReadStart = diagnoseEntryMotion ? performance.now() : null;
+          const beforeLiveRect = beforeLive?.getBoundingClientRect() ?? null;
+          const beforeLiveX = beforeLiveRect?.x ?? null;
+          const beforeReadEnd = diagnoseEntryMotion ? performance.now() : null;
+          const bodyReadStart = diagnoseEntryMotion ? performance.now() : null;
           const rect = node.getBoundingClientRect();
+          const bodyReadEnd = diagnoseEntryMotion ? performance.now() : null;
           // The real primary route can slide now. Verify that its local
           // layout is still stable by removing only the ancestor's measured
           // horizontal motion. Keep the screen coordinate as evidence.
@@ -72,12 +86,22 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           // WebKit can report computed animation values from a different
           // compositor tick; use layout offsets for the unmoved ancestor.
           let liveProbe = null;
-          const parentX = diagnoseWarmAi ? (() => {
-            const afterLiveX = live?.getBoundingClientRect().x ?? null;
+          const parentX = diagnoseEntryMotion ? (() => {
+            const afterReadStart = performance.now();
+            const afterLiveRect = live?.getBoundingClientRect() ?? null;
+            const afterLiveX = afterLiveRect?.x ?? null;
+            const afterReadEnd = performance.now();
             const offsetLeft = live?.offsetLeft ?? 0, offsetParent = live?.offsetParent;
             const offsetParentX = live ? offsetParent?.getBoundingClientRect().x ?? -window.scrollX : 0;
             const clientLeft = offsetParent?.clientLeft ?? 0;
-            liveProbe = { beforeLiveId: probeId(beforeLive), afterLiveId: probeId(live), offsetParentId: probeId(offsetParent),
+            const rectFields = r => r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+            liveProbe = { beforeMainId: probeId(beforeMain), afterMainId: probeId(node.closest('main')),
+              beforeLiveId: probeId(beforeLive), afterLiveId: probeId(live),
+              beforeOffsetParentId: probeId(beforeOffsetParent), offsetParentId: probeId(offsetParent),
+              beforeOffsetLeft, beforeOffsetParentX, beforeClientLeft, beforeOffsetParentScrollLeft, beforeScrollX,
+              beforeDirection, afterDirection: document.documentElement.getAttribute('data-primary-page-slide'),
+              rects: { before: rectFields(beforeLiveRect), body: rectFields(rect), after: rectFields(afterLiveRect) },
+              readTimes: { before: [beforeReadStart, beforeReadEnd], body: [bodyReadStart, bodyReadEnd], after: [afterReadStart, afterReadEnd] },
               beforeLiveX, afterLiveX, offsetLeft, offsetParentX, clientLeft, offsetParentScrollLeft: offsetParent?.scrollLeft ?? null,
               bodyOffsetLeft: node.offsetLeft, bodyOffsetParentId: probeId(node.offsetParent), scrollX: window.scrollX,
               slideDirectionActive: document.documentElement.hasAttribute('data-primary-page-slide') };
@@ -115,7 +139,7 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           });
           samples.push({ phase, route, id: id(node), t: performance.now(), opacity: Number(style.opacity), transform: style.transform,
             overlayOpen: Boolean(node.querySelector('.ai-chat-drawer-layer')), visible: node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }), pending: node.hasAttribute('data-initial-layout-pending'),
-            x: rect.x - parentX, screenX: rect.x, parentX, y: rect.y, width: rect.width, chrome, ...(diagnoseWarmAi ? { liveProbe } : {}),
+            x: rect.x - parentX, screenX: rect.x, parentX, y: rect.y, width: rect.width, chrome, ...(diagnoseEntryMotion ? { liveProbe } : {}),
             // Root stability does not imply stationary descendants. Keep these
             // observations separate: schedule CRUD/period motion is unchanged.
             descendants: ['month', 'week', 'day'].includes(route) ? [...node.querySelectorAll('[data-motion-key]')].map(child => {
