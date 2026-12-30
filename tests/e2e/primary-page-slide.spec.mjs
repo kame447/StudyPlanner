@@ -63,7 +63,7 @@ async function boot(page, motion = 'standard', reducedMotion = 'no-preference', 
 let nextNativeProbeId = 0;
 function observesNativeReturn(page, from, to) {
   const size = page.viewportSize();
-  return (from === 'ai-planning' || from === 'schedule') && to === 'home' && size?.width === 390 && size?.height === 844;
+  return size?.width === 390 && size?.height === 844 && (((from === 'ai-planning' || from === 'schedule' || from === 'timetable') && to === 'home') || (from === 'bookshelf' && to === 'ai-planning'));
 }
 
 async function arm(page, from, to, nativeProbeId = null) {
@@ -81,7 +81,7 @@ async function arm(page, from, to, nativeProbeId = null) {
     };
     const state = { from, to, frames: [], active: [], departures: [], routes: [], directions: [], input: [],
       baseline: { nav: measure(navbar), header: measure(header) } };
-    const diagnoseReturn = (from === 'ai-planning' && to === 'home') || (from === 'schedule' && to === 'home' && observeNative);
+    const diagnoseReturn = (from === 'ai-planning' && to === 'home') || observeNative;
     const diagIds = new WeakMap(); let nextDiagId = 1;
     const diagId = node => { if (!node) return null; if (!diagIds.has(node)) diagIds.set(node, nextDiagId++); return diagIds.get(node); };
     const scalar = value => typeof value === 'number' ? value :
@@ -168,6 +168,7 @@ async function arm(page, from, to, nativeProbeId = null) {
     const onClick = event => {
       const button = event.target.closest?.('button[data-nav-item]');
       if (button) state.input.push({ id: button.dataset.navItem, trusted: event.isTrusted });
+      try { if (button && diagnoseReturn) addEvent({ type: 'nav-click', id: button.dataset.navItem, trusted: event.isTrusted, eventTimeStamp: event.timeStamp }); } catch { /* diagnostic only */ }
     };
     navbar.addEventListener('click', onClick, true);
     function tick(rafTime) {
