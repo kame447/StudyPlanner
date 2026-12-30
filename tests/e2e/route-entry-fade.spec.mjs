@@ -32,8 +32,9 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       for (const key of ['studyplanner.actuals', 'studyplanner.todos.v1', 'studyplanner.studyMaterials.v1', 'studyplanner.studySubjects.v1']) localStorage.setItem(key, '[]');
       // Keep the ordinary flowing fake clock: pausing it before mount would stop
       // Home's real rAF fitter as well as the intended animation observation.
-      const samples = [], entries = [], ids = new WeakMap(); let nextId = 1, phase = 'initial', active = true, frame;
+      const samples = [], entries = [], ids = new WeakMap(), probeIds = new WeakMap(); let nextId = 1, nextProbeId = 1, phase = 'initial', active = true, frame;
       const id = node => { if (!ids.has(node)) ids.set(node, nextId++); return ids.get(node); };
+      const probeId = node => { if (!node) return null; if (!probeIds.has(node)) probeIds.set(node, nextProbeId++); return probeIds.get(node); };
       const started = event => {
         const route = Object.entries(roots).find(([, selector]) => event.target.matches?.(selector));
         if (!route || event.animationName !== 'ui-surface-fade') return;
@@ -58,7 +59,11 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
         for (const [route, selector] of Object.entries(roots)) {
           const node = document.querySelector(selector);
           if (!node?.getClientRects().length) continue;
-          const style = getComputedStyle(node), rect = node.getBoundingClientRect();
+          const style = getComputedStyle(node);
+          const diagnoseWarmAi = route === 'ai' && phase === 'warm-ai';
+          const beforeLive = diagnoseWarmAi ? node.closest('main[data-primary-slide-live]') : null;
+          const beforeLiveX = beforeLive?.getBoundingClientRect().x ?? null;
+          const rect = node.getBoundingClientRect();
           // The real primary route can slide now. Verify that its local
           // layout is still stable by removing only the ancestor's measured
           // horizontal motion. Keep the screen coordinate as evidence.
@@ -66,7 +71,17 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           // Sample the live ancestor and body in the same coordinate space.
           // WebKit can report computed animation values from a different
           // compositor tick; use layout offsets for the unmoved ancestor.
-          const parentX = live ? live.getBoundingClientRect().x - (live.offsetLeft
+          let liveProbe = null;
+          const parentX = diagnoseWarmAi ? (() => {
+            const afterLiveX = live?.getBoundingClientRect().x ?? null;
+            const offsetLeft = live?.offsetLeft ?? 0, offsetParent = live?.offsetParent;
+            const offsetParentX = live ? offsetParent?.getBoundingClientRect().x ?? -window.scrollX : 0;
+            const clientLeft = offsetParent?.clientLeft ?? 0;
+            liveProbe = { beforeLiveId: probeId(beforeLive), afterLiveId: probeId(live), offsetParentId: probeId(offsetParent),
+              beforeLiveX, afterLiveX, offsetLeft, offsetParentX, clientLeft, offsetParentScrollLeft: offsetParent?.scrollLeft ?? null,
+              bodyOffsetLeft: node.offsetLeft, bodyOffsetParentId: probeId(node.offsetParent), scrollX: window.scrollX };
+            return live ? afterLiveX - (offsetLeft + offsetParentX + clientLeft) : 0;
+          })() : live ? live.getBoundingClientRect().x - (live.offsetLeft
             + (live.offsetParent?.getBoundingClientRect().x ?? -window.scrollX)
             + (live.offsetParent?.clientLeft ?? 0)) : 0;
           const chrome = ['.app-shell', '.primary-app-header', '.primary-bottom-nav'].map(selector => {
@@ -76,7 +91,7 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           });
           samples.push({ phase, route, id: id(node), t: performance.now(), opacity: Number(style.opacity), transform: style.transform,
             overlayOpen: Boolean(node.querySelector('.ai-chat-drawer-layer')), visible: node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }), pending: node.hasAttribute('data-initial-layout-pending'),
-            x: rect.x - parentX, screenX: rect.x, parentX, y: rect.y, width: rect.width, chrome,
+            x: rect.x - parentX, screenX: rect.x, parentX, y: rect.y, width: rect.width, chrome, ...(diagnoseWarmAi ? { liveProbe } : {}),
             // Root stability does not imply stationary descendants. Keep these
             // observations separate: schedule CRUD/period motion is unchanged.
             descendants: ['month', 'week', 'day'].includes(route) ? [...node.querySelectorAll('[data-motion-key]')].map(child => {
