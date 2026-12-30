@@ -148,3 +148,62 @@ it('app off and reduced changes do not interrupt healthy startup playback', asyn
   }
   ended(); expect(visible()).toBe(true);
 });
+
+it.each([true, false])('rechecks the media clock before treating delayed progress events as a stall, loading=%s', async loading => {
+  await mount(loading);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_999); });
+  // The native decoder has advanced but its next timeupdate task has not yet run.
+  media.currentTime = 3.999;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  assertBlocked();
+  expect(media.pause).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  media.currentTime = 5;
+  ended();
+  expect(visible()).toBe(!loading);
+  expect(vi.getTimerCount()).toBe(0);
+  if (loading) {
+    expect(renderer!.root.findByType(SplashScreen).props.videoOutcome).toBe('ended');
+    ready(); expect(visible()).toBe(true);
+  }
+});
+
+it('still bounds a genuine pause after a delayed progress notification', async () => {
+  await mount(true);
+  media.currentTime = 1;
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+  assertBlocked();
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_999); }); assertBlocked();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(renderer!.root.findByType(SplashScreen).props.videoOutcome).toBe('stalled');
+  expect(visible()).toBe(false); expect(vi.getTimerCount()).toBe(0);
+  ready(); expect(visible()).toBe(true);
+});
+
+it('does not complete playback if hidden before the visibility callback is delivered', async () => {
+  await mount(false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_999); });
+  page.visibilityState = 'hidden';
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  assertBlocked();
+  expect(vi.getTimerCount()).toBe(0);
+  act(() => page.hide(true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  assertBlocked(); expect(vi.getTimerCount()).toBe(0);
+  act(() => page.hide(false));
+  expect(media.play).toHaveBeenCalledTimes(2); assertBlocked();
+  ended(); expect(visible()).toBe(true);
+});
+
+it('disposes a rescheduled no-progress watch on startup teardown', async () => {
+  await mount(true);
+  media.currentTime = 2;
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+  assertBlocked(); expect(vi.getTimerCount()).toBe(1);
+  act(() => renderer!.unmount()); renderer = undefined;
+  expect(vi.getTimerCount()).toBe(0);
+  await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+  expect(media.play).toHaveBeenCalledTimes(1);
+  expect(media.pause).toHaveBeenCalledTimes(1);
+});
