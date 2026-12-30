@@ -22,6 +22,8 @@ const Harness = forwardRef<WeeklyPlanningApplication, UseWeeklyPlanningApplicati
 let restoreStorage: (() => void) | undefined; let renderer: ReactTestRenderer | undefined;
 let job: DurableTurnJob; let record: DurableTurnRecord | undefined; let methods: string[]; let providerCalls: number;
 let windowEvents: EventTarget;
+let nextStatusTemporarilyUnavailable: boolean;
+let statusRequests: { conversationId: string | null; requestId: string | null }[];
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] }); vi.setSystemTime('2026-10-13T21:00:00Z');
   vi.stubEnv('VITE_DURABLE_WEEKLY_TURNS', 'enabled'); vi.stubEnv('VITE_WEEKLY_PLANNING_TRACE_ENABLED', 'false');
@@ -33,6 +35,7 @@ beforeEach(() => {
   vi.spyOn(aiConfig, 'getCloudflareAiProxyUrl').mockReturnValue('https://proxy.fixture.test');
   vi.spyOn(firebase, 'getFirebaseAuth').mockReturnValue({ currentUser: { uid: OWNER, getIdToken: async () => 'synthetic' } } as never);
   record = undefined; methods = []; providerCalls = 0;
+  nextStatusTemporarilyUnavailable = false; statusRequests = [];
   job = new DurableTurnJob({ read: async () => record && structuredClone(record), write: async (value) => { record = structuredClone(value); }, alarmAt: async () => {}, remove: async () => { record = undefined; } });
   vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     if (!String(url).includes('/weekly-planning/turns')) return Response.json({ ok: true });
@@ -41,19 +44,24 @@ beforeEach(() => {
     const query = new URL(String(url)).searchParams;
     if (init?.method === 'DELETE') return Response.json(await job.cancel({ ownerId: OWNER, conversationId: query.get('conversationId')!,
       requestId: query.get('requestId')!, baseRevision: Number(query.get('baseRevision')), startedAt: Number(query.get('startedAt')) }));
+    statusRequests.push({ conversationId: query.get('conversationId'), requestId: query.get('requestId') });
+    if (nextStatusTemporarilyUnavailable) {
+      nextStatusTemporarilyUnavailable = false;
+      return Response.json({ error: 'durable_turns_unavailable' }, { status: 503 });
+    }
     const state = await job.status({ ownerId: OWNER, conversationId: query.get('conversationId')!, requestId: query.get('requestId')! });
     return state ? Response.json(state) : new Response(null, { status: 404 });
   }));
 });
 afterEach(() => { act(() => renderer?.unmount()); renderer = undefined; restoreStorage?.(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers(); resetWeeklyPlanningStableV5RuntimeSessionsForTest(); });
-async function mount() {
+async function mount(prepare = true) {
   const database = createWeeklyPlanningApprovalMemoryState(); const repository = createMemoryWeeklyPlanningApprovalPlanRepository(database);
   const ref = createRef<WeeklyPlanningApplication>();
   await act(async () => { renderer = create(<Harness ref={ref} userId={OWNER} selectedDate={DATE} plans={[]} scheduleTemplates={[]}
     isPlannerDataSnapshotCurrent={() => true} plannerDataAvailability={createReadyPlannerDataAvailability(OWNER)}
     saveWeeklyApprovedPlan={repository.saveApprovedPlan} completeWeeklyApprovalOperation={repository.completeOperation} />); });
   await act(async () => { ref.current!.chat.initialize(); });
-  await act(async () => { expect((await ref.current!.prepareTurn()).ready).toBe(true); });
+  if (prepare) await act(async () => { expect((await ref.current!.prepareTurn()).ready).toBe(true); });
   return { ref, database };
 }
 async function runAlarm() {
@@ -122,4 +130,61 @@ it('only explicit cancellation stops accepted work and is not resumed after relo
   expect(second.ref.current!.state.pendingTurn).toBeUndefined(); expect(providerCalls).toBe(0);
   expect(methods.filter((method) => method === 'POST')).toHaveLength(1);
   expect(methods).toContain('DELETE');
+});
+
+// An unavailable status endpoint does not make an already saved reply a failed turn.
+it.each(['healthy', 'status read 503 once', 'worker failed'] as const)('reopened conversation: %s', async kind => {
+  const initial = await mount(); let submission!: Promise<WeeklyPlanningTurnSubmissionResult>;
+  await act(async () => {
+    submission = initial.ref.current!.submitTurn('10月14日の計画を立てたい');
+    await vi.waitFor(() => expect(record?.status).toBe('queued'));
+  });
+  const receipt = readDurableWeeklyTurnReceipt(OWNER)!;
+  const sameRequest = { requestId: receipt.pending.requestId, conversationId: receipt.pending.conversationId };
+  expect(methods).toEqual(['POST']);
+  await act(async () => renderer!.unmount());
+  renderer = undefined;
+  if (kind === 'worker failed') await job.run(async () => { throw new Error('synthetic terminal execution error'); });
+  else await runAlarm();
+  const expectedWorker = kind === 'worker failed' ? 'failed' : 'completed';
+  expect((await job.status({ ownerId: OWNER, ...sameRequest }))?.status).toBe(expectedWorker);
+  resetWeeklyPlanningStableV5RuntimeSessionsForTest();
+
+  nextStatusTemporarilyUnavailable = kind === 'status read 503 once';
+  // Current-turn bootstrap legitimately makes a new turn's prepareTurn not ready.
+  const reopened = await mount(false);
+  const duringStatusError = reopened.ref.current!.state;
+  const receiptDuringStatusError = readDurableWeeklyTurnReceipt(OWNER);
+  const methodsAtReopen = [...methods];
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect((await submission).accepted).toBe(false);
+  expect(reopened.ref.current!.state.pendingTurn).toBeUndefined();
+  const assistants = () => reopened.ref.current!.state.messages.filter(message => message.role === 'assistant')
+    .map(message => message.content);
+  const expected = kind === 'worker failed' ? '週間計画の会話状態を更新できませんでした。' : 'どの学習を計画しましょうか？';
+  const expectedRequests = kind === 'status read 503 once' ? [sameRequest, sameRequest] : [sameRequest];
+  const expectedMethods = ['POST', ...expectedRequests.map(() => 'GET')];
+  expect(assistants()).toEqual([expected]);
+  if (kind === 'status read 503 once') {
+    expect(duringStatusError.pendingTurn?.requestId).toBe(sameRequest.requestId);
+    expect(duringStatusError.messages.filter(message => message.role === 'assistant')).toEqual([]);
+    expect(receiptDuringStatusError?.pending.requestId).toBe(sameRequest.requestId);
+    expect(methodsAtReopen).toEqual(['POST', 'GET']);
+  }
+  expect(reopened.ref.current!.state.revision).toBe(receipt.pending.baseRevision + 2);
+  expect(statusRequests).toEqual(expectedRequests);
+  expect(methods).toEqual(expectedMethods);
+  expect(reopened.database.metrics).toEqual({ planWrites: 0, itemWrites: 0, operationWrites: 0 });
+
+  await act(async () => renderer!.unmount());
+  renderer = undefined;
+  resetWeeklyPlanningStableV5RuntimeSessionsForTest();
+  const reopenedAgain = await mount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(reopenedAgain.ref.current!.state.messages.filter(message => message.role === 'assistant')
+    .map(message => message.content)).toEqual([expected]);
+  expect(statusRequests).toEqual(expectedRequests);
+  expect(methods).toEqual(expectedMethods);
+  expect((await job.status({ ownerId: OWNER, ...sameRequest }))?.status).toBe(expectedWorker);
+  expect(providerCalls).toBe(kind === 'worker failed' ? 0 : 2);
 });
