@@ -31,7 +31,8 @@ import {
   groupMaterialsBySubjectId,
 } from '../lib/bookshelfMaterials';
 import {
-  loadMaterialDetailPreferences,
+  readMaterialPreferenceSnapshot,
+  type MaterialPreferenceSource,
   saveMaterialDetailPreferences,
 } from '../repositories/materialDetailPreferencesRepository';
 import {
@@ -170,6 +171,7 @@ export function BookshelfView({
   const viewRef = useRef<HTMLElement | null>(null);
   const [menuMaterialId, setMenuMaterialId] = useState<string | null>(null);
   const [structureError, setStructureError] = useState('');
+  const [favoriteError, setFavoriteError] = useState('');
   const [studyStatusFilter, setStudyStatusFilter] = useState<'all' | 'studying' | 'completed'>('all');
   const [activeSubjectId, setActiveSubjectId] = useState<string>('all');
   const [expandedSubjectIds, setExpandedSubjectIds] = useState<string[]>(() =>
@@ -202,15 +204,15 @@ export function BookshelfView({
     () => groupMaterialsBySubjectId(activeMaterials),
     [activeMaterials],
   );
-  const preferencesByMaterialId = useMemo(() => {
-    const preferences = new Map<string, MaterialDetailPreferences>();
+  const { preferencesByMaterialId, preferenceSources } = useMemo(() => {
+    const preferencesByMaterialId = new Map<string, MaterialDetailPreferences>();
+    const preferenceSources = new Map<string, MaterialPreferenceSource>();
     activeMaterials.forEach((material) => {
-      preferences.set(
-        material.id,
-        loadMaterialDetailPreferences(userId, material.id),
-      );
+      const { preferences, source } = readMaterialPreferenceSnapshot(userId, material.id);
+      preferencesByMaterialId.set(material.id, preferences);
+      preferenceSources.set(material.id, source);
     });
-    return preferences;
+    return { preferencesByMaterialId, preferenceSources };
   }, [activeMaterials, preferenceRevision, userId]);
 
   useEffect(() => {
@@ -289,8 +291,12 @@ export function BookshelfView({
   function persistPreferences(
     materialId: string,
     nextPreferences: MaterialDetailPreferences,
+    scope: 'all' | 'favorite' = 'all',
   ) {
-    if (!saveMaterialDetailPreferences(userId, materialId, nextPreferences)) {
+    const source = preferenceSources.get(materialId);
+    if (!source || (scope === 'all' && source === 'unreadable')) return false;
+    const favoriteEdit = scope === 'favorite' ? { source } : undefined;
+    if (!saveMaterialDetailPreferences(userId, materialId, nextPreferences, favoriteEdit)) {
       return false;
     }
     setPreferenceRevision((current) => current + 1);
@@ -307,6 +313,7 @@ export function BookshelfView({
   }
 
   function openMaterialMenu(material: StudyMaterial) {
+    setFavoriteError('');
     setMenuMaterialId(material.id);
   }
 
@@ -319,10 +326,12 @@ export function BookshelfView({
 
   function toggleFavorite(material: StudyMaterial) {
     const current = getPreferences(material.id);
-    persistPreferences(material.id, {
+    const saved = persistPreferences(material.id, {
       ...current,
       favorite: !current.favorite,
-    });
+    }, 'favorite');
+    setFavoriteError(saved ? '' : 'よく使う教材の設定を保存できませんでした。もう一度お試しください。');
+    return saved;
   }
 
   function updateStructureItem(
@@ -498,7 +507,10 @@ export function BookshelfView({
         <section className="bookshelf-dashboard-section">
           <div className="bookshelf-section-heading">
             <h2>よく使う教材</h2>
-            <button type="button" onClick={() => setFavoritesManagerOpen(true)}>
+            <button type="button" onClick={() => {
+              setFavoriteError('');
+              setFavoritesManagerOpen(true);
+            }}>
               編集
             </button>
           </div>
@@ -778,8 +790,7 @@ export function BookshelfView({
             <button
               type="button"
               onClick={() => {
-                toggleFavorite(menuMaterial);
-                setMenuMaterialId(null);
+                if (toggleFavorite(menuMaterial)) setMenuMaterialId(null);
               }}
             >
               <Star aria-hidden="true" />
@@ -788,6 +799,7 @@ export function BookshelfView({
                 : 'よく使う教材に追加'}
               <ChevronRight aria-hidden="true" />
             </button>
+            {favoriteError ? <p role="alert" className="inline-error">{favoriteError}</p> : null}
             <button
               type="button"
               onClick={() => {
@@ -1042,6 +1054,7 @@ export function BookshelfView({
                 <X aria-hidden="true" />
               </button>
             </div>
+            {favoriteError ? <p role="alert" className="inline-error">{favoriteError}</p> : null}
             <div className="bookshelf-favorite-manager-list">
               {activeMaterials.map((material) => {
                 const favorite = getPreferences(material.id).favorite;
