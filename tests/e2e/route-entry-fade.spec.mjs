@@ -16,7 +16,7 @@ const nav = (page, name) => page.getByRole('navigation', { name: '主要ナビ�
 for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280, level: 'standard' },
   { width: 390, level: 'reduced' }, { width: 390, level: 'off' }]) {
   for (const scenario of ['route entries and retained state', 'rapid navigation and overlays']) {
-  test(`route body entry ${width}px ${level}: ${scenario}`, async ({ page }, testInfo) => {
+  const runCase = async ({ page, isMobile, hasTouch, deviceScaleFactor }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     await page.emulateMedia({ reducedMotion: level === 'reduced' ? 'reduce' : 'no-preference' });
     await page.addInitScript(({ today, level, roots, width, scenario }) => {
@@ -399,15 +399,26 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       expect(await page.evaluate(() => window.__entryFade.samples.length), 'Recorder cap means incomplete evidence').toBeLessThan(6000);
     } finally {
       // Serialize the unchanged evidence in-page rather than cloning all nested frames across the protocol.
-      const evidenceJson = await page.evaluate(({ width, level, scenario }) => {
+      const contextOptions = { isMobile, hasTouch, deviceScaleFactor };
+      const evidenceJson = await page.evaluate(({ width, level, scenario, contextOptions }) => {
         window.__entryFade.stop();
-        return JSON.stringify({ width, level, scenario, evidence: {
+        const browserContext = { ...contextOptions, userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints,
+          devicePixelRatio, innerWidth, innerHeight, screenWidth: screen.width, screenHeight: screen.height };
+        return JSON.stringify({ width, level, scenario, browserContext, evidence: {
           samples: window.__entryFade.samples, entries: window.__entryFade.entries,
           ...(window.__entryFade.nativeLifecycles.length ? { nativeLifecycles: window.__entryFade.nativeLifecycles } : {}),
         } });
-      }, { width, level, scenario }).catch(() => JSON.stringify({ width, level, scenario, evidence: null }));
+      }, { width, level, scenario, contextOptions }).catch(() => JSON.stringify({ width, level, scenario, browserContext: contextOptions, evidence: null }));
       await testInfo.attach('route-entry-fade-frames.json', { body: Buffer.from(evidenceJson), contentType: 'application/json' });
     }
-  });
+  };
+  test(`route body entry ${width}px ${level}: ${scenario}`, runCase);
+  if (width === 1280 && level === 'standard' && scenario === 'route entries and retained state') {
+    // Diagnostic-only: change one emulation option, not the device preset.
+    test.describe('diagnostic isMobile=false', () => {
+      test.use({ isMobile: false });
+      test(`route body entry ${width}px ${level}: ${scenario} [diagnostic isMobile=false]`, runCase);
+    });
+  }
 }
 }
