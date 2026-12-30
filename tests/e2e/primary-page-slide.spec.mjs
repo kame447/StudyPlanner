@@ -353,12 +353,11 @@ test('the moving destination handles an immediate trusted tap on its visible con
         offset: Number.parseFloat(getComputedStyle(live).translate), received: item.textContent.trim(),
       };
     }, true);
-  });
-  try {
-    const [pointHandle] = await Promise.all([page.waitForFunction(() => {
+    window.__earlyBookPoint = null;
+    const sample = trigger => {
       // Keep first/last samples and counts only, even under repeated RAF polling.
       const observe = (reason, details = {}) => {
-        const sample = { t: performance.now(), direction: document.documentElement.dataset.primaryPageSlide ?? null, ...details };
+        const sample = { t: performance.now(), direction: document.documentElement.dataset.primaryPageSlide ?? null, trigger, ...details };
         const bucket = window.__earlyBookDiagnostics[reason];
         if (bucket) { bucket.count++; bucket.last = sample; }
         else window.__earlyBookDiagnostics[reason] = { count: 1, first: sample, last: sample };
@@ -388,7 +387,32 @@ test('the moving destination handles an immediate trusted tap on its visible con
         hitClass: hit?.getAttribute('class')?.slice(0, 100) ?? null });
       observe('point-selected', sample);
       return {x,y};
-    }, null, { polling: 'raf', timeout: 1700 }), tab(page, 'bookshelf').tap()]);
+    };
+    // Arm in the document before navigation. A DOM change can expose the live
+    // page between automation polls; use the same geometry on each render.
+    let raf = 0;
+    const stop = () => { observer.disconnect(); cancelAnimationFrame(raf); };
+    const capture = trigger => {
+      if (window.__earlyBookPoint) return;
+      const point = sample(trigger);
+      if (point) {
+        window.__earlyBookPoint = point;
+        stop();
+      }
+    };
+    const observer = new MutationObserver(() => capture('dom'));
+    observer.observe(document.documentElement, { subtree: true, childList: true,
+      attributes: true, attributeFilter: ['data-primary-slide-live', 'data-primary-page-slide'] });
+    const tick = () => {
+      capture('raf');
+      if (!window.__earlyBookPoint) raf = requestAnimationFrame(tick);
+    };
+    window.__stopEarlyBookProbe = stop;
+    raf = requestAnimationFrame(tick);
+  });
+  try {
+    const [pointHandle] = await Promise.all([page.waitForFunction(() => window.__earlyBookPoint ?? false,
+      null, { polling: 'raf', timeout: 1700 }), tab(page, 'bookshelf').tap()]);
     const point = await pointHandle.jsonValue();
     await page.touchscreen.tap(point.x, point.y);
     const click = await page.evaluate(() => window.__earlyBookClick);
@@ -401,5 +425,7 @@ test('the moving destination handles an immediate trusted tap on its visible con
     console.error('trusted-in-flight-probe', JSON.stringify(evidence));
     await testInfo.attach('trusted-in-flight-probe.json', { body: Buffer.from(JSON.stringify(evidence)), contentType:'application/json' }).catch(() => {});
     throw error;
+  } finally {
+    await page.evaluate(() => window.__stopEarlyBookProbe?.()).catch(() => {});
   }
 });

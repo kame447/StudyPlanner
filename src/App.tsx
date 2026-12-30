@@ -11,6 +11,7 @@ import { HomeSceneAtmosphereProvider } from './components/home/HomeSceneAtmosphe
 import { useHomeScenePreference } from './hooks/useHomeScenePreference';
 import { RootStartupReadyProvider, useRootStartupReady } from './components/RootStartupReadyContext';
 import { StartupSurface, useStartupContentVisible } from './components/StartupSurface';
+import type { StartupSessionCapability } from './lib/startupSessionScope';
 import type { PlannerAppSnapshot } from './components/PlannerAppBootstrap';
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AuthScreen } from './components/AuthScreen';
@@ -91,16 +92,17 @@ type PrimarySurface = 'home' | 'ai-planning' | 'workspace';
 
 const SCHEDULE_VIEW_MODES = new Set<ViewMode>(['month', 'week', 'day', 'todo']);
 
-export default function App({ state, onReady }: { state?: PlannerAppSnapshot; onReady?: () => void } = {}) {
-  return <AppearanceProvider><PublicPageBoundary>{state ? <AppContent state={state} onReady={onReady} /> : <StandaloneApp />}</PublicPageBoundary></AppearanceProvider>;
+type StandaloneProps = { startupScope?: Pick<StartupSessionCapability, 'isCurrent'> };
+export default function App({ state, onReady, startupScope }: StandaloneProps & { state?: PlannerAppSnapshot; onReady?: () => void } = {}) {
+  return <AppearanceProvider><PublicPageBoundary>{state ? <AppContent state={state} onReady={onReady} /> : <StandaloneApp startupScope={startupScope} />}</PublicPageBoundary></AppearanceProvider>;
 }
 
 const ignoreStandaloneReady = () => {};
-function StandaloneApp() {
+function StandaloneApp({ startupScope }: StandaloneProps) {
   const rootOwned = useRootStartupReady() !== null;
   const parentVisible = useStartupContentVisible();
   const [standaloneVisible, setStandaloneVisible] = useState(false);
-  const state = usePlannerAppState({ noticeAutoDismiss: rootOwned ? parentVisible : standaloneVisible });
+  const state = usePlannerAppState({ noticeAutoDismiss: rootOwned ? parentVisible : standaloneVisible, startupScope });
   if (rootOwned) return <AppContent state={state} />;
   return <StartupSurface loading={state.booting} onVisibilityChange={setStandaloneVisible}>
     <RootStartupReadyProvider onReady={ignoreStandaloneReady}><AppContent state={state} /></RootStartupReadyProvider>
