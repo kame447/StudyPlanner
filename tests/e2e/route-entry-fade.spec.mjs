@@ -54,7 +54,7 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           properties: animation ? [...new Set(animation.effect.getKeyframes().flatMap(f => Object.keys(f)))].filter(k => !['offset', 'computedOffset', 'easing', 'composite'].includes(k)).sort() : [] });
       };
       document.addEventListener('animationstart', started, true);
-      const tick = () => {
+      const tick = rafTime => {
         if (!active) return;
         for (const [route, selector] of Object.entries(roots)) {
           const node = document.querySelector(selector);
@@ -81,6 +81,29 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
               beforeLiveX, afterLiveX, offsetLeft, offsetParentX, clientLeft, offsetParentScrollLeft: offsetParent?.scrollLeft ?? null,
               bodyOffsetLeft: node.offsetLeft, bodyOffsetParentId: probeId(node.offsetParent), scrollX: window.scrollX,
               slideDirectionActive: document.documentElement.hasAttribute('data-primary-page-slide') };
+            // Snapshot the animation clock after the existing geometry reads.
+            // These signals are evidence only, never a substitute for a sampled move.
+            try {
+              const scalar = value => typeof value === 'number' ? value :
+                value && typeof value.value === 'number' ? { value: value.value, unit: value.unit ?? null } : null;
+              const signal = animation => {
+                const timing = animation.effect?.getComputedTiming?.();
+                return { id: probeId(animation), name: animation.animationName ?? null, type: animation.constructor?.name ?? null,
+                  target: animation.effect?.target === live ? 'live-main' : animation.effect?.target ? 'other' : null,
+                  pseudoElement: animation.effect?.pseudoElement ?? null,
+                  currentTime: scalar(animation.currentTime), startTime: scalar(animation.startTime),
+                  progress: timing?.progress ?? null, localTime: scalar(timing?.localTime),
+                  duration: scalar(timing?.duration), playState: animation.playState, pending: animation.pending,
+                  playbackRate: animation.playbackRate };
+              };
+              const liveStyle = live ? getComputedStyle(live) : null;
+              const outgoing = (document.getAnimations?.() ?? []).filter(a =>
+                a.animationName === 'laplans-primary-page-out-left' || a.animationName === 'laplans-primary-page-out-right');
+              liveProbe.animationClock = { now: performance.now(), rafTime, timeline: scalar(document.timeline?.currentTime),
+                incoming: (live?.getAnimations?.() ?? []).map(signal), outgoing: outgoing.map(signal),
+                liveTranslate: liveStyle?.translate ?? null, liveTransform: liveStyle?.transform ?? null,
+                viewport: window.visualViewport ? { width: window.visualViewport.width, height: window.visualViewport.height, scale: window.visualViewport.scale, offsetLeft: window.visualViewport.offsetLeft, offsetTop: window.visualViewport.offsetTop } : null };
+            } catch (error) { liveProbe.animationClock = { unavailable: error?.name ?? 'UnknownError' }; }
             return live ? afterLiveX - (offsetLeft + offsetParentX + clientLeft) : 0;
           })() : live ? live.getBoundingClientRect().x - (live.offsetLeft
             + (live.offsetParent?.getBoundingClientRect().x ?? -window.scrollX)
