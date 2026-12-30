@@ -1,4 +1,15 @@
-import { E2E_TODAY, expect, test } from './support/fixed-clock.mjs';
+import { E2E_FIXED_NOW, E2E_TIMEZONE, E2E_TODAY, expect, test } from './support/fixed-clock.mjs';
+import { test as startupReadyTest } from './support/startup-ready.mjs';
+
+// Diagnostic-only contrast: keep the same fixture date and native browser
+// timers/animation frames. Do not install it into the flowing-clock context.
+const dateOnlyTest = startupReadyTest.extend({
+  timezoneId: [E2E_TIMEZONE, { option: true }],
+  context: async ({ context }, use) => {
+    await context.clock.setFixedTime(E2E_FIXED_NOW);
+    await use(context);
+  },
+});
 
 const roots = {
   home: '.home-main > .home-dashboard[aria-label="ホーム"]',
@@ -16,7 +27,12 @@ const nav = (page, name) => page.getByRole('navigation', { name: '主要ナビ�
 for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280, level: 'standard' },
   { width: 390, level: 'reduced' }, { width: 390, level: 'off' }]) {
   for (const scenario of ['route entries and retained state', 'rapid navigation and overlays']) {
-  test(`route body entry ${width}px ${level}: ${scenario}`, async ({ page }, testInfo) => {
+  const clockCases = [{ run: test, clockMode: 'flowing' }];
+  if (width === 1280 && level === 'standard' && scenario === 'route entries and retained state') {
+    clockCases.push({ run: dateOnlyTest, clockMode: 'date-only' });
+  }
+  for (const { run, clockMode } of clockCases) {
+  run(`route body entry ${width}px ${level}: ${scenario}${clockMode === 'date-only' ? ' [diagnostic Date-only]' : ''}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     await page.emulateMedia({ reducedMotion: level === 'reduced' ? 'reduce' : 'no-preference' });
     await page.addInitScript(({ today, level, roots }) => {
@@ -287,14 +303,15 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       expect(await page.evaluate(() => window.__entryFade.samples.length), 'Recorder cap means incomplete evidence').toBeLessThan(6000);
     } finally {
       // Serialize the unchanged evidence in-page rather than cloning all nested frames across the protocol.
-      const evidenceJson = await page.evaluate(({ width, level, scenario }) => {
+      const evidenceJson = await page.evaluate(({ width, level, scenario, clockMode }) => {
         window.__entryFade.stop();
-        return JSON.stringify({ width, level, scenario, evidence: {
+        return JSON.stringify({ width, level, scenario, clockMode, evidence: {
           samples: window.__entryFade.samples, entries: window.__entryFade.entries,
         } });
-      }, { width, level, scenario }).catch(() => JSON.stringify({ width, level, scenario, evidence: null }));
+      }, { width, level, scenario, clockMode }).catch(() => JSON.stringify({ width, level, scenario, clockMode, evidence: null }));
       await testInfo.attach('route-entry-fade-frames.json', { body: Buffer.from(evidenceJson), contentType: 'application/json' });
     }
   });
+  }
 }
 }
