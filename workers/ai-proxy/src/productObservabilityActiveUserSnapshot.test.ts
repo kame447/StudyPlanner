@@ -38,6 +38,7 @@ class MemorySnapshotFirestore {
   readonly readRequests: Array<{ keys: string[]; transaction?: string }> = [];
   afterNonTransactionalRead: (() => void) | null = null;
   rollbackCount = 0;
+  readonly deletedKeys: string[] = [];
 
   private key(collection: string, id: string): string {
     return `${collection}/${id}`;
@@ -107,6 +108,7 @@ class MemorySnapshotFirestore {
       this.documents.set(this.key(collection, id), copy(value));
     });
     deletes.forEach(({ collection, id }) => {
+      this.deletedKeys.push(this.key(collection, id));
       this.documents.delete(this.key(collection, id));
     });
   }
@@ -354,6 +356,65 @@ describe('ProductObservabilityActiveUserSnapshotService', () => {
       key.startsWith(`${ACTIVE_USER_SNAPSHOT_ACCUMULATOR_COLLECTION}/`))).toBe(false);
   });
 
+  it('does not delete absent shards even if the final scan found new actors', async () => {
+    const firestore = new MemorySnapshotFirestore();
+    firestore.addActorDay('new', actorDay({
+      localDate: TODAY_SOURCE.localDate,
+      actorSubjectId: 'actor-firstday',
+    }));
+
+    const result = await service(firestore).runBatch([TODAY_SOURCE]);
+
+    expect(result.published).toBe(true);
+    expect(firestore.documents.get('observability_active_user_windows/production:2026-08-28'))
+      .toMatchObject({ today: 1, last7Days: 1, last30Days: 1 });
+    expect(firestore.deletedKeys).toEqual([]);
+  });
+
+  it('deletes precisely the persisted shards, including stale and empty shards', async () => {
+    const firestore = new MemorySnapshotFirestore();
+    const documents = seedCompleteAccumulator(firestore, 1);
+    const prefix = `${ACTIVE_USER_SNAPSHOT_ACCUMULATOR_COLLECTION}/main:`;
+    const selected = [`${prefix}00`, `${prefix}27`, `${prefix}63`];
+    documents[27].taskKey = 'previous-job';
+    for (const key of firestore.documents.keys()) {
+      if (key.startsWith(prefix) && !selected.includes(key)) firestore.documents.delete(key);
+    }
+
+    const result = await service(firestore).runBatch([TODAY_SOURCE]);
+
+    expect(result).toMatchObject({ published: true, completedSource: TODAY_SOURCE });
+    expect(firestore.documents.get('observability_active_user_windows/production:2026-08-28'))
+      .toMatchObject({ today: 0, last7Days: 0, last30Days: 1 });
+    expect(firestore.deletedKeys).toEqual(selected);
+    expect([...firestore.documents.keys()].some((key) => key.startsWith(prefix))).toBe(false);
+  });
+
+  it.each(['insert', 'remove'])('rejects publication after concurrent shard %s', async (change) => {
+    const firestore = new MemorySnapshotFirestore();
+    const key = `${ACTIVE_USER_SNAPSHOT_ACCUMULATOR_COLLECTION}/main:63`;
+    if (change === 'remove') firestore.documents.set(key, { taskKey: 'previous-job' });
+    firestore.afterNonTransactionalRead = () => {
+      if (change === 'insert') firestore.documents.set(key, { taskKey: 'concurrent-job' });
+      else firestore.documents.delete(key);
+    };
+
+    const result = await service(firestore).runBatch([TODAY_SOURCE]);
+
+    expect(result).toMatchObject({ published: false, hasMore: true, completedSource: null });
+    expect(firestore.readRequests).toHaveLength(2);
+    expect(firestore.readRequests[0].keys).toHaveLength(66);
+    expect(firestore.readRequests[1]).toEqual({
+      keys: firestore.readRequests[0].keys,
+      transaction: 'tx-1',
+    });
+    expect(firestore.rollbackCount).toBe(1);
+    expect(firestore.deletedKeys).toEqual([]);
+    expect(firestore.documents.has(key)).toBe(change === 'insert');
+    expect(firestore.documents.has('observability_active_user_windows/production:2026-08-28'))
+      .toBe(false);
+  });
+
   it('advances historical targets one at a time and exposes the source only after the last target', async () => {
     const firestore = new MemorySnapshotFirestore();
     const source: ObservabilityActiveUserDirtySource = {
@@ -504,6 +565,8 @@ describe('ProductObservabilityActiveUserSnapshotService', () => {
     await expect(service(nearLimitFirestore).runBatch([TODAY_SOURCE])).resolves.toMatchObject({
       published: true,
     });
+
+    expect(nearLimitFirestore.deletedKeys).toHaveLength(64);
 
     const oversizedFirestore = new MemorySnapshotFirestore();
     const oversizedDocuments = seedCompleteAccumulator(oversizedFirestore, 50_000);
