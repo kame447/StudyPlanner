@@ -79,13 +79,17 @@ export function augmentHomePlansWithScheduleOccurrences({
   timetableTerms?: readonly TimetableTerm[];
   startDate: string;
 }): Plan[] {
+  if (!monthEvents.length && !scheduleTemplates.length) return [...plans];
+
   const endDate = addDays(startDate, 7);
   const projectionStartDate = startOfWeek(startDate);
   const projection = createScheduleOccurrenceProjection({
     ownerId,
     startDate: projectionStartDate,
     endDate,
-    plans,
+    // The dashboard expands saved plans separately. Only imported classes
+    // can suppress a timetable entry, including a class moved outside this range.
+    plans: scheduleTemplates.length ? plans.filter(plan => plan.sourceType === 'timetable') : [],
     monthEvents,
     scheduleTemplates,
     timetableTermId,

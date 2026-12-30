@@ -133,6 +133,10 @@ afterEach(() => {
 
 describe('provisional allocation through application and approval persistence', () => {
   it('persists the computed standard quantity title through actual approval and bounded diagnostics', async () => {
+    // Keep the generated quantity fact IDs deterministic; the lineage case below covers phone-like redaction.
+    let uuidSequence = 0x89c;
+    vi.spyOn(crypto, 'randomUUID').mockImplementation(() =>
+      `123e4567-e89b-42d3-a456-${(++uuidSequence).toString(16).padStart(12, '0')}`);
     const storage = createMemoryStorageHarness();
     restoreWindow = installWeeklyPlanningTestStorage(storage.storage);
     const repository = createLocalPlannerRepository(storage.storage);
