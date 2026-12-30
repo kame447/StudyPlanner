@@ -189,6 +189,17 @@ export class DurableTurnJob {
       if (current && !sameScope(current.identity, identity)) return null;
       if (current?.identity.requestId === identity.requestId) {
         if (current.identity.baseRevision !== identity.baseRevision || current.identity.startedAt !== identity.startedAt) return null;
+        // Do not return a cached result after retention when the cleanup alarm is late.
+        const now = this.now();
+        if (current.status === 'completed' && current.expiresAt <= now) {
+          if (now >= purgeAt(current)) {
+            await this.storage.remove();
+            return null;
+          }
+          const expired = expiredRecord(current);
+          await this.storage.write(expired, purgeAt(expired));
+          return publicResult(expired);
+        }
         if (!['queued', 'running'].includes(current.status)) return publicResult(current);
         const cancelled: DurableTurnRecord = { ...current, status: 'failed', failure: 'cancelled',
           payload: undefined, journal: undefined, sourceIp: undefined };
