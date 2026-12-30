@@ -6,6 +6,11 @@ import { createCompletionDraft, resolveCurrentScheduleActionOccurrence, resolveS
 import { useNoticeState, type NoticeTone } from './useNoticeState';
 import type { ScheduleRadialActionId } from '../lib/scheduleRadialActions';
 
+type MoveSession = { context: object } & (
+  | { mode: 'drag'; occurrenceId: string; ownerId: string; planId: string }
+  | { mode: 'dialog'; plan: Plan }
+);
+
 export function useScheduleOccurrenceActions(options: {
   occurrences: readonly ScheduleOccurrence[];
   activeOccurrence?: ScheduleOccurrence;
@@ -23,7 +28,7 @@ export function useScheduleOccurrenceActions(options: {
   const { notice, showNotice, dismissNotice } = useNoticeState();
   // 移動 first lifts the event into a direct drag mode; the date/time dialog is
   // the explicit fallback (keyboard, precise entry) reachable from that mode.
-  const [moveSession, setMoveSession] = useState<{ plan: Plan; occurrenceId: string; title: string; mode: 'drag' | 'dialog'; context: object } | null>(null);
+  const [moveSession, setMoveSession] = useState<MoveSession | null>(null);
   const guard = useMemo(() => new ScheduleCompletionGuard(), [options.contextKey]);
   const context = useMemo(() => ({}), [options.contextKey]);
   const activeContext = useRef<object | null>(null);
@@ -77,7 +82,9 @@ export function useScheduleOccurrenceActions(options: {
         else options.onOpenDetail(occurrence, false);
       }
       if (id === 'duplicate' && plan) options.onDuplicatePlan?.(plan);
-      if (id === 'move' && plan) setMoveSession({ plan: structuredClone(plan), occurrenceId: occurrence.id, title: occurrence.title, mode: 'drag', context });
+      if (id === 'move' && plan) setMoveSession({
+        mode: 'drag', context, occurrenceId: occurrence.id, ownerId: plan.userId, planId: plan.id,
+      });
       if (id === 'actual') {
         if (plan) options.onOpenDetail(occurrence, true);
         else if (options.onPrepareTimetableRecord && !preparing.current) {
@@ -100,17 +107,34 @@ export function useScheduleOccurrenceActions(options: {
     } catch (error) { notify(error instanceof Error ? error.message : '操作を完了できませんでした。もう一度お試しください', 'error'); }
   }
   const currentMove = moveSession?.context === context ? moveSession : null;
-  // A drag-mode target that left the view (deleted, moved away, other day) disarms.
-  const armedMove = currentMove?.mode === 'drag' && options.occurrences.some(occurrence => occurrence.id === currentMove.occurrenceId)
-    ? { plan: currentMove.plan, occurrenceId: currentMove.occurrenceId, title: currentMove.title } : null;
+  // The editor can save changes while a move is armed. Keep identity only
+  // until the precise date/time dialog takes its own snapshot.
+  function resolveArmedMove(current = options) {
+    if (currentMove?.mode !== 'drag' || !current.canMove) return null;
+    const occurrence = current.occurrences.find(item =>
+      item.id === currentMove.occurrenceId && item.ownerId === currentMove.ownerId &&
+      item.source.backingKind === 'plan' && item.source.backingId === currentMove.planId);
+    if (!occurrence) return null;
+    const plan = planFor(occurrence, current);
+    return plan && { plan, occurrenceId: occurrence.id, title: occurrence.title };
+  }
+  const armedMove = useMemo(() => resolveArmedMove(), [
+    currentMove, options.canMove, options.occurrences, options.plans, options.monthEvents, options.viewedDate,
+  ]);
+  useLayoutEffect(() => {
+    if (currentMove?.mode === 'drag' && !armedMove) closeMove();
+  }, [currentMove, armedMove]);
   const movingPlan = currentMove?.mode === 'dialog' ? currentMove.plan : null;
   function closeMove() {
     if (activeContext.current !== context) return;
     setMoveSession(current => current === moveSession ? null : current);
   }
   function openMoveDialog() {
-    if (activeContext.current !== context || !currentMove) return;
-    setMoveSession(current => current === currentMove ? { ...current, mode: 'dialog' } : current);
+    if (activeContext.current !== context) return;
+    const target = resolveArmedMove(currentOptions.current);
+    if (!target) return;
+    const plan = structuredClone(target.plan);
+    setMoveSession(current => current === currentMove ? { mode: 'dialog', plan, context } : current);
   }
   return { notice, movingPlan, armedMove, openMoveDialog, closeMove, actionsFor, select };
 }

@@ -115,9 +115,10 @@ export async function executeDurableWeeklyTurn<Result extends IsolatedWeeklyPlan
   while (ports.now() < deadline) {
     if (options.isCurrent?.() === false) throw new Error('会話が切り替わったため、古い返信の反映を止めました。');
     const token = await ports.token(receipt.ownerId);
+    const submit = maySubmit && !needsReconcile;
+    if (submit && options.isCurrent?.() === false) throw new Error('会話が切り替わったため、古い返信の反映を止めました。');
     let response: Response;
     try {
-      const submit = maySubmit && !needsReconcile;
       response = await ports.fetch(submit ? ports.endpoint : url, {
         method: submit ? 'POST' : 'GET', signal: AbortSignal.timeout(DURABLE_CLIENT_TIMING.requestTimeoutMs),
         headers: { Authorization: `Bearer ${token}`, ...(submit ? { 'Content-Type': 'application/json' } : {}) },
@@ -131,7 +132,9 @@ export async function executeDurableWeeklyTurn<Result extends IsolatedWeeklyPlan
         throw new Error('保存された返信を確認できませんでした。新しいAI処理は開始していません。');
       }
       if (response.status === 401 || response.status === 403) throw new WeeklyPlanningDurableAccessDeniedError(response.status);
-      if ((response.status >= 400 && response.status < 500) || response.status === 503) throw new Error('返信の継続を受け付けられませんでした。会話を開き直してください。');
+      // A status-only read can be unavailable without the saved turn itself failing.
+      // Keep admission and uncertain-admission errors terminal; don't authorize another POST.
+      if ((response.status >= 400 && response.status < 500) || (response.status === 503 && maySubmit)) throw new Error('返信の継続を受け付けられませんでした。会話を開き直してください。');
       if (!response.ok) { needsReconcile = true; await ports.wait(Math.min(DURABLE_CLIENT_TIMING.pollMaxMs, DURABLE_CLIENT_TIMING.pollBaseMs + attempts++ * 1000)); continue; }
       const state = await response.json() as DurableTurnResult;
       if (!state || typeof state !== 'object') throw new Error('保存された返信の形式を確認できませんでした。');

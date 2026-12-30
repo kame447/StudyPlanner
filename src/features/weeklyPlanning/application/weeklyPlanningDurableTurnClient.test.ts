@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { executeDurableWeeklyTurn, cancelDurableWeeklyTurn, readDurableWeeklyTurnReceipt, saveDurableWeeklyTurnReceipt, durableReceiptKey, type DurableTurnClientPorts } from './weeklyPlanningDurableTurnClient';
+import { executeDurableWeeklyTurn, cancelDurableWeeklyTurn, readDurableWeeklyTurnReceipt, saveDurableWeeklyTurnReceipt, durableReceiptKey, DURABLE_CLIENT_TIMING, type DurableTurnClientPorts } from './weeklyPlanningDurableTurnClient';
 import { createMemoryStorageHarness, installWeeklyPlanningTestStorage } from '../testUtils/weeklyPlanningApplicationTestHarness';
 import { durableReceipt } from './weeklyPlanningDurableTurn.testUtils';
 vi.mock('../../../lib/firebaseClient', () => ({ getFirebaseAuth: () => ({ currentUser: {
@@ -78,6 +78,26 @@ describe('durable browser turn transport', () => {
     await executeDurableWeeklyTurn(h.receipt, { ports: h.ports, resumeOnly: true });
     expect(h.fetch.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
   });
+  it('keeps status-only 503 retries bounded by the existing receipt deadline', async () => {
+    const h = harness();
+    const waits: number[] = [];
+    const now = h.ports.now();
+    h.ports.wait = async (ms) => { waits.push(ms); };
+    h.ports.now = () => now + DURABLE_CLIENT_TIMING.retentionMs - (waits.length ? 0 : 1);
+    h.fetch.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    await expect(executeDurableWeeklyTurn(h.receipt, { ports: h.ports, resumeOnly: true })).rejects.toThrow('保存期限');
+    expect(waits).toEqual([DURABLE_CLIENT_TIMING.pollBaseMs]);
+    expect(h.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['GET']);
+  });
+  it('does not retry an unavailable admission or an unavailable status after an uncertain admission', async () => {
+    for (const uncertain of [false, true]) {
+      const h = harness();
+      if (uncertain) h.fetch.mockRejectedValueOnce(new TypeError('connection closed'));
+      h.fetch.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+      await expect(executeDurableWeeklyTurn(h.receipt, { ports: h.ports })).rejects.toThrow('受け付けられません');
+      expect(h.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(uncertain ? ['POST', 'GET'] : ['POST']);
+    }
+  });
   it('does not create a replacement when a resumed request is missing or failed', async () => {
     for (const response of [new Response(null, { status: 404 }), harness().response('failed')]) {
       const h = harness(); h.fetch.mockResolvedValueOnce(response);
@@ -94,6 +114,37 @@ describe('durable browser turn transport', () => {
   it('does not touch the server after local ownership changes', async () => {
     const h = harness(); await expect(executeDurableWeeklyTurn(h.receipt, { ports: h.ports, isCurrent: () => false })).rejects.toThrow();
     expect(h.fetch).not.toHaveBeenCalled();
+  });
+  it('does not dispatch a turn replaced while its token is pending', async () => {
+    const h = harness();
+    let current = true;
+    let releaseToken!: (value: string) => void;
+    h.ports.token = vi.fn(() => new Promise<string>(resolve => { releaseToken = resolve; }));
+    h.fetch.mockResolvedValueOnce(h.response('completed'));
+    const done = executeDurableWeeklyTurn(h.receipt, { ports: h.ports, isCurrent: () => current })
+      .then(() => 'reply', (error: Error) => error.message);
+    expect(h.ports.token).toHaveBeenCalledOnce();
+    expect(h.fetch).not.toHaveBeenCalled();
+    current = false;
+    releaseToken('synthetic-token');
+    const result = await done;
+    expect(h.fetch.mock.calls.map(([, options]) => options?.method)).toEqual([]);
+    expect(result).toBe('会話が切り替わったため、古い返信の反映を止めました。');
+  });
+  it('retains the in-flight status read on a resume-only request when the conversation changes', async () => {
+    const h = harness();
+    let current = true;
+    let releaseToken!: (value: string) => void;
+    h.ports.token = vi.fn(() => new Promise<string>(resolve => { releaseToken = resolve; }));
+    h.fetch.mockResolvedValueOnce(h.response('completed'));
+    const result = executeDurableWeeklyTurn(h.receipt, { ports: h.ports, resumeOnly: true, isCurrent: () => current });
+    expect(h.ports.token).toHaveBeenCalledOnce();
+    expect(h.fetch).not.toHaveBeenCalled();
+    current = false;
+    releaseToken('synthetic-token');
+    await expect(result).resolves.toEqual(h.completed);
+    expect(h.fetch.mock.calls.map(([, options]) => options?.method)).toEqual(['GET']);
+    expect(h.fetch.mock.calls[0][1]?.body).toBeUndefined();
   });
   it('ends on rejected acceptance, unknown state or malformed completion without polling', async () => {
     for (const response of [Response.json({}, { status: 409 }), Response.json({}, { status: 429 }),

@@ -134,10 +134,29 @@ async function transition(page, testInfo, from, to, direction, { keyboard = fals
   } else await tab(page, to).tap();
   await assertFinal(page, to);
   if (spatial) {
-    await expect.poll(() => page.evaluate(() => window.__primarySlideProbe.state.frames.some(frame =>
-      frame.direction && frame.oldName.startsWith('laplans-primary-page-out-') &&
-      frame.newLive && frame.oldX * frame.newX < -1
-    )), { message: 'The old snapshot and live destination must move simultaneously in opposite offsets' }).toBe(true);
+    try {
+      await expect.poll(() => page.evaluate(() => window.__primarySlideProbe.state.frames.some(frame =>
+        frame.direction && frame.oldName.startsWith('laplans-primary-page-out-') &&
+        frame.newLive && frame.oldX * frame.newX < -1
+      )), { message: 'The old snapshot and live destination must move simultaneously in opposite offsets' }).toBe(true);
+    } catch (error) {
+      // Do not lose the exact failed transition's probe before the normal attachment.
+      let timer;
+      try {
+        const evidence = await Promise.race([
+          page.evaluate(() => window.__primarySlideProbe?.stop() ?? null),
+          new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000); }),
+        ]);
+        if (evidence) await testInfo.attach(`primary-slide-${from}-${to}-failed-predicate.json`, {
+          body: Buffer.from(JSON.stringify(evidence)), contentType: 'application/json',
+        });
+      } catch {
+        // Diagnostic collection must not replace the original assertion failure.
+      } finally {
+        clearTimeout(timer);
+      }
+      throw error;
+    }
   }
   await expect(page.locator('html')).not.toHaveAttribute('data-primary-page-slide', /.+/);
   const evidence = await page.evaluate(() => window.__primarySlideProbe.stop());
@@ -336,8 +355,14 @@ test('the moving destination handles an immediate trusted tap on its visible con
     await expect(page.getByRole('dialog')).toBeVisible();
     return;
   }
+  // Exercise a warm, live destination; the separate cold-route test covers the loading handoff.
+  await tab(page, 'bookshelf').tap(); await assertFinal(page, 'bookshelf');
+  await expect(page.locator('html[data-primary-page-slide]')).toHaveCount(0);
+  await tab(page, 'home').tap(); await assertFinal(page, 'home');
+  await expect(page.locator('html[data-primary-page-slide]')).toHaveCount(0);
   await page.evaluate(() => {
     window.__earlyBookClick = null;
+    window.__earlyBookDiagnostics = {};
     document.addEventListener('click', event => {
       const item = event.target.closest?.('.bookshelf-empty-dashboard button');
       if (!item) return;
@@ -347,21 +372,82 @@ test('the moving destination handles an immediate trusted tap on its visible con
         offset: Number.parseFloat(getComputedStyle(live).translate), received: item.textContent.trim(),
       };
     }, true);
+    window.__earlyBookPoint = null;
+    const sample = trigger => {
+      // Keep first/last samples and counts only, even under repeated RAF polling.
+      const observe = (reason, details = {}) => {
+        const sample = { t: performance.now(), direction: document.documentElement.dataset.primaryPageSlide ?? null, trigger, ...details };
+        const bucket = window.__earlyBookDiagnostics[reason];
+        if (bucket) { bucket.count++; bucket.last = sample; }
+        else window.__earlyBookDiagnostics[reason] = { count: 1, first: sample, last: sample };
+        return false;
+      };
+      const button = document.querySelector('.bookshelf-empty-dashboard button');
+      const live = button?.closest('main[data-primary-slide-live]');
+      if (!live) return observe('no-live', { button: Boolean(button),
+        route: document.querySelector('main[data-primary-page]:not([hidden])')?.dataset.primaryPage ?? null });
+      const translate = getComputedStyle(live).translate.split(' ')[0];
+      const offset = Number.parseFloat(translate);
+      // Match the actual screen/layout coordinate space used by route-entry-fade.
+      const dx = live.getBoundingClientRect().x - (live.offsetLeft
+        + (live.offsetParent?.getBoundingClientRect().x ?? -window.scrollX)
+        + (live.offsetParent?.clientLeft ?? 0));
+      const r = button.getBoundingClientRect(), y = r.y + r.height / 2;
+      // The live page is moving left. Tap its currently visible leading edge,
+      // leaving room for the button to continue moving between observation and input.
+      // The final-position overlap is recorded but is not required for a live tap.
+      const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth - 12);
+      const x = left + Math.min(8, (right - left) / 2);
+      const finalOverlap = Math.min(r.right - dx, innerWidth - 12) - left;
+      const sample = { translate, offset, dx, left, right, x, y, finalOverlap, buttonLeft: r.left, buttonRight: r.right };
+      if (!(offset > 7)) return observe('offset-low-or-unreadable', sample);
+      if (!(dx > 0)) return observe('layout-dx-not-positive', sample);
+      if (x >= innerWidth - 12 || y >= innerHeight - 74) return observe('outside-viewport', sample);
+      if (right - left <= 2) return observe('no-visible-area', sample);
+      const hit = document.elementFromPoint(x, y);
+      if (!button.contains(hit)) return observe('hit-test-miss', { ...sample, hit: hit?.tagName ?? null,
+        hitClass: hit?.getAttribute('class')?.slice(0, 100) ?? null });
+      observe('point-selected', sample);
+      return {x,y};
+    };
+    // Arm in the document before navigation. A DOM change can expose the live
+    // page between automation polls; use the same geometry on each render.
+    let raf = 0;
+    const stop = () => { observer.disconnect(); cancelAnimationFrame(raf); };
+    const capture = trigger => {
+      if (window.__earlyBookPoint) return;
+      const point = sample(trigger);
+      if (point) {
+        window.__earlyBookPoint = point;
+        stop();
+      }
+    };
+    const observer = new MutationObserver(() => capture('dom'));
+    observer.observe(document.documentElement, { subtree: true, childList: true,
+      attributes: true, attributeFilter: ['data-primary-slide-live', 'data-primary-page-slide'] });
+    const tick = () => {
+      capture('raf');
+      if (!window.__earlyBookPoint) raf = requestAnimationFrame(tick);
+    };
+    window.__stopEarlyBookProbe = stop;
+    raf = requestAnimationFrame(tick);
   });
-  await tab(page, 'bookshelf').tap();
-  const point = await page.waitForFunction(() => {
-    const button = document.querySelector('.bookshelf-empty-dashboard button');
-    const live = button?.closest('main[data-primary-slide-live]');
-    if (!live) return false;
-    const translate = getComputedStyle(live).translate;
-    const r = button.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
-    if (!(Number.parseFloat(translate) > 7) || x >= innerWidth - 12 || y >= innerHeight - 74) return false;
-    return button.contains(document.elementFromPoint(x,y)) ? {x,y} : false;
-  }, null, { polling: 'raf', timeout: 1700 }).then(h => h.jsonValue());
-  await page.touchscreen.tap(point.x, point.y);
-  const click = await page.evaluate(() => window.__earlyBookClick);
-  await testInfo.attach('trusted-in-flight-tool.json', { body: Buffer.from(JSON.stringify(click)), contentType:'application/json' });
-  expect(click).toMatchObject({ trusted: true, direction: 'right', received: '教材を追加' });
-  expect(click.offset).toBeGreaterThan(0);
-  await expect(page.getByRole('dialog')).toBeVisible();
+  try {
+    const [pointHandle] = await Promise.all([page.waitForFunction(() => window.__earlyBookPoint ?? false,
+      null, { polling: 'raf', timeout: 1700 }), tab(page, 'bookshelf').tap()]);
+    const point = await pointHandle.jsonValue();
+    await page.touchscreen.tap(point.x, point.y);
+    const click = await page.evaluate(() => window.__earlyBookClick);
+    await testInfo.attach('trusted-in-flight-tool.json', { body: Buffer.from(JSON.stringify(click)), contentType:'application/json' });
+    expect(click).toMatchObject({ trusted: true, direction: 'right', received: '教材を追加' });
+    expect(click.offset).toBeGreaterThan(0);
+    await expect(page.getByRole('dialog')).toBeVisible();
+  } catch (error) {
+    const evidence = await page.evaluate(() => window.__earlyBookDiagnostics).catch(() => null);
+    console.error('trusted-in-flight-probe', JSON.stringify(evidence));
+    await testInfo.attach('trusted-in-flight-probe.json', { body: Buffer.from(JSON.stringify(evidence)), contentType:'application/json' }).catch(() => {});
+    throw error;
+  } finally {
+    await page.evaluate(() => window.__stopEarlyBookProbe?.()).catch(() => {});
+  }
 });

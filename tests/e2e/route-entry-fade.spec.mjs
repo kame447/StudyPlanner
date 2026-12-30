@@ -138,7 +138,11 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       expect(unstableFrames).toEqual([]);
       const visible = data.samples.filter(s => s.visible && !s.pending);
       expect(new Set(visible.map(s => s.id)).size).toBe(1);
-      for (const dimension of ['x', 'y', 'width']) expect(Math.max(...visible.map(s => s[dimension])) - Math.min(...visible.map(s => s[dimension]))).toBeLessThanOrEqual(1);
+      for (const dimension of ['x', 'y', 'width']) {
+        const values = visible.map(s => s[dimension]);
+        const min = Math.min(...values), max = Math.max(...values);
+        expect(max - min, `${route}/${phase} ${dimension}: min=${min}, max=${max}`).toBeLessThanOrEqual(1);
+      }
       const bars = visible.map(s => s.chrome.find(c => c?.selector === '.primary-bottom-nav'));
       expect(bars.every(Boolean)).toBe(true);
       for (const dimension of ['x', 'y', 'width', 'height']) expect(Math.max(...bars.map(b => b[dimension])) - Math.min(...bars.map(b => b[dimension]))).toBeLessThanOrEqual(1);
@@ -198,8 +202,14 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       }
       expect(await page.evaluate(() => window.__entryFade.samples.length), 'Recorder cap means incomplete evidence').toBeLessThan(6000);
     } finally {
-      const evidence = await page.evaluate(() => { window.__entryFade.stop(); return { samples: window.__entryFade.samples, entries: window.__entryFade.entries }; }).catch(() => null);
-      await testInfo.attach('route-entry-fade-frames.json', { body: Buffer.from(JSON.stringify({ width, level, scenario, evidence })), contentType: 'application/json' });
+      // Serialize the unchanged evidence in-page rather than cloning all nested frames across the protocol.
+      const evidenceJson = await page.evaluate(({ width, level, scenario }) => {
+        window.__entryFade.stop();
+        return JSON.stringify({ width, level, scenario, evidence: {
+          samples: window.__entryFade.samples, entries: window.__entryFade.entries,
+        } });
+      }, { width, level, scenario }).catch(() => JSON.stringify({ width, level, scenario, evidence: null }));
+      await testInfo.attach('route-entry-fade-frames.json', { body: Buffer.from(evidenceJson), contentType: 'application/json' });
     }
   });
 }

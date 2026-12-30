@@ -1033,7 +1033,8 @@ export function WeekView({
                   const dayPlans = sortByDateTime(expandPlansForDate(plans, date));
                   const timedDayPlans = dayPlans.filter((plan) => {
                     const occurrence = occurrenceByPlanDate.get(`${plan.id}:${date}`);
-                    return !occurrence || !isScheduleOccurrenceOutsideHourlyGrid(occurrence);
+                    if (!occurrence) return plan.sourceType !== 'timetable' || !plan.sourceId?.trim();
+                    return !isScheduleOccurrenceOutsideHourlyGrid(occurrence);
                   });
                   const dayNonPlanOccurrences = scheduleProjection.occurrences
                     .filter((occurrence) => occurrence.source.backingKind !== 'plan')

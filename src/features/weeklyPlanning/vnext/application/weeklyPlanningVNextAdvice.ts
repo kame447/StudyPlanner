@@ -5,6 +5,7 @@ import type { ConsultationSessionState, ReviewDecision } from '../../consultatio
 import { applyReviewDecision } from '../../consultation/state';
 import { findActiveAdvice } from '../../consultation/adviceReviewRead';
 import type { CurrentUserPlanningContextReadV1 } from '../../../userPlanningContext/userPlanningContextRepository';
+import { resolveCurrentConsumedMemory } from '../../../userPlanningContext/userPlanningContextCurrentRead';
 import { withdrawProposalsDerivedFrom } from '../../consultation/storage';
 import { serializeWeeklyPlanningVNextSessionCheckpoint } from './weeklyPlanningVNextSessionCheckpoint';
 import { readWeeklyPlanningVNextExperimentalSession } from './weeklyPlanningVNextSessionRead';
@@ -68,24 +69,16 @@ export async function reviewWeeklyPlanningVNextAdvice(scope: Scope, ports: Ports
     if (memory.isCurrent?.() === false || ports.checkpoint.read() !== rawBefore) {
       return { status: 'rejected', reason: 'review_context_changed' };
     }
-    if (current?.status !== 'available' || !current.state.shared || current.state.snapshot.ownerId !== scope.ownerId) {
-      return { status: 'rejected', reason: 'advice_memory_unavailable' };
-    }
-    const required = new Set(proposal.derivedFromRecordIds);
-    const matched = new Set<string>();
+    const resolved = resolveCurrentConsumedMemory(current, scope.ownerId, proposal.derivedFromRecordIds);
+    if (resolved.status === 'unavailable') return { status: 'rejected', reason: 'advice_memory_unavailable' };
+    if (resolved.status !== 'available') return { status: 'rejected', reason: 'advice_memory_changed' };
     const created = Date.parse(proposal.createdAt);
-    for (const record of current.state.snapshot.records) {
-      if (!required.has(record.id)) continue;
+    // Record IDs survive edits. A later timestamp rejects adoption; an earlier/equal timestamp
+    // does not prove what the model read. That stronger comparison belongs to the fingerprint.
+    for (const record of resolved.records) {
       const recorded = Date.parse(record.recordedAt);
-      // Record IDs survive a user edit. A later recordedAt, a missing record, or a non-active
-      // record is sufficient to reject. An earlier/equal timestamp does NOT prove what the model read.
-      if (matched.has(record.id) || record.ownerId !== scope.ownerId || record.origin !== 'user_confirmed' || record.status !== 'active'
-        || !Number.isFinite(recorded) || recorded > created) {
-        return { status: 'rejected', reason: 'advice_memory_changed' };
-      }
-      matched.add(record.id);
+      if (!Number.isFinite(recorded) || recorded > created) return { status: 'rejected', reason: 'advice_memory_changed' };
     }
-    if (matched.size !== required.size) return { status: 'rejected', reason: 'advice_memory_changed' };
   } else if (memory.isCurrent?.() === false) return { status: 'rejected', reason: 'review_context_changed' };
   return write(scope, ports, read, result.state) ? { status: 'reviewed', consultation: result.state } : { status: 'unreadable' };
 }

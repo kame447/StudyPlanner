@@ -10,6 +10,7 @@ import '../styles/material-metadata.css';
 interface BookshelfMaterialSearchProps {
   onSelect: (candidate: MaterialMetadataCandidate) => void;
   compact?: boolean;
+  disabled?: boolean;
   onSelectionFocusReturn?: () => void;
   onSelectionPendingChange?: (pending: boolean) => void;
 }
@@ -32,6 +33,7 @@ function candidateMeta(candidate: MaterialMetadataCandidate): string {
 export function BookshelfMaterialSearch({
   onSelect,
   compact = false,
+  disabled = false,
   onSelectionFocusReturn,
   onSelectionPendingChange,
 }: BookshelfMaterialSearchProps) {
@@ -67,7 +69,7 @@ export function BookshelfMaterialSearch({
 
   async function handleSearch() {
     const trimmed = query.trim();
-    if (!mounted.current || !trimmed || search.current || selection.current) return;
+    if (disabled || !mounted.current || !trimmed || search.current || selection.current) return;
     const operation = {};
     search.current = operation;
     resolveSelection.current = resolveMaterialMetadataCandidate;
@@ -103,7 +105,7 @@ export function BookshelfMaterialSearch({
   }
 
   async function handleSelect(candidate: MaterialMetadataCandidate, button?: HTMLButtonElement) {
-    if (!mounted.current || selection.current) return;
+    if (disabled || !mounted.current || selection.current) return;
     const operation = {};
     // Disabling/removing the selected result can otherwise send keyboard focus
     // to the page. A later deliberate focus change always wins this handoff.
@@ -179,6 +181,7 @@ export function BookshelfMaterialSearch({
         <label className="field material-metadata-search-field">
           <span>ISBN / 教材名</span>
           <input
+            disabled={disabled}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
@@ -193,7 +196,7 @@ export function BookshelfMaterialSearch({
         </label>
         <button
           className="ghost-button material-metadata-search-button"
-          disabled={isSearching || Boolean(resolvingId) || !query.trim()}
+          disabled={disabled || isSearching || Boolean(resolvingId) || !query.trim()}
           onClick={() => void handleSearch()}
           type="button"
         >
@@ -222,7 +225,7 @@ export function BookshelfMaterialSearch({
               <button
                 key={candidate.catalogEntryId}
                 className="material-metadata-result"
-                disabled={Boolean(resolvingId)}
+                disabled={disabled || Boolean(resolvingId)}
                 onClick={(event) => void handleSelect(candidate, event.currentTarget)}
                 type="button"
               >

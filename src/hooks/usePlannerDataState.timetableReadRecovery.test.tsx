@@ -1,3 +1,4 @@
+import { normalizePlannerTimetableData } from '../domain/plannerDataTransforms';
 import { PlannerMutationScopeExpiredError } from './usePlannerMutationScope';
 import { plannerReadMethods, spyPlannerReads } from './plannerReadSpies.testUtils';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
@@ -40,6 +41,88 @@ it('native full read overlapping class save preserves the durable result', async
 });
 
 
+
+it('preserves a newer class title across a non-empty legacy timetable normalization', async () => {
+  const { repository } = createLocalFixture();
+  const legacyTemplate = { ...template, termId: 'legacy-first' };
+  const legacyTerm = { id: 'legacy-first', userId: 'owner', year: 2026, kind: 'firstHalf' as const,
+    label: 'Legacy first half', startDate: '2026-04-01', endDate: '2026-09-30',
+    isActive: true, createdAt: STAMP, updatedAt: STAMP };
+  await repository.upsertTimetableTerm(legacyTerm);
+  await repository.upsertScheduleTemplate(legacyTemplate);
+  boundary.repository = { ...repository };
+  const save = vi.spyOn(boundary.repository, 'upsertScheduleTemplate');
+  const captured = deferred<ScheduleTemplate[]>();
+  const release = deferred();
+  let held = false;
+  boundary.repository.getScheduleTemplates = async owner => {
+    const rows = await repository.getScheduleTemplates(owner);
+    // The public facade read has completed and is not holding the storage queue.
+    if (!held) {
+      held = true;
+      captured.resolve(rows);
+      await release.promise;
+    }
+    return rows;
+  };
+
+  let loading: Promise<void> | undefined;
+  try {
+    await act(async () => { renderer = create(<Harness />); });
+    await act(async () => {
+      const active = state.loadPlannerData('owner');
+      loading = active;
+      await Promise.race([captured.promise, active.then(() => { throw new Error('Expected the full read to capture the legacy class'); })]);
+    });
+    const normalized = normalizePlannerTimetableData('owner', {
+      scheduleTemplates: await captured.promise, timetableTerms: [legacyTerm], timetablePeriods: [],
+    }, STAMP);
+    expect(normalized.mutation.templateUpserts).toHaveLength(1);
+    expect(normalized.mutation.templateUpserts[0]).toMatchObject({
+      id: legacyTemplate.id, userId: 'owner', title: 'Old class', termId: normalized.timetableTerms[0].id,
+    });
+    expect(normalized.timetableTerms[0].id).not.toBe(legacyTerm.id);
+
+    const instance = { id: legacyTemplate.id, userId: 'owner', title: 'Updated class' };
+    await boundary.repository.upsertScheduleTemplate({ ...legacyTemplate, title: instance.title,
+      updatedAt: '2026-10-04T00:00:01.000Z' });
+    expect(await repository.getScheduleTemplates('owner')).toMatchObject([instance]);
+
+    await act(async () => { release.resolve(); await loading; });
+    const durable = await repository.getScheduleTemplates('owner');
+    expect(durable).toMatchObject([instance]);
+    expect(state.scheduleTemplates).toEqual(durable);
+    expect(save).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => { release.resolve(); await loading?.catch(() => undefined); });
+    act(() => { renderer?.unmount(); renderer = undefined; });
+  }
+});
+
+it('normalizes a non-empty legacy timetable with no intervening save', async () => {
+  const { repository } = createLocalFixture();
+  const legacyTemplate = { ...template, termId: 'legacy-first' };
+  const legacyTerm = { id: 'legacy-first', userId: 'owner', year: 2026, kind: 'firstHalf' as const,
+    label: 'Legacy first half', startDate: '2026-04-01', endDate: '2026-09-30',
+    isActive: true, createdAt: STAMP, updatedAt: STAMP };
+  await repository.upsertTimetableTerm(legacyTerm);
+  await repository.upsertScheduleTemplate(legacyTemplate);
+  boundary.repository = { ...repository };
+  const expected = normalizePlannerTimetableData('owner', {
+    scheduleTemplates: [legacyTemplate], timetableTerms: [legacyTerm], timetablePeriods: [],
+  }, STAMP);
+  expect(expected.mutation.templateUpserts).toHaveLength(1);
+  const termId = expected.mutation.templateUpserts[0].termId;
+  expect(termId).not.toBe(legacyTerm.id);
+
+  await act(async () => { renderer = create(<Harness />); });
+  await act(async () => { await state.loadPlannerData('owner'); });
+  const durable = await repository.getScheduleTemplates('owner');
+  expect(durable).toMatchObject([{ id: legacyTemplate.id, userId: 'owner', title: 'Old class', termId }]);
+  expect((await repository.getTimetableTerms('owner')).map(term => term.id)).not.toContain(legacyTerm.id);
+  expect((await repository.getTimetableTerms('owner')).map(term => term.id)).toContain(termId);
+  expect(state.scheduleTemplates).toEqual(durable);
+});
 
 const operations = ['class-save', 'class-delete', 'term-activate', 'term-delete', 'term-clear', 'period-save', 'period-delete'] as const;
 type Operation = typeof operations[number];
