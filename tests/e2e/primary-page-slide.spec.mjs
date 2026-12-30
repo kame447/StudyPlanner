@@ -127,6 +127,18 @@ async function arm(page, from, to, nativeProbeId = null) {
           let matches = false;
           try { matches = !observed && root.hasAttribute('data-primary-page-slide'); } catch { /* diagnostic only */ }
           if (matches) { observed = true; mark('native-start'); }
+          // Home-only observer: bound callback clock, not proof of the timeout.
+          if (matches && to === 'home' && typeof args[0] === 'function') {
+            const originalUpdate = args[0];
+            args[0] = function (...updateArgs) {
+              mark('native-update-enter');
+              let value;
+              try { value = Reflect.apply(originalUpdate, this, updateArgs); }
+              catch (error) { mark('native-update-threw'); throw error; }
+              mark(value === undefined ? 'native-update-return-undefined' : 'native-update-return-value');
+              return value;
+            };
+          }
           let result;
           try { result = Reflect.apply(originalStart, this, args); }
           catch (error) {
