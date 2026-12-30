@@ -374,14 +374,17 @@ test('the moving destination handles an immediate trusted tap on its visible con
         + (live.offsetParent?.getBoundingClientRect().x ?? -window.scrollX)
         + (live.offsetParent?.clientLeft ?? 0));
       const r = button.getBoundingClientRect(), y = r.y + r.height / 2;
-      // The live page is moving left. Choose the intersection with the final button rectangle.
-      const left = Math.max(r.left, 0), right = Math.min(r.right - dx, innerWidth - 12);
-      const x = (left + right) / 2;
-      const sample = { translate, offset, dx, left, right, x, y, buttonLeft: r.left, buttonRight: r.right };
+      // The live page is moving left. Tap its currently visible leading edge,
+      // leaving room for the button to continue moving between observation and input.
+      // The final-position overlap is recorded but is not required for a live tap.
+      const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth - 12);
+      const x = left + Math.min(8, (right - left) / 2);
+      const finalOverlap = Math.min(r.right - dx, innerWidth - 12) - left;
+      const sample = { translate, offset, dx, left, right, x, y, finalOverlap, buttonLeft: r.left, buttonRight: r.right };
       if (!(offset > 7)) return observe('offset-low-or-unreadable', sample);
       if (!(dx > 0)) return observe('layout-dx-not-positive', sample);
       if (x >= innerWidth - 12 || y >= innerHeight - 74) return observe('outside-viewport', sample);
-      if (right - left <= 2) return observe('no-intersection', sample);
+      if (right - left <= 2) return observe('no-visible-area', sample);
       const hit = document.elementFromPoint(x, y);
       if (!button.contains(hit)) return observe('hit-test-miss', { ...sample, hit: hit?.tagName ?? null,
         hitClass: hit?.getAttribute('class')?.slice(0, 100) ?? null });
