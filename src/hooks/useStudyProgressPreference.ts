@@ -16,7 +16,7 @@ function readPreference(userId: string): StudyProgressPreferences | null {
     const saved = JSON.parse(raw ?? 'null');
     return { includeGeneralEvents: saved?.includeGeneralEvents === true, includeTimetable: saved?.includeTimetable === true };
   } catch {
-    return DEFAULT_STUDY_PROGRESS_PREFERENCES;
+    return null;
   }
 }
 
@@ -48,10 +48,10 @@ export function useStudyProgressPreference(ownerId?: string) {
     if (!userId || activeSession.current !== state.session) return;
     try {
       // A failed initial read leaves both boxes unchecked, not confirmed off.
-      if (field && state.preferences === null) {
+      if (state.preferences === null) {
         const saved = readPreference(userId);
         if (!saved) throw new Error('Preference unavailable');
-        preferences = { ...saved, [field]: preferences[field] };
+        if (field) preferences = { ...saved, [field]: preferences[field] };
       }
       window.localStorage.setItem(STORAGE_KEY_PREFIX + encodeURIComponent(userId), JSON.stringify(preferences));
       setState(current => current.session === state.session

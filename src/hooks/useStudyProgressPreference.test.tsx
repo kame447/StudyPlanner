@@ -121,4 +121,43 @@ describe('Home progress preferences', () => {
     expect(timetable().props.checked).toBe(true);
     expect(renderer.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
   });
+
+  it('re-reads recovered preferences before toggling after malformed JSON', () => {
+    let saved = '{broken';
+    const setItem = vi.fn((_key: string, raw: string) => { saved = raw; });
+    vi.stubGlobal('window', { localStorage: { getItem: () => saved, setItem } });
+    mount('a');
+
+    saved = '{"includeGeneralEvents":true}';
+    act(() => renderer.root.findByProps({ 'aria-label': '時間割を進捗に含める' }).props.onChange({ target: { checked: true } }));
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(saved)).toEqual({ includeGeneralEvents: true, includeTimetable: true });
+    expect(current.error).toBeNull();
+  });
+
+  it('refuses a full preference write while the stored JSON is malformed', () => {
+    const setItem = vi.fn();
+    vi.stubGlobal('window', { localStorage: { getItem: () => '{broken', setItem } });
+    mount('a');
+    act(() => current.setPreferences({ includeGeneralEvents: true, includeTimetable: true }));
+    expect(setItem).not.toHaveBeenCalled();
+    expect(current.error).toContain('設定を保存できませんでした');
+  });
+
+  it.each([
+    [null, false],
+    ['null', false],
+    ['true', false],
+    ['[]', false],
+    ['{"includeGeneralEvents":true,"includeTimetable":1,"legacy":true}', true],
+  ] as const)('continues to accept missing and valid legacy values: %s', (input, general) => {
+    const getItem = vi.fn(() => input);
+    const setItem = vi.fn();
+    vi.stubGlobal('window', { localStorage: { getItem, setItem } });
+    mount('a');
+    act(() => renderer.root.findByProps({ 'aria-label': '時間割を進捗に含める' }).props.onChange({ target: { checked: true } }));
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(setItem.mock.calls[0][1])).toEqual({ includeGeneralEvents: general, includeTimetable: true });
+    expect(current.error).toBeNull();
+  });
 });
