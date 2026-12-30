@@ -73,6 +73,33 @@ async function arm(page, from, to) {
     };
     const state = { from, to, frames: [], active: [], departures: [], routes: [], directions: [], input: [],
       baseline: { nav: measure(navbar), header: measure(header) } };
+    const diagnoseReturn = from === 'ai-planning' && to === 'home';
+    const diagIds = new WeakMap(); let nextDiagId = 1;
+    const diagId = node => { if (!node) return null; if (!diagIds.has(node)) diagIds.set(node, nextDiagId++); return diagIds.get(node); };
+    const scalar = value => typeof value === 'number' ? value :
+      value && typeof value.value === 'number' ? { value: value.value, unit: value.unit ?? null } : null;
+    const stamp = () => ({ now: performance.now(), timeline: scalar(document.timeline?.currentTime) });
+    const diagEvents = [], diagViewport = window.visualViewport;
+    let diagAfterMotion = 0;
+    if (diagnoseReturn) { state.diagnosticEvents = diagEvents; state.diagnosticEventsTruncated = false; }
+    const addEvent = event => {
+      if (diagEvents.length < 400) diagEvents.push({ ...stamp(), ...event });
+      else state.diagnosticEventsTruncated = true;
+    };
+    const diagObserver = diagnoseReturn ? new MutationObserver(entries => {
+      for (const e of entries) addEvent({ type: 'attribute', name: e.attributeName,
+        targetId: diagId(e.target), oldValue: e.oldValue, callbackValue: e.target.getAttribute(e.attributeName) });
+    }) : null;
+    diagObserver?.observe(root, { subtree: true, attributes: true, attributeOldValue: true,
+      attributeFilter: ['data-primary-page-slide', 'data-primary-slide-live', 'data-primary-page', 'data-initial-layout-pending'] });
+    const onResize = () => addEvent({ type: 'window-resize' });
+    const onViewportResize = () => addEvent({ type: 'visual-viewport-resize' });
+    const onVisibility = () => addEvent({ type: 'visibility', visibility: document.visibilityState });
+    if (diagnoseReturn) {
+      window.addEventListener('resize', onResize, { passive: true });
+      diagViewport?.addEventListener('resize', onViewportResize, { passive: true });
+      document.addEventListener('visibilitychange', onVisibility);
+    }
     let raf;
     const active = () => [...navbar.querySelectorAll('[aria-current="page"]')].map(el => el.dataset.navItem);
     const route = () => [...document.querySelectorAll('main[data-primary-page]:not([hidden])')].map(el => el.dataset.primaryPage);
@@ -96,23 +123,66 @@ async function arm(page, from, to) {
       if (button) state.input.push({ id: button.dataset.navItem, trusted: event.isTrusted });
     };
     navbar.addEventListener('click', onClick, true);
-    function tick() {
+    function tick(rafTime) {
       const direction = root.getAttribute('data-primary-page-slide');
       const old = getComputedStyle(root, '::view-transition-old(laplans-primary-page)');
       const live = document.querySelector('main[data-primary-slide-live]');
       const overlay = getComputedStyle(root, '::view-transition');
       const measureX = (value, width) => value === 'none' ? 0 : Number.parseFloat(value) * (value.split(' ')[0].endsWith('%') ? width / 100 : 1);
-      const width = live?.getBoundingClientRect().width ?? 0;
+      const liveRect = live?.getBoundingClientRect();
+      const width = liveRect?.width ?? 0;
       const incoming = live?.getAnimations().find(animation => animation.effect?.getKeyframes().some(frame => frame.translate));
       state.frames.push({ direction, oldName: old.animationName, newLive: Boolean(incoming),
         oldDuration: old.animationDuration, newDuration: incoming?.effect?.getTiming().duration, oldX: measureX(old.translate, width),
         newX: live ? measureX(getComputedStyle(live).translate, width) : 0, clip: overlay.clipPath, overlayInput: overlay.pointerEvents, nav: measure(navbar),
         header: measure(document.querySelector('.primary-app-header')),
         pendingHomeFit: Boolean(live?.querySelector('.home-dashboard[data-initial-layout-pending]')), opaque: Boolean(document.querySelector('main[data-primary-route-opaque]')) });
+      if (diagnoseReturn) {
+        // Observational only, after the previous frame fields were recorded.
+        try {
+          const main = document.querySelector('.app-shell:not([hidden]) > main');
+          if (direction || live) diagAfterMotion = 6;
+          const full = Boolean(direction || live || diagAfterMotion > 0 || state.frames.length <= 3);
+          if (!direction && !live && diagAfterMotion > 0) diagAfterMotion--;
+          const sample = { ...stamp(), rafTime, mainId: diagId(main), liveId: diagId(live),
+            mainPage: main?.dataset.primaryPage ?? null, full,
+            homePending: Boolean(main?.querySelector('.home-dashboard[data-initial-layout-pending]')),
+            skeletonPresent: Boolean(main?.querySelector('.route-skeleton')) };
+          state.frames[state.frames.length - 1].diagnostic = sample;
+          const parent = full ? live?.offsetParent : null;
+          const viewport = full ? window.visualViewport : null;
+          const anim = animation => {
+            const timing = animation.effect?.getComputedTiming?.();
+            return { id: diagId(animation), name: animation.animationName ?? null,
+              currentTime: scalar(animation.currentTime), startTime: scalar(animation.startTime),
+              progress: timing?.progress ?? null, playState: animation.playState, pending: animation.pending,
+              target: animation.effect?.target === live ? 'live-main' : animation.effect?.target ? 'other' : null };
+          };
+          if (full) Object.assign(sample, { offsetParentId: diagId(parent),
+            liveRectX: liveRect?.x ?? null, liveWidth: liveRect?.width ?? null,
+            offsetLeft: live?.offsetLeft ?? null, parentRectX: parent?.getBoundingClientRect().x ?? null,
+            clientLeft: parent?.clientLeft ?? null, oldTranslate: old.translate, liveTranslate: live ? getComputedStyle(live).translate : null,
+            homePending: Boolean(main?.querySelector('.home-dashboard[data-initial-layout-pending]')),
+            routeSkeleton: Boolean(main && [...main.querySelectorAll('.route-skeleton')].some(node =>
+              !node.closest('[hidden], [inert]') && node.getClientRects().length > 0)),
+            scrollX: window.scrollX, scrollY: window.scrollY, mainScrollTop: main?.scrollTop ?? null,
+            viewport: viewport ? { width: viewport.width, height: viewport.height, scale: viewport.scale, offsetLeft: viewport.offsetLeft, offsetTop: viewport.offsetTop } : null,
+            incoming: (live?.getAnimations?.() ?? []).map(anim),
+            outgoing: (document.getAnimations?.() ?? []).filter(x => String(x.animationName ?? '').startsWith('laplans-primary-page-out-')).map(anim)
+          });
+        } catch (error) { state.frames[state.frames.length - 1].diagnostic = { unavailable: error?.name ?? 'UnknownError' }; }
+      }
       if (state.frames.length < 300) raf = requestAnimationFrame(tick);
     }
     window.__primarySlideProbe = { state, stop() {
-      observer.disconnect(); cancelAnimationFrame(raf); navbar.removeEventListener('click', onClick, true); return state;
+      observer.disconnect(); cancelAnimationFrame(raf); navbar.removeEventListener('click', onClick, true);
+      diagObserver?.disconnect();
+      if (diagnoseReturn) {
+        window.removeEventListener('resize', onResize);
+        diagViewport?.removeEventListener('resize', onViewportResize);
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+      return state;
     } };
     record();
     raf = requestAnimationFrame(tick);
