@@ -202,8 +202,14 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       }
       expect(await page.evaluate(() => window.__entryFade.samples.length), 'Recorder cap means incomplete evidence').toBeLessThan(6000);
     } finally {
-      const evidence = await page.evaluate(() => { window.__entryFade.stop(); return { samples: window.__entryFade.samples, entries: window.__entryFade.entries }; }).catch(() => null);
-      await testInfo.attach('route-entry-fade-frames.json', { body: Buffer.from(JSON.stringify({ width, level, scenario, evidence })), contentType: 'application/json' });
+      // Serialize the unchanged evidence in-page rather than cloning all nested frames across the protocol.
+      const evidenceJson = await page.evaluate(({ width, level, scenario }) => {
+        window.__entryFade.stop();
+        return JSON.stringify({ width, level, scenario, evidence: {
+          samples: window.__entryFade.samples, entries: window.__entryFade.entries,
+        } });
+      }, { width, level, scenario }).catch(() => JSON.stringify({ width, level, scenario, evidence: null }));
+      await testInfo.attach('route-entry-fade-frames.json', { body: Buffer.from(evidenceJson), contentType: 'application/json' });
     }
   });
 }
