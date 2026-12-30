@@ -230,9 +230,19 @@ it('a late old owner cannot release or populate a newer startup', async () => {
   expect(splash()).toBe(0);
   expect(fixture.content.mock.lastCall?.[0].user.id).toBe('b');
 });
+function observeTimetableWrites() {
+  // The Local facade may normalize through the conditional queue API. Observe
+  // both entry points without replacing their implementations.
+  const repository = fixture.repository as PlannerRepository & Required<Pick<PlannerRepository, 'applyTimetableNormalizationIfCurrent'>>;
+  return {
+    write: vi.spyOn(repository, 'applyTimetableNormalizationIfCurrent'),
+    fallbackWrite: vi.spyOn(repository, 'applyTimetableMutation'),
+  };
+}
+const emptyTimetable = { scheduleTemplates: [], timetableTerms: [], timetablePeriods: [] };
 it.each(['a', 'b'])('does not normalize an old timetable while React is still switching to %s', async nextOwner => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const write = vi.spyOn(fixture.repository, 'applyTimetableMutation');
+  const { write, fallbackWrite } = observeTimetableWrites();
   await act(async () => {
     renderer = create(<LaplanceAppRoot authSession={fake.session} />, {
       createNodeMock: () => null, unstable_isConcurrent: true,
@@ -250,11 +260,17 @@ it.each(['a', 'b'])('does not normalize an old timetable while React is still sw
     await microtasks();
   });
   expect(write).not.toHaveBeenCalled();
+  expect(fallbackWrite).not.toHaveBeenCalled();
+  expect(await fixture.repository.getTimetableTerms('a')).toEqual([]);
   expect(snapshotSpy.mock.calls).toEqual([['a'], [nextOwner]]);
   await release(memoryGate);
   expect(splash()).toBe(1);
   await release(plannerGate);
-  expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: nextOwner }));
+  expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: nextOwner }), emptyTimetable);
+  expect(fallbackWrite).not.toHaveBeenCalled();
+  await expect(write.mock.results[0].value).resolves.toBeNull();
+  expect(await fixture.repository.getTimetableTerms(nextOwner)).toEqual([expect.objectContaining({ userId: nextOwner })]);
+  if (nextOwner !== 'a') expect(await fixture.repository.getTimetableTerms('a')).toEqual([]);
   expect(splash()).toBe(0);
   expect(fixture.content.mock.lastCall?.[0].user.id).toBe(nextOwner);
 });
@@ -265,7 +281,7 @@ it.each(['edit', 'refresh'])('does not refresh a retired owner when the recurrin
   snapshotSpy.mockResolvedValueOnce({ plans: [source], monthEvents: [] });
   const edit = deferred();
   const mutate = vi.spyOn(fixture.repository, 'applyRecurringPlanMutation').mockReturnValueOnce(edit.promise);
-  const write = vi.spyOn(fixture.repository, 'applyTimetableMutation');
+  const { write, fallbackWrite } = observeTimetableWrites();
   const state = () => fixture.content.mock.lastCall?.[0];
   await act(async () => {
     renderer = create(<LaplanceAppRoot authSession={fake.session} />, {
@@ -274,6 +290,11 @@ it.each(['edit', 'refresh'])('does not refresh a retired owner when the recurrin
   });
   await release(memoryGate);
   expect(splash()).toBe(0);
+  expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: 'a' }), emptyTimetable);
+  expect(fallbackWrite).not.toHaveBeenCalled();
+  await expect(write.mock.results[0].value).resolves.toBeNull();
+  const initialTerms = await fixture.repository.getTimetableTerms('a');
+  expect(initialTerms).toEqual([expect.objectContaining({ userId: 'a' })]);
   await act(async () => { state().openEditPlan(source); });
   await act(async () => { await state().savePlanDraft({ ...createPlanDraftFromPlan(source), title: 'rename' }); });
   let done!: Promise<boolean>;
@@ -295,9 +316,18 @@ it.each(['edit', 'refresh'])('does not refresh a retired owner when the recurrin
   });
   await release(memoryGate);
   expect(splash()).toBe(1);
-  expect(write).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: 'a' }), emptyTimetable);
+  expect(fallbackWrite).not.toHaveBeenCalled();
+  expect(await fixture.repository.getTimetableTerms('a')).toEqual(initialTerms);
+  expect(await fixture.repository.getTimetableTerms('b')).toEqual([]);
   expect(snapshotSpy.mock.calls).toEqual(pending === 'refresh' ? [['a'], ['a'], ['b']] : [['a'], ['b']]);
   await release(plannerGate);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(write).toHaveBeenNthCalledWith(2, expect.objectContaining({ userId: 'b' }), emptyTimetable);
+  expect(fallbackWrite).not.toHaveBeenCalled();
+  await expect(write.mock.results[1].value).resolves.toBeNull();
+  expect(await fixture.repository.getTimetableTerms('a')).toEqual(initialTerms);
+  expect(await fixture.repository.getTimetableTerms('b')).toEqual([expect.objectContaining({ userId: 'b' })]);
   expect(await done).toBe(true);
   expect(splash()).toBe(0);
   expect(state().user.id).toBe('b');
