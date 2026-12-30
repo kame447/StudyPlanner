@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BrowserEventTarget } from '../lib/timelineDragInteractionLock.testUtils';
 import { MonthView } from './MonthView';
 import { WeekView } from './WeekView';
 
@@ -47,6 +48,43 @@ describe('month/week reuse day swipe behavior', () => {
     swipe(100); expect(change.mock.calls).toEqual([[next], [previous]]);
     swipe(40); swipe(100, 150); expect(change).toHaveBeenCalledTimes(2);
     expect(openDay).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('cancels the week swipe when another finger starts outside (outside released first: %s)', outsideFirst => {
+    const browser = Object.assign(new BrowserEventTarget(), { setTimeout, clearTimeout, performance });
+    vi.stubGlobal('window', browser);
+    act(() => { renderer = create(<Harness mode="week" />); });
+    const first = { identifier: 1, clientX: 150, clientY: 120 };
+    const moved = { ...first, clientX: 50 };
+    const outside = { identifier: 2, clientX: 20, clientY: 600 };
+    act(() => {
+      surface().props.onTouchStart({ target: null, touches: [first] });
+      surface().props.onTouchMove({ target: null, touches: [moved] });
+      // The second finger's target is a sibling: only window capture observes its touchstart.
+      browser.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [moved, outside] }));
+      if (outsideFirst) browser.dispatchEvent(Object.assign(new Event('touchend'), { touches: [moved] }));
+      surface().props.onTouchEnd({ target: null, touches: outsideFirst ? [] : [outside] });
+    });
+    expect(change).not.toHaveBeenCalled();
+    swipe(-100);
+    expect(change.mock.calls).toEqual([['2027-01-07']]);
+  });
+  it('keeps a Week swipe pending when another control handles Escape', () => {
+    const browser = Object.assign(new BrowserEventTarget(), { setTimeout, clearTimeout, performance });
+    const page = Object.assign(new BrowserEventTarget(), { body: {} });
+    vi.stubGlobal('window', browser);
+    vi.stubGlobal('document', page);
+    act(() => { renderer = create(<Harness mode="week" />); });
+    const first = { identifier: 1, clientX: 150, clientY: 120 };
+    const moved = { ...first, clientX: 50 };
+    act(() => {
+      surface().props.onTouchStart({ target: null, touches: [first] });
+      surface().props.onTouchMove({ target: null, touches: [moved] });
+      const escape = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' });
+      escape.preventDefault();
+      page.dispatchEvent(escape);
+      surface().props.onTouchEnd({ target: null, touches: [] });
+    });
+    expect(change.mock.calls).toEqual([['2027-01-07']]);
   });
   it('does not change month while its day sheet is open', () => {
     act(() => { renderer = create(<Harness mode="month" />); });
