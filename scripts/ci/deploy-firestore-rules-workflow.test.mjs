@@ -22,7 +22,7 @@ describe('Firestore Rules deployment trust boundary', () => {
     expect(jobs.get('test')).toContain('run: npm ci');
     expect(jobs.get('test')).toContain('run: npm ci --prefix tools/firebase-tools --ignore-scripts');
     expect(jobs.get('test')).toContain('run: npm run test:firestore-rules');
-    expect(jobs.get('test')).toContain("java-version: '21'");
+    expect(jobs.get('test')).toContain("java-version: '25'");
   });
 
   it('grants OIDC only to the deploy job after the test job succeeds', () => {
