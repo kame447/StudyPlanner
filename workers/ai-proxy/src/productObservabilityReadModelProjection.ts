@@ -91,27 +91,22 @@ export function recordLatency(
 export function mergeLatencyHistograms(
   histograms: readonly ObservabilityLatencyHistogram[],
 ): ObservabilityLatencyHistogram {
-  return histograms.reduce((merged, histogram) => {
-    const bucketCounts = merged.bucketCounts.map(
-      (value, index) => value + (histogram.bucketCounts[index] ?? 0),
-    );
-    return {
-      version: OBSERVABILITY_LATENCY_HISTOGRAM_VERSION,
-      bucketCounts,
-      sampleCount: merged.sampleCount + histogram.sampleCount,
-      sumMs: merged.sumMs + histogram.sumMs,
-      minMs: histogram.minMs === null
-        ? merged.minMs
-        : merged.minMs === null
-          ? histogram.minMs
-          : Math.min(merged.minMs, histogram.minMs),
-      maxMs: histogram.maxMs === null
-        ? merged.maxMs
-        : merged.maxMs === null
-          ? histogram.maxMs
-          : Math.max(merged.maxMs, histogram.maxMs),
-    };
-  }, createEmptyLatencyHistogram());
+  // Only the new result is mutable; inputs may be shared by several dimensions.
+  const merged = createEmptyLatencyHistogram();
+  histograms.forEach((histogram) => {
+    for (let index = 0; index < merged.bucketCounts.length; index += 1) {
+      merged.bucketCounts[index] += histogram.bucketCounts[index] ?? 0;
+    }
+    merged.sampleCount += histogram.sampleCount;
+    merged.sumMs += histogram.sumMs;
+    if (histogram.minMs !== null) {
+      merged.minMs = merged.minMs === null ? histogram.minMs : Math.min(merged.minMs, histogram.minMs);
+    }
+    if (histogram.maxMs !== null) {
+      merged.maxMs = merged.maxMs === null ? histogram.maxMs : Math.max(merged.maxMs, histogram.maxMs);
+    }
+  });
+  return merged;
 }
 
 export function latencyPercentileMs(
