@@ -4,6 +4,7 @@ import {
   getMonthEventOccurrenceStartDate,
 } from '../lib/monthEvents';
 import {
+  doesPlanOccurOnDate,
   expandPlansForDateRange,
   getRecurrenceWeekday,
 } from '../lib/planRecurrence';
@@ -197,14 +198,14 @@ function timetablePlanOriginDate(plan: Plan): string {
   return plan.sourceDate?.trim() || plan.date;
 }
 
-function occurrenceIdentityStartForPlan(
-  plan: Plan,
-  source: ScheduleOccurrenceSource,
-  start: ScheduleOccurrencePoint,
-): ScheduleOccurrencePoint {
-  return source.kind === 'timetable'
-    ? { ...start, date: timetablePlanOriginDate(plan) }
-    : start;
+function singleTimetableDate(plan: Plan): string | undefined {
+  const rules = plan.recurrenceRules;
+  if (!rules.length) return plan.repeat === 'none' ? plan.date : undefined;
+  const date = rules[0]?.dates[0];
+  return date && rules.every(rule =>
+    rule.kind === 'date' && rule.dates.length === 1 && rule.dates[0] === date)
+    ? date
+    : undefined;
 }
 
 function timetableOverrideOccurrenceIds(
@@ -242,6 +243,7 @@ function planOccurrences(params: {
   issues: ScheduleOccurrenceProjectionIssue[];
 }): ScheduleOccurrence[] {
   const ownedPlans: Plan[] = [];
+  const movedTimetableOrigins = new Set<string>();
   for (const plan of params.plans) {
     const source = sourceForPlan(plan);
     if (plan.userId !== params.ownerId) {
@@ -253,6 +255,15 @@ function planOccurrences(params: {
       continue;
     }
     ownedPlans.push(plan);
+    if (source.kind === 'timetable') {
+      const date = singleTimetableDate(plan);
+      const origin = timetablePlanOriginDate(plan);
+      // Use stored provenance before restricting the query range. A move can
+      // suppress the old occurrence even if its destination is outside the view.
+      if (date && date !== origin && plan.sourceDate?.trim() && doesPlanOccurOnDate(plan, date)) {
+        movedTimetableOrigins.add(occurrenceId(source, { date: origin, time: plan.startTime }));
+      }
+    }
   }
 
   return expandPlansForDateRange(
@@ -260,14 +271,18 @@ function planOccurrences(params: {
     addDays(params.startDate, -1),
     params.endDate,
   )
-    .map((plan): ScheduleOccurrence => {
+    .flatMap((plan): ScheduleOccurrence[] => {
       const source = sourceForPlan(plan);
       const start = { date: plan.date, time: plan.startTime };
-      return {
-        id: occurrenceId(
-          source,
-          occurrenceIdentityStartForPlan(plan, source, start),
-        ),
+      // An expanded series uses each occurrence's date; sourceDate on it is
+      // the series anchor, not the origin of every weekly instance.
+      const date = source.kind === 'timetable' && singleTimetableDate(plan) === start.date
+        ? timetablePlanOriginDate(plan)
+        : start.date;
+      const id = occurrenceId(source, { ...start, date });
+      if (date === start.date && movedTimetableOrigins.has(id)) return [];
+      return [{
+        id,
         ownerId: params.ownerId,
         title: plan.title,
         subject: plan.subject,
@@ -279,7 +294,7 @@ function planOccurrences(params: {
         end: normalizePlanEndPoint(plan.date, plan.startTime, plan.endTime),
         source,
         planSourceType: plan.sourceType,
-      };
+      }];
     })
     .filter((occurrence) =>
       overlapsProjectionRange(occurrence, params.startDate, params.endDate),
