@@ -1,13 +1,16 @@
 import { PRODUCT_OBSERVABILITY_REPORTING_TIME_ZONE } from './productObservabilityReadModel';
 
+let reportingDateFormatter: Intl.DateTimeFormat | undefined;
+
 /** A reporting date is independent of the browser or Worker's local timezone. */
 export function formatObservabilityReportingDate(date: Date): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
+  const formatter = reportingDateFormatter ??= new Intl.DateTimeFormat('en-US', {
     timeZone: PRODUCT_OBSERVABILITY_REPORTING_TIME_ZONE,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).formatToParts(date);
+  });
+  const parts = formatter.formatToParts(date);
   const byType = Object.fromEntries(parts.map((part) => [part.type, part.value]));
   return `${byType.year}-${byType.month}-${byType.day}`;
 }
