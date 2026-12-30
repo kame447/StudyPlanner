@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import type { MouseEvent, TouchEvent } from 'react';
 
 interface SwipeNavigationOptions {
@@ -45,7 +45,7 @@ function isIgnoredSwipeTarget(target: EventTarget | null, allowDialogSwipe: bool
   );
 }
 
-export function useSwipeNavigation({
+export function useSwipeNavigationController({
   onPrevious,
   onNext,
   disabled = false,
@@ -55,7 +55,8 @@ export function useSwipeNavigation({
   const suppressClickUntilRef = useRef(0);
   const deltaRef = useRef({ x: 0, y: 0 });
 
-  return useMemo(
+  const isClickSuppressed = useCallback(() => Date.now() < suppressClickUntilRef.current, []);
+  const handlers = useMemo(
     () => ({
       onTouchStart(event: TouchEvent<HTMLElement>) {
         suppressClickUntilRef.current = 0;
@@ -88,7 +89,7 @@ export function useSwipeNavigation({
         startRef.current = null;
       },
       onClickCapture(event: MouseEvent<HTMLElement>) {
-        if (Date.now() < suppressClickUntilRef.current) {
+        if (isClickSuppressed()) {
           event.preventDefault();
           event.stopPropagation();
         }
@@ -124,6 +125,11 @@ export function useSwipeNavigation({
         onNext();
       },
     }),
-    [disabled, allowDialogSwipe, onNext, onPrevious],
+    [disabled, allowDialogSwipe, isClickSuppressed, onNext, onPrevious],
   );
+  return { handlers, isClickSuppressed };
+}
+
+export function useSwipeNavigation(options: SwipeNavigationOptions) {
+  return useSwipeNavigationController(options).handlers;
 }

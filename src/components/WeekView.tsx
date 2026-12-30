@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type TouchEvent as ReactTouchEvent,
@@ -53,7 +54,7 @@ import { usePeriodNavigationMotion } from '../hooks/usePeriodNavigationMotion';
 import { createScheduleOccurrenceActionCapture, useScheduleItemActionPress } from '../hooks/useScheduleItemActionPress';
 import { useTimelineTouchMoveGuard } from '../hooks/useTimelineTouchMoveGuard';
 import { useTimelineDragCancellation } from '../hooks/useTimelineDragCancellation';
-import { useSwipeNavigation } from '../hooks/useSwipeNavigation';
+import { useSwipeNavigationController } from '../hooks/useSwipeNavigation';
 import { useUndoRedoHistory } from '../hooks/useUndoRedoHistory';
 import type { WeeklyPlanDraftBlock } from '../features/weeklyPlanning/types';
 import type {
@@ -288,6 +289,7 @@ export function WeekView({
   onChangeWeek,
 }: WeekViewProps) {
   const [timelineMode, setTimelineMode] = useState<WeekTimelineMode>('plan');
+  const spaceModeButtonRef = useRef<HTMLButtonElement | null>(null);
   const [dragVisual, setDragVisual] = useState<DragVisualState | null>(null);
   const dragSessionRef = useRef<DragSession | null>(null);
   const suppressClickUntilRef = useRef(0);
@@ -296,12 +298,40 @@ export function WeekView({
   const recordContext = `${userId}:${selectedDate}`;
   const detailSelection = recordSelection?.context === recordContext ? recordSelection : null;
   const scheduleAction = useScheduleItemActionPress<ScheduleOccurrence>();
-  const swipeNavigation = useSwipeNavigation({
+  const { handlers: swipeNavigation, isClickSuppressed } = useSwipeNavigationController({
     onPrevious: () => onChangeWeek?.(addDays(selectedDate, -7)),
     onNext: () => onChangeWeek?.(addDays(selectedDate, 7)),
     disabled: !onChangeWeek || Boolean(dragVisual || scheduleAction.activeAction || detailSelection),
   });
   useEffect(() => { setRecordSelection(null); scheduleAction.dismiss(); }, [recordContext]);
+  function timelineModeButtonProps(mode: WeekTimelineMode) {
+    function isPlainUserKey(event: ReactKeyboardEvent<HTMLButtonElement>) {
+      return event.isTrusted && !event.defaultPrevented && !event.nativeEvent.isComposing
+        && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    }
+    function activateDuringSwipeGuard(event: ReactKeyboardEvent<HTMLButtonElement>) {
+      // Leave the native button activation in place unless its click would be swallowed.
+      if (!isClickSuppressed() || !isPlainUserKey(event)) return;
+      event.preventDefault();
+      setTimelineMode(mode);
+    }
+    return {
+      onClick: () => setTimelineMode(mode),
+      onKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+        if (event.key === 'Enter') activateDuringSwipeGuard(event);
+        if (event.key === ' ' && !event.repeat && isPlainUserKey(event)) {
+          spaceModeButtonRef.current = event.currentTarget;
+        }
+      },
+      onKeyUp(event: ReactKeyboardEvent<HTMLButtonElement>) {
+        if (event.key !== ' ') return;
+        const sameButton = spaceModeButtonRef.current === event.currentTarget;
+        spaceModeButtonRef.current = null;
+        if (sameButton) activateDuringSwipeGuard(event);
+      },
+      onBlur: () => { spaceModeButtonRef.current = null; },
+    };
+  }
   const weekDates = getWeekDates(selectedDate);
   // Records that state only a length have no time of day: they are summed per day beside the date, not drawn on the grid.
   const durationActualMinutesOn = (date: string) => actuals
@@ -930,14 +960,14 @@ export function WeekView({
           <div className="segmented-control week-timeline-mode-control">
             <button
               className={timelineMode === 'plan' ? 'segment active' : 'segment'}
-              onClick={() => setTimelineMode('plan')}
+              {...timelineModeButtonProps('plan')}
               type="button"
             >
               予定
             </button>
             <button
               className={timelineMode === 'actual' ? 'segment active' : 'segment'}
-              onClick={() => setTimelineMode('actual')}
+              {...timelineModeButtonProps('actual')}
               type="button"
             >
               記録

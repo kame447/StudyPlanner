@@ -60,8 +60,16 @@ async function boot(page, motion = 'standard', reducedMotion = 'no-preference', 
   return offsite;
 }
 
-async function arm(page, from, to) {
-  await page.evaluate(({ from, to }) => {
+let nextNativeProbeId = 0;
+function observesNativeReturn(page, from, to) {
+  const size = page.viewportSize();
+  return from === 'ai-planning' && to === 'home' && size?.width === 390 && size?.height === 844;
+}
+
+async function arm(page, from, to, nativeProbeId = null) {
+  const observeNative = nativeProbeId !== null;
+  await page.evaluate(({ from, to, observeNative, nativeProbeId }) => {
+    window.__primarySlideProbe?.stopNativeDiagnostics?.();
     const root = document.documentElement;
     const navbar = document.querySelector('.primary-bottom-nav');
     const header = document.querySelector('.primary-app-header');
@@ -99,6 +107,45 @@ async function arm(page, from, to) {
       window.addEventListener('resize', onResize, { passive: true });
       diagViewport?.addEventListener('resize', onViewportResize, { passive: true });
       document.addEventListener('visibilitychange', onVisibility);
+    }
+    let stopNativeDiagnostics = () => {};
+    if (observeNative) {
+      let recording = true, observed = false;
+      const mark = type => { try { if (recording) addEvent({ type }); } catch { /* diagnostic only */ } };
+      try {
+        const previousDescriptor = Object.getOwnPropertyDescriptor(document, 'startViewTransition');
+        const originalStart = document.startViewTransition;
+        const restoreStart = () => {
+          try {
+            if (document.startViewTransition !== startAndObserve) return;
+            if (previousDescriptor) Object.defineProperty(document, 'startViewTransition', previousDescriptor);
+            else delete document.startViewTransition;
+            mark('native-observer-restored');
+          } catch { mark('diagnostic-restore-unavailable'); }
+        };
+        function startAndObserve(...args) {
+          let matches = false;
+          try { matches = !observed && root.hasAttribute('data-primary-page-slide'); } catch { /* diagnostic only */ }
+          if (matches) { observed = true; mark('native-start'); }
+          let result;
+          try { result = Reflect.apply(originalStart, this, args); }
+          catch (error) {
+            if (matches) { mark('native-call-threw'); restoreStart(); }
+            throw error;
+          }
+          if (matches) {
+            restoreStart();
+            try {
+              for (const key of ['updateCallbackDone', 'ready', 'finished']) {
+                void result[key].then(() => mark(key + '-resolved'), () => mark(key + '-rejected'));
+              }
+            } catch { mark('diagnostic-capture-unavailable'); }
+          }
+          return result;
+        }
+        stopNativeDiagnostics = () => { observed = true; restoreStart(); recording = false; };
+        if (typeof originalStart === 'function') document.startViewTransition = startAndObserve;
+      } catch { mark('diagnostic-setup-unavailable'); stopNativeDiagnostics(); }
     }
     let raf;
     const active = () => [...navbar.querySelectorAll('[aria-current="page"]')].map(el => el.dataset.navItem);
@@ -174,8 +221,8 @@ async function arm(page, from, to) {
       }
       if (state.frames.length < 300) raf = requestAnimationFrame(tick);
     }
-    window.__primarySlideProbe = { state, stop() {
-      observer.disconnect(); cancelAnimationFrame(raf); navbar.removeEventListener('click', onClick, true);
+    window.__primarySlideProbe = { state, ...(observeNative ? { nativeProbeId } : {}), stopNativeDiagnostics, stop() {
+      stopNativeDiagnostics(); observer.disconnect(); cancelAnimationFrame(raf); navbar.removeEventListener('click', onClick, true);
       diagObserver?.disconnect();
       if (diagnoseReturn) {
         window.removeEventListener('resize', onResize);
@@ -186,7 +233,7 @@ async function arm(page, from, to) {
     } };
     record();
     raf = requestAnimationFrame(tick);
-  }, { from, to });
+  }, { from, to, observeNative, nativeProbeId });
 }
 
 async function assertFinal(page, to) {
@@ -196,8 +243,30 @@ async function assertFinal(page, to) {
   await expect(page.locator(targets[to])).not.toHaveAttribute('data-initial-layout-pending');
 }
 
-async function transition(page, testInfo, from, to, direction, { keyboard = false, spatial = true } = {}) {
-  await arm(page, from, to);
+async function transition(page, testInfo, from, to, direction, options) {
+  if (!observesNativeReturn(page, from, to)) return transitionObserved(page, testInfo, from, to, direction, options);
+  const nativeProbeId = ++nextNativeProbeId;
+  try {
+    return await transitionObserved(page, testInfo, from, to, direction, options, nativeProbeId);
+  } catch (error) {
+    // Also restore a still-armed observer if tap/readiness failed before the usual probe stop.
+    let timer;
+    try {
+      await Promise.race([
+        page.evaluate(id => {
+          const probe = window.__primarySlideProbe;
+          if (probe?.nativeProbeId === id) probe.stop();
+        }, nativeProbeId),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000); }),
+      ]);
+    } catch { /* keep the original failure */ }
+    finally { clearTimeout(timer); }
+    throw error;
+  }
+}
+
+async function transitionObserved(page, testInfo, from, to, direction, { keyboard = false, spatial = true } = {}, nativeProbeId = null) {
+  await arm(page, from, to, nativeProbeId);
   if (keyboard) {
     await tab(page, to).focus();
     await page.keyboard.press('Enter');
@@ -214,7 +283,12 @@ async function transition(page, testInfo, from, to, direction, { keyboard = fals
       let timer;
       try {
         const evidence = await Promise.race([
-          page.evaluate(() => window.__primarySlideProbe?.stop() ?? null),
+          nativeProbeId === null
+            ? page.evaluate(() => window.__primarySlideProbe?.stop() ?? null)
+            : page.evaluate(id => {
+              const probe = window.__primarySlideProbe;
+              return probe?.nativeProbeId === id ? probe.stop() : null;
+            }, nativeProbeId),
           new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000); }),
         ]);
         if (evidence) await testInfo.attach(`primary-slide-${from}-${to}-failed-predicate.json`, {
