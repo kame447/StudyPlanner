@@ -1,15 +1,4 @@
-import { E2E_FIXED_NOW, E2E_TIMEZONE, E2E_TODAY, expect, test } from './support/fixed-clock.mjs';
-import { test as startupReadyTest } from './support/startup-ready.mjs';
-
-// Diagnostic-only contrast: keep the same fixture date and native browser
-// timers/animation frames. Do not install it into the flowing-clock context.
-const dateOnlyTest = startupReadyTest.extend({
-  timezoneId: [E2E_TIMEZONE, { option: true }],
-  context: async ({ context }, use) => {
-    await context.clock.setFixedTime(E2E_FIXED_NOW);
-    await use(context);
-  },
-});
+import { E2E_TODAY, expect, test } from './support/fixed-clock.mjs';
 
 const roots = {
   home: '.home-main > .home-dashboard[aria-label="ホーム"]',
@@ -27,15 +16,10 @@ const nav = (page, name) => page.getByRole('navigation', { name: '主要ナビ�
 for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280, level: 'standard' },
   { width: 390, level: 'reduced' }, { width: 390, level: 'off' }]) {
   for (const scenario of ['route entries and retained state', 'rapid navigation and overlays']) {
-  const clockCases = [{ run: test, clockMode: 'flowing' }];
-  if (width === 1280 && level === 'standard' && scenario === 'route entries and retained state') {
-    clockCases.push({ run: dateOnlyTest, clockMode: 'date-only' });
-  }
-  for (const { run, clockMode } of clockCases) {
-  run(`route body entry ${width}px ${level}: ${scenario}${clockMode === 'date-only' ? ' [diagnostic Date-only]' : ''}`, async ({ page }, testInfo) => {
+  test(`route body entry ${width}px ${level}: ${scenario}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     await page.emulateMedia({ reducedMotion: level === 'reduced' ? 'reduce' : 'no-preference' });
-    await page.addInitScript(({ today, level, roots }) => {
+    await page.addInitScript(({ today, level, roots, width, scenario }) => {
       const now = '2026-10-29T00:00:00Z';
       const user = { id: 'entry-fade-owner', email: 'entry@example.test', username: 'Entry fixture', avatar: '', createdAt: now };
       localStorage.setItem('studyplanner.users', JSON.stringify([user]));
@@ -51,6 +35,103 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       const samples = [], entries = [], ids = new WeakMap(), probeIds = new WeakMap(); let nextId = 1, nextProbeId = 1, phase = 'initial', active = true, frame;
       const id = node => { if (!ids.has(node)) ids.set(node, nextId++); return ids.get(node); };
       const probeId = node => { if (!node) return null; if (!probeIds.has(node)) probeIds.set(node, nextProbeId++); return probeIds.get(node); };
+      const nativeLifecycles = []; let lifecycle = null;
+      const openLifecycle = () => {
+        const evidence = { phase, events: [], truncated: false };
+        nativeLifecycles.push(evidence);
+        let recording = true, observed = false, hasHandle = false;
+        const seen = new WeakSet(), markerIds = new WeakMap(); let nextMarkerId = 1;
+        const markerId = node => { if (!markerIds.has(node)) markerIds.set(node, nextMarkerId++); return markerIds.get(node); };
+        const scalar = value => typeof value === 'number' ? value :
+          value && typeof value.value === 'number' ? { value: value.value, unit: value.unit ?? null } : null;
+        const mark = (type, fields = {}) => {
+          try {
+            if (!recording) return;
+            if (evidence.events.length >= 400) { evidence.truncated = true; return; }
+            evidence.events.push({ type, t: performance.now(), timeline: scalar(document.timeline?.currentTime), ...fields });
+          } catch { /* diagnostic only */ }
+        };
+        const observe = (role, animation) => {
+          try {
+            if (!recording || !hasHandle || seen.has(animation)) return;
+            seen.add(animation);
+            const animationId = probeId(animation);
+            const snapshot = type => {
+              if (!recording) return;
+              try {
+                mark(type, { role, id: animationId, name: animation.animationName ?? null,
+                  currentTime: scalar(animation.currentTime), startTime: scalar(animation.startTime),
+                  pending: animation.pending, playState: animation.playState });
+              } catch { mark('animation-snapshot-unavailable', { role, id: animationId }); }
+            };
+            snapshot('animation-seen');
+            for (const key of ['ready', 'finished']) {
+              try {
+                void animation[key].then(() => snapshot('animation-' + key + '-resolved'), () => snapshot('animation-' + key + '-rejected'));
+              } catch { mark('animation-observer-unavailable', { role, id: animationId, key }); }
+            }
+          } catch { mark('animation-observer-unavailable', { role }); }
+        };
+        let stop = () => { recording = false; };
+        try {
+          const root = document.documentElement;
+          const previousDescriptor = Object.getOwnPropertyDescriptor(document, 'startViewTransition');
+          const originalStart = document.startViewTransition;
+          const restoreStart = () => {
+            try {
+              if (document.startViewTransition !== startAndObserve) return;
+              if (previousDescriptor) Object.defineProperty(document, 'startViewTransition', previousDescriptor);
+              else delete document.startViewTransition;
+              mark('native-observer-restored');
+            } catch { mark('diagnostic-restore-unavailable'); }
+          };
+          function startAndObserve(...args) {
+            let matches = false;
+            try {
+              matches = !observed && root.getAttribute('data-primary-page-slide') === 'left' &&
+                document.querySelector('.app-shell:not([hidden]) > main')?.dataset.primaryPage === 'timetable';
+            } catch { /* diagnostic only */ }
+            if (matches) { observed = true; mark('native-start', { from: 'timetable', direction: 'left' }); }
+            let result;
+            try { result = Reflect.apply(originalStart, this, args); }
+            catch (error) {
+              if (matches) { mark('native-call-threw'); restoreStart(); }
+              throw error;
+            }
+            if (matches) {
+              hasHandle = true;
+              restoreStart();
+              try {
+                for (const key of ['updateCallbackDone', 'ready', 'finished']) {
+                  void result[key].then(() => mark('native-' + key + '-resolved'), () => mark('native-' + key + '-rejected'));
+                }
+              } catch { mark('diagnostic-capture-unavailable'); }
+            }
+            return result;
+          }
+          const viewport = window.visualViewport;
+          const onResize = event => mark(event.currentTarget === window ? 'window-resize' : 'visual-viewport-resize');
+          const observer = new MutationObserver(entries => {
+            for (const entry of entries) mark('marker', { name: entry.attributeName, markerId: markerId(entry.target),
+              old: entry.oldValue, current: entry.target.getAttribute(entry.attributeName) });
+          });
+          stop = () => {
+            observed = true;
+            try { observer.disconnect(); } catch { /* diagnostic only */ }
+            try { window.removeEventListener('resize', onResize); } catch { /* diagnostic only */ }
+            try { viewport?.removeEventListener('resize', onResize); } catch { /* diagnostic only */ }
+            restoreStart();
+            recording = false;
+          };
+          if (typeof originalStart === 'function') document.startViewTransition = startAndObserve;
+          else mark('native-unavailable');
+          observer.observe(root, { subtree: true, attributes: true, attributeOldValue: true,
+            attributeFilter: ['data-primary-page-slide', 'data-primary-slide-live', 'data-initial-layout-pending'] });
+          window.addEventListener('resize', onResize, { passive: true });
+          viewport?.addEventListener('resize', onResize, { passive: true });
+        } catch { mark('diagnostic-setup-unavailable'); stop(); }
+        return { observe, stop };
+      };
       const started = event => {
         const route = Object.entries(roots).find(([, selector]) => event.target.matches?.(selector));
         if (!route || event.animationName !== 'ui-surface-fade') return;
@@ -101,7 +182,7 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           // Sample the live ancestor and body in the same coordinate space.
           // WebKit can report computed animation values from a different
           // compositor tick; use layout offsets for the unmoved ancestor.
-          let liveProbe = null;
+          let liveProbe = null, lifecycleAnimations = null;
           const parentX = diagnoseEntryMotion ? (() => {
             const afterReadStart = performance.now();
             const afterLiveRect = live?.getBoundingClientRect() ?? null;
@@ -139,10 +220,12 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
               const liveStyle = live ? getComputedStyle(live) : null;
               const outgoing = (document.getAnimations?.() ?? []).filter(a =>
                 a.animationName === 'laplans-primary-page-out-left' || a.animationName === 'laplans-primary-page-out-right');
+              let sampledIncoming;
               liveProbe.animationClock = { now: performance.now(), rafTime, timeline: scalar(document.timeline?.currentTime),
-                incoming: (live?.getAnimations?.() ?? []).map(signal), outgoing: outgoing.map(signal),
+                incoming: (sampledIncoming = live?.getAnimations?.() ?? []).map(signal), outgoing: outgoing.map(signal),
                 liveTranslate: liveStyle?.translate ?? null, liveTransform: liveStyle?.transform ?? null,
                 viewport: window.visualViewport ? { width: window.visualViewport.width, height: window.visualViewport.height, scale: window.visualViewport.scale, offsetLeft: window.visualViewport.offsetLeft, offsetTop: window.visualViewport.offsetTop } : null };
+              if (lifecycle && route === 'ai' && phase === 'warm-ai' && live && liveProbe.slideDirectionActive) lifecycleAnimations = { incoming: sampledIncoming, outgoing };
             } catch (error) { liveProbe.animationClock = { unavailable: error?.name ?? 'UnknownError' }; }
             return live ? afterLiveX - (offsetLeft + offsetParentX + clientLeft) : 0;
           })() : live ? live.getBoundingClientRect().x - (live.offsetLeft
@@ -163,12 +246,25 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
               return { id: id(child), key: child.dataset.motionKey, x: r.x, y: r.y, width: r.width, height: r.height,
                 transform: s.transform, translate: s.translate, scale: s.scale, rotate: s.rotate, opacity: s.opacity };
             }) : [] });
+          if (lifecycleAnimations && lifecycle) {
+            for (const animation of lifecycleAnimations.incoming) lifecycle.observe('incoming', animation);
+            for (const animation of lifecycleAnimations.outgoing) lifecycle.observe('outgoing', animation);
+          }
         }
         if (samples.length < 6000) frame = requestAnimationFrame(tick);
       };
-      window.__entryFade = { samples, entries, arm(name) { phase = name; }, stop() { active = false; cancelAnimationFrame(frame); document.removeEventListener('animationstart', started, true); } };
+      window.__entryFade = { samples, entries, nativeLifecycles,
+        arm(name) {
+          lifecycle?.stop(); lifecycle = null; phase = name;
+          if (width === 1280 && level === 'standard' && scenario === 'route entries and retained state' && name === 'warm-ai') lifecycle = openLifecycle();
+        },
+        stop() {
+          lifecycle?.stop(); lifecycle = null; active = false; cancelAnimationFrame(frame);
+          document.removeEventListener('animationstart', started, true);
+        },
+      };
       frame = requestAnimationFrame(tick);
-    }, { today: E2E_TODAY, level, roots });
+    }, { today: E2E_TODAY, level, roots, width, scenario });
 
     async function settled(route, phase, action) {
       if (action) { await page.evaluate(name => window.__entryFade.arm(name), phase); await action(); }
@@ -303,15 +399,15 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       expect(await page.evaluate(() => window.__entryFade.samples.length), 'Recorder cap means incomplete evidence').toBeLessThan(6000);
     } finally {
       // Serialize the unchanged evidence in-page rather than cloning all nested frames across the protocol.
-      const evidenceJson = await page.evaluate(({ width, level, scenario, clockMode }) => {
+      const evidenceJson = await page.evaluate(({ width, level, scenario }) => {
         window.__entryFade.stop();
-        return JSON.stringify({ width, level, scenario, clockMode, evidence: {
+        return JSON.stringify({ width, level, scenario, evidence: {
           samples: window.__entryFade.samples, entries: window.__entryFade.entries,
+          ...(window.__entryFade.nativeLifecycles.length ? { nativeLifecycles: window.__entryFade.nativeLifecycles } : {}),
         } });
-      }, { width, level, scenario, clockMode }).catch(() => JSON.stringify({ width, level, scenario, clockMode, evidence: null }));
+      }, { width, level, scenario }).catch(() => JSON.stringify({ width, level, scenario, evidence: null }));
       await testInfo.attach('route-entry-fade-frames.json', { body: Buffer.from(evidenceJson), contentType: 'application/json' });
     }
   });
-  }
 }
 }
