@@ -59,7 +59,8 @@ export interface DurableTurnRecord {
 }
 
 export interface DurableTurnStorage {
-  read(): Promise<DurableTurnRecord | undefined>;
+  /** The status view omits the original input and dispatch journal. */
+  read(view?: 'execution' | 'status'): Promise<DurableTurnRecord | undefined>;
   /** A complete snapshot is committed atomically. A thrown write may already have committed. */
   write(record: DurableTurnRecord, alarmAt?: number): Promise<void>;
   alarmAt(timestamp: number): Promise<void>;
@@ -128,7 +129,7 @@ export class DurableTurnJob {
       try { return await work(); } catch (error) { throw new StorageFailure(error); }
     };
     this.storage = {
-      read: () => guarded(() => storage.read()),
+      read: (view) => guarded(() => storage.read(view)),
       write: (record, alarmAt) => guarded(() => storage.write(record, alarmAt)),
       alarmAt: (timestamp) => guarded(() => storage.alarmAt(timestamp)),
       remove: () => guarded(() => storage.remove()),
@@ -188,6 +189,17 @@ export class DurableTurnJob {
       if (current && !sameScope(current.identity, identity)) return null;
       if (current?.identity.requestId === identity.requestId) {
         if (current.identity.baseRevision !== identity.baseRevision || current.identity.startedAt !== identity.startedAt) return null;
+        // Do not return a cached result after retention when the cleanup alarm is late.
+        const now = this.now();
+        if (current.status === 'completed' && current.expiresAt <= now) {
+          if (now >= purgeAt(current)) {
+            await this.storage.remove();
+            return null;
+          }
+          const expired = expiredRecord(current);
+          await this.storage.write(expired, purgeAt(expired));
+          return publicResult(expired);
+        }
         if (!['queued', 'running'].includes(current.status)) return publicResult(current);
         const cancelled: DurableTurnRecord = { ...current, status: 'failed', failure: 'cancelled',
           payload: undefined, journal: undefined, sourceIp: undefined };
@@ -210,7 +222,7 @@ export class DurableTurnJob {
   }
 
   async status(scope: Pick<DurableTurnIdentity, 'ownerId' | 'conversationId' | 'requestId'>): Promise<DurableTurnResult | null> {
-    const record = await this.storage.read();
+    const record = await this.storage.read('status');
     if (!record || !sameScope(record.identity, scope) || record.identity.requestId !== scope.requestId) return null;
     if (record.expiresAt <= this.now() && record.status !== 'expired') {
       await this.expire(record.identity.requestId);
