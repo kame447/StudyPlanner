@@ -228,6 +228,7 @@ export function BookshelfMaterialDetail({
       <nav className="bookshelf-detail-tabs" aria-label="教材詳細タブ">
         <button
           className={activeTab === 'overview' ? 'active' : ''}
+          aria-pressed={activeTab === 'overview'}
           onClick={() => setTab('overview')}
           type="button"
         >
@@ -236,6 +237,7 @@ export function BookshelfMaterialDetail({
         {canShowStructure ? (
           <button
             className={activeTab === 'structure' ? 'active' : ''}
+            aria-pressed={activeTab === 'structure'}
             onClick={() => setTab('structure')}
             type="button"
           >
@@ -244,6 +246,7 @@ export function BookshelfMaterialDetail({
         ) : null}
         <button
           className={activeTab === 'logs' ? 'active' : ''}
+          aria-pressed={activeTab === 'logs'}
           onClick={() => setTab('logs')}
           type="button"
         >
@@ -251,6 +254,7 @@ export function BookshelfMaterialDetail({
         </button>
         <button
           className={activeTab === 'schedule' ? 'active' : ''}
+          aria-pressed={activeTab === 'schedule'}
           onClick={() => setTab('schedule')}
           type="button"
         >
