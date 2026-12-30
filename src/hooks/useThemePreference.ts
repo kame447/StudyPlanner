@@ -52,7 +52,6 @@ export function useThemePreference() {
   const [fontPreference, setFontPreference] = useState(readStoredFontPreset);
   const [fontSaveFailed, setFontSaveFailed] = useState(false);
   const [fontLoadFailed, setFontLoadFailed] = useState(false);
-  const fontPreset = fontPreference.value;
   const themeMode = modePreference.value;
   const themePalette = palettePreference.value;
 
@@ -120,6 +119,9 @@ export function useThemePreference() {
 
   useEffect(() => {
     setFontLoadFailed(false);
+    // A new explicit choice can retry the same failed face. The loader reuses
+    // pending and successful requests, so repeated taps do not duplicate them.
+    const fontPreset = fontPreference.value;
     if (!isWebFontPreset(fontPreset)) return;
     let active = true;
     // Requested only while selected; no startup gate waits for it. Text is
@@ -128,10 +130,10 @@ export function useThemePreference() {
       if (active) setFontLoadFailed(true);
     });
     return () => { active = false; };
-  }, [fontPreset]);
+  }, [fontPreference]);
 
   return {
-    fontPreset,
+    fontPreset: fontPreference.value,
     setFontPreset,
     fontError: fontSaveFailed ? FONT_SAVE_ERROR : fontLoadFailed ? FONT_LOAD_ERROR : null,
     themeMode,
