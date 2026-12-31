@@ -188,15 +188,28 @@ it('stops on reduced motion and does not restart if the preference changes back'
 
 it('pauses while hidden without completion or timeout and resumes the same media element', async () => {
   await mount(); const original = video();
-  media.currentTime = 2;
+  Object.assign(media, { paused: false, currentTime: 2 });
+  act(() => video().props.onTimeUpdate());
+  expect(video().props['data-playback-visible']).toBe(true);
+  const lateProgress = video().props.onTimeUpdate;
   act(() => page.setHidden(true));
   expect(video()).toBe(original); expect(media.pause).toHaveBeenCalledOnce();
+  expect(video().props['data-playback-visible']).toBe(false);
+  // The native pause event can be delayed; an already queued progress event
+  // arriving after visibility changed must not reopen the visible media layer.
+  act(() => lateProgress());
+  expect(video().props['data-playback-visible']).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
   act(() => { vi.advanceTimersByTime(60_000); });
   expect(onComplete).not.toHaveBeenCalled();
+  Object.assign(media, { paused: true });
   act(() => page.setHidden(false));
   expect(video()).toBe(original); expect(media.play).toHaveBeenCalledTimes(2);
+  expect(video().props['data-playback-visible']).toBe(false);
   expect(media.currentTime).toBe(2); expect(onComplete).not.toHaveBeenCalled();
+  Object.assign(media, { paused: false });
+  act(() => video().props.onPlaying());
+  expect(video().props['data-playback-visible']).toBe(true);
   act(() => video().props.onEnded());
   expect(onComplete).toHaveBeenCalledExactlyOnceWith('ended');
 });

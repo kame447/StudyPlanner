@@ -90,6 +90,8 @@ for (const width of [390, 1280]) {
     const video = page.locator('video');
     await expect(video).toHaveCount(1);
     await expect.poll(() => video.evaluate(node => node.currentTime)).toBeGreaterThan(0);
+    await expect(video).toHaveCSS('opacity', '1');
+    await expect(video).toHaveCSS('pointer-events', 'none');
     await expect.poll(() => transfers.requests.length).toBeGreaterThan(0);
     await expect.poll(() => transfers.responses.length).toBeGreaterThan(0);
     const original = await page.locator('.splash-screen:visible').elementHandle();
@@ -99,6 +101,8 @@ for (const width of [390, 1280]) {
       .toEqual({ muted: true, inline: true, controls: false, loop: false, width: 512, height: 910, fit: 'contain' });
     await startPlanner(page);
     await expect(video).toHaveCount(1);
+    await expect(page.getByRole('button', { name: '起動アニメーション', exact: true })).toBeDisabled();
+    await expect(page.locator('.startup-video__hint')).toHaveCount(0);
     await expect(page.locator('.home-main:visible')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     expect(await original.evaluate(node => node.isConnected)).toBe(true);
@@ -415,8 +419,26 @@ test('transient autoplay denial recovers automatically without a playback gestur
 for (const width of [390, 1280]) {
   test(`persistent autoplay denial does not create a manual-play gate at ${width}px`, async ({ page }) => {
     await page.addInitScript(() => {
+      const attempts = window.__startupDeniedPlaybackPaint = [];
       HTMLMediaElement.prototype.play = function () {
-        // Simulate a browser that cannot play, not app-owned stopping behavior.
+        // Synthetic policy denial: not a simulation of the native iPhone control.
+        if (this.matches('.startup-video__media')) {
+          const mediaStyle = getComputedStyle(this);
+          const mediaRect = this.getBoundingClientRect();
+          const poster = this.parentElement?.querySelector('.startup-video__poster');
+          const posterStyle = poster ? getComputedStyle(poster) : null;
+          const posterRect = poster?.getBoundingClientRect();
+          attempts.push({
+            opacity: mediaStyle.opacity,
+            pointerEvents: mediaStyle.pointerEvents,
+            existingPoster: poster instanceof HTMLImageElement && poster.src === this.poster,
+            posterVisible: !!posterRect && posterRect.width > 0 && posterRect.height > 0
+              && posterStyle?.visibility === 'visible' && posterStyle.opacity === '1',
+            posterFit: posterStyle?.objectFit ?? null,
+            posterMatchesMediaBounds: !!posterRect && ['x', 'y', 'width', 'height'].every(key => posterRect[key] === mediaRect[key]),
+          });
+        }
+        // Prevent the declarative native autoplay from bypassing the fixture.
         this.autoplay = false;
         this.pause();
         return Promise.reject(new DOMException('Blocked autoplay fixture', 'NotAllowedError'));
@@ -425,6 +447,12 @@ for (const width of [390, 1280]) {
     await boot(page, width);
     await expect(page.getByRole('button', { name: '起動アニメーションを再生', exact: true })).toHaveCount(0);
     await expect(page.locator('video')).toHaveCount(0, { timeout: 6_000 });
+    const attempts = await page.evaluate(() => window.__startupDeniedPlaybackPaint);
+    expect(attempts.length).toBeGreaterThan(0);
+    for (const attempt of attempts) expect(attempt).toEqual({
+      opacity: '0', pointerEvents: 'none', existingPoster: true,
+      posterVisible: true, posterFit: 'contain', posterMatchesMediaBounds: true,
+    });
     await expectStaticLoading(page);
     await expect(page.locator('.home-main:visible')).toHaveCount(0);
     // The intro has already fallen back, so readiness must not require a
