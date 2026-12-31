@@ -58,6 +58,11 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
         for (const [route, selector] of Object.entries(roots)) {
           const node = document.querySelector(selector);
           if (!node?.getClientRects().length) continue;
+          // Diagnostic only: bracket the body read during the failing journey.
+          // Keep the original body/ancestor comparison and its threshold.
+          const trace = route === 'home' && phase === 'cold-home';
+          const traceLive = trace ? node.closest('main[data-primary-slide-live]') : null;
+          const parentBefore = traceLive?.getBoundingClientRect().x ?? null;
           const style = getComputedStyle(node), rect = node.getBoundingClientRect();
           // The real primary route can slide now. Verify that its local
           // layout is still stable by removing only the ancestor's measured
@@ -66,9 +71,21 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           // Sample the live ancestor and body in the same coordinate space.
           // WebKit can report computed animation values from a different
           // compositor tick; use layout offsets for the unmoved ancestor.
-          const parentX = live ? live.getBoundingClientRect().x - (live.offsetLeft
+          const parentAfter = live ? live.getBoundingClientRect().x : null;
+          const parentLayoutX = live ? live.offsetLeft
             + (live.offsetParent?.getBoundingClientRect().x ?? -window.scrollX)
-            + (live.offsetParent?.clientLeft ?? 0)) : 0;
+            + (live.offsetParent?.clientLeft ?? 0) : 0;
+          const parentX = live ? parentAfter - parentLayoutX : 0;
+          const geometry = trace ? {
+            parentBefore, parentAfter, parentLayoutX, sameLive: traceLive === live,
+            bodyOffset: node.offsetLeft, bodyParentIsLive: !!live && node.offsetParent === live,
+            bodyParentTag: node.offsetParent?.tagName ?? null, bodyScroll: node.scrollLeft,
+            bodyTranslate: style.translate, bodyScale: style.scale, bodyRotate: style.rotate,
+            liveOffset: live?.offsetLeft ?? null, liveParentTag: live?.offsetParent?.tagName ?? null,
+            liveParentBorder: live?.offsetParent?.clientLeft ?? null, liveScroll: live?.scrollLeft ?? null,
+            liveTranslate: live ? getComputedStyle(live).translate : null,
+            animations: live ? live.getAnimations().map(a => ({ time: a.currentTime, state: a.playState })) : [],
+          } : undefined;
           const chrome = ['.app-shell', '.primary-app-header', '.primary-bottom-nav'].map(selector => {
             const el = document.querySelector(selector); if (!el) return null;
             const s = getComputedStyle(el), r = el.getBoundingClientRect(), matrix = new DOMMatrixReadOnly(s.transform);
@@ -76,7 +93,7 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
           });
           samples.push({ phase, route, id: id(node), t: performance.now(), opacity: Number(style.opacity), transform: style.transform,
             overlayOpen: Boolean(node.querySelector('.ai-chat-drawer-layer')), visible: node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }), pending: node.hasAttribute('data-initial-layout-pending'),
-            x: rect.x - parentX, screenX: rect.x, parentX, y: rect.y, width: rect.width, chrome,
+            x: rect.x - parentX, screenX: rect.x, parentX, y: rect.y, width: rect.width, chrome, geometry,
             // Root stability does not imply stationary descendants. Keep these
             // observations separate: schedule CRUD/period motion is unchanged.
             descendants: ['month', 'week', 'day'].includes(route) ? [...node.querySelectorAll('[data-motion-key]')].map(child => {
@@ -141,6 +158,16 @@ for (const { width, level } of [{ width: 390, level: 'standard' }, { width: 1280
       for (const dimension of ['x', 'y', 'width']) {
         const values = visible.map(s => s[dimension]);
         const min = Math.min(...values), max = Math.max(...values);
+        if (!(max - min <= 1) && route === 'home' && phase === 'cold-home' && dimension === 'x') {
+          const extrema = [values.indexOf(min), values.indexOf(max)];
+          const indices = [...new Set([0, visible.length - 1, ...extrema.flatMap(i => [i - 1, i, i + 1])])]
+            .filter(i => i >= 0 && i < visible.length).sort((a, b) => a - b);
+          console.log('[route-entry-fade-geometry] ' + JSON.stringify({ width, level, scenario, route, phase, dimension, min, max,
+            frameCount: visible.length, frames: indices.map(i => {
+              const { id, t, x, screenX, parentX, y, width, opacity, transform, visible: shown, pending, chrome, geometry } = visible[i];
+              return { i, id, t, x, screenX, parentX, y, width, opacity, transform, shown, pending, chrome, geometry };
+            }) }));
+        }
         expect(max - min, `${route}/${phase} ${dimension}: min=${min}, max=${max}`).toBeLessThanOrEqual(1);
       }
       const bars = visible.map(s => s.chrome.find(c => c?.selector === '.primary-bottom-nav'));
