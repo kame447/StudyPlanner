@@ -169,3 +169,103 @@ it('keeps a replacement quick-entry session open and admits a pending submission
   expect(close).toHaveBeenCalledOnce(); expect(save).toHaveBeenCalledTimes(2);
   act(() => renderer.unmount());
 });
+
+it.each(['予定', '記録'])('locks only the submitting %s draft until the save resolves', async (kind) => {
+  const gate = deferred();
+  const save = vi.fn(() => gate.promise);
+  const otherSave = vi.fn();
+  const { renderer, onClose } = renderModal({
+    onSavePlan: kind === '予定' ? save : otherSave,
+    onSaveStandaloneActual: kind === '記録' ? save : otherSave,
+  });
+  const root = renderer.root;
+  const button = (label: string) => root.findAllByType('button').find(node => node.props.children === label)!;
+  const input = (type: string) => root.findAllByType('input').find(node => node.props.type === type)!;
+  const edit = (change: (event: unknown) => void, value: string) => change({ target: { value } });
+  act(() => { button(kind).props.onClick(); button('自由').props.onClick(); });
+  act(() => edit(input('number').props.onChange, '45'));
+  const submit = root.findByType('form').props.onSubmit;
+  const changeDate = input('date').props.onChange;
+  const changeStart = input('time').props.onChange;
+  const changeDuration = input('number').props.onChange;
+  const switchKind = button(kind === '予定' ? '記録' : '予定').props.onClick;
+  const choosePreset = button('60分').props.onClick;
+  let pending!: Promise<void>;
+  try {
+    act(() => {
+      pending = submit({ preventDefault: vi.fn() });
+      // Already captured callbacks must not edit the submitted draft before React flushes disabled.
+      edit(changeDate, '2026-08-15');
+      edit(changeStart, '21:00');
+      edit(changeDuration, '75');
+      switchKind();
+      choosePreset();
+      void submit({ preventDefault: vi.fn() });
+    });
+    expect(save).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledWith(expect.objectContaining(kind === '予定'
+      ? { date: '2026-08-14', startTime: '19:00', endTime: '19:45' }
+      : { occurrenceDate: '2026-08-14', actualStartTime: '19:00', actualEndTime: '19:45' }));
+    expect(otherSave).not.toHaveBeenCalled();
+    expect(input('date').props.value).toBe('2026-08-14');
+    expect(input('time').props.value).toBe('19:00');
+    expect(input('number').props.value).toBe('45');
+    expect(button(kind).props['aria-selected']).toBe(true);
+    for (const field of root.findAllByType('input')) expect(field.props.disabled).toBe(true);
+    for (const label of ['予定', '記録', '15分', '30分', '45分', '60分', '90分', '120分', '自由']) {
+      expect(button(label).props.disabled).toBe(true);
+    }
+    expect(button('閉じる').props.disabled).not.toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => { gate.resolve(); await pending; });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => { gate.resolve(); await pending; renderer.unmount(); });
+  }
+});
+
+it('unlocks the same draft after a failed save and retries only when requested', async () => {
+  const gate = deferred();
+  const save = vi.fn<() => Promise<void>>().mockImplementationOnce(() => gate.promise).mockResolvedValue(undefined);
+  const { renderer, onClose } = renderModal({ onSaveStandaloneActual: save });
+  const root = renderer.root;
+  const input = () => root.findAllByType('input').find(node => node.props.type === 'date')!;
+  act(() => input().props.onChange({ target: { value: '2026-08-16' } }));
+  const submit = () => root.findByType('form').props.onSubmit({ preventDefault: vi.fn() });
+  let pending!: Promise<void>;
+  try {
+    act(() => { pending = submit(); });
+    expect(input().props.disabled).toBe(true);
+    await act(async () => { gate.reject(new Error('synthetic save failure')); await pending; });
+    expect(save).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(input().props.disabled).toBe(false);
+    expect(input().props.value).toBe('2026-08-16');
+    expect(JSON.stringify(renderer.toJSON())).toContain('記録を保存できませんでした。');
+    act(() => input().props.onChange({ target: { value: '2026-08-17' } }));
+    expect(save).toHaveBeenCalledOnce();
+    await act(async () => { await submit(); });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenNthCalledWith(1, expect.objectContaining({ occurrenceDate: '2026-08-16' }));
+    expect(save).toHaveBeenNthCalledWith(2, expect.objectContaining({ occurrenceDate: '2026-08-17' }));
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => { gate.resolve(); await pending; renderer.unmount(); });
+  }
+});
+
+it('allows an explicit close during a save without closing again on completion', async () => {
+  const gate = deferred();
+  const save = vi.fn(() => gate.promise);
+  const close = vi.fn(() => renderer.unmount());
+  const { renderer } = renderModal({ onSaveStandaloneActual: save, onClose: close });
+  let pending!: Promise<void>;
+  act(() => { pending = renderer.root.findByType('form').props.onSubmit({ preventDefault: vi.fn() }); });
+  const closeButton = renderer.root.findAllByType('button').find(node => node.props.children === '閉じる')!;
+  expect(closeButton.props.disabled).not.toBe(true);
+  act(() => closeButton.props.onClick());
+  await act(async () => { gate.resolve(); await pending; });
+  expect(close).toHaveBeenCalledOnce();
+  expect(save).toHaveBeenCalledOnce();
+});
