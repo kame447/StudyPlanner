@@ -113,6 +113,42 @@ async function arm(page, from, to, nativeProbeId = null) {
       let recording = true, observed = false;
       const mark = type => { try { if (recording) addEvent({ type }); } catch { /* diagnostic only */ } };
       let restoreIncoming = () => {};
+      let restoreSkip = () => {};
+      const observeScheduleHomeSkip = transition => {
+        try {
+          const descriptor = Object.getOwnPropertyDescriptor(transition, 'skipTransition');
+          if (descriptor && (!('value' in descriptor) || !descriptor.writable)) { mark('diagnostic-skip-setup-unavailable'); return; }
+          const originalSkip = transition.skipTransition;
+          if (typeof originalSkip !== 'function') { mark('diagnostic-skip-setup-unavailable'); return; }
+          const restore = () => {
+            try {
+              if (Object.getOwnPropertyDescriptor(transition, 'skipTransition')?.value !== skipAndObserve) return;
+              if (descriptor) Object.defineProperty(transition, 'skipTransition', descriptor);
+              else delete transition.skipTransition;
+            } catch { mark('diagnostic-skip-restore-unavailable'); }
+          };
+          restoreSkip = restore;
+          function skipAndObserve(...skipArgs) {
+            if (this === transition && recording) {
+              try {
+                const main = document.querySelector('.app-shell:not([hidden]) > main');
+                const home = main?.querySelector('.home-dashboard');
+                addEvent({ type: 'native-skip-call', page: main?.getAttribute('data-primary-page') ?? null,
+                  live: main?.hasAttribute('data-primary-slide-live') ?? false,
+                  homePresent: Boolean(home), homePending: home?.hasAttribute('data-initial-layout-pending') ?? null,
+                  homeInert: home?.hasAttribute('inert') ?? null });
+              } catch { mark('diagnostic-skip-snapshot-unavailable'); }
+            }
+            try { return Reflect.apply(originalSkip, this, skipArgs); }
+            catch (error) { mark('native-skip-threw'); throw error; }
+            finally { if (this === transition) restore(); }
+          }
+          Object.defineProperty(transition, 'skipTransition', descriptor
+            ? { ...descriptor, value: skipAndObserve }
+            : { configurable: true, writable: true, value: skipAndObserve });
+          mark('native-skip-observer-installed');
+        } catch { mark('diagnostic-skip-setup-unavailable'); restoreSkip(); }
+      };
       const observeHomeIncoming = () => {
         try {
           const main = document.querySelector('.app-shell:not([hidden]) > main');
@@ -198,6 +234,7 @@ async function arm(page, from, to, nativeProbeId = null) {
           }
           if (matches) {
             restoreStart();
+            if (from === 'schedule' && to === 'home') observeScheduleHomeSkip(result);
             try {
               for (const key of ['updateCallbackDone', 'ready', 'finished']) {
                 void result[key].then(() => mark(key + '-resolved'), () => mark(key + '-rejected'));
@@ -206,7 +243,7 @@ async function arm(page, from, to, nativeProbeId = null) {
           }
           return result;
         }
-        stopNativeDiagnostics = () => { observed = true; restoreStart(); restoreIncoming(); recording = false; };
+        stopNativeDiagnostics = () => { observed = true; restoreStart(); restoreIncoming(); restoreSkip(); recording = false; };
         if (typeof originalStart === 'function') document.startViewTransition = startAndObserve;
       } catch { mark('diagnostic-setup-unavailable'); stopNativeDiagnostics(); }
     }
