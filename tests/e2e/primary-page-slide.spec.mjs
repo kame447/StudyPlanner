@@ -364,7 +364,14 @@ async function arm(page, from, to, nativeProbeId = null) {
       try { if (button && diagnoseReturn) addEvent({ type: 'nav-click', id: button.dataset.navItem, trusted: event.isTrusted, eventTimeStamp: event.timeStamp }); } catch { /* diagnostic only */ }
     };
     navbar.addEventListener('click', onClick, true);
+    const diagnosticClock = () => {
+      try {
+        const value = performance.now();
+        return Number.isFinite(value) ? value : null;
+      } catch { return null; }
+    };
     function tick(rafTime) {
+      const entry = diagnoseReturn ? diagnosticClock() : null;
       const direction = root.getAttribute('data-primary-page-slide');
       const old = getComputedStyle(root, '::view-transition-old(laplans-primary-page)');
       const live = document.querySelector('main[data-primary-slide-live]');
@@ -379,6 +386,7 @@ async function arm(page, from, to, nativeProbeId = null) {
         header: measure(document.querySelector('.primary-app-header')),
         pendingHomeFit: Boolean(live?.querySelector('.home-dashboard[data-initial-layout-pending]')), opaque: Boolean(document.querySelector('main[data-primary-route-opaque]')) });
       if (diagnoseReturn) {
+        const strictEnd = diagnosticClock();
         // Observational only, after the previous frame fields were recorded.
         try {
           const main = document.querySelector('.app-shell:not([hidden]) > main');
@@ -412,6 +420,13 @@ async function arm(page, from, to, nativeProbeId = null) {
             outgoing: (document.getAnimations?.() ?? []).filter(x => String(x.animationName ?? '').startsWith('laplans-primary-page-out-')).map(anim)
           });
         } catch (error) { state.frames[state.frames.length - 1].diagnostic = { unavailable: error?.name ?? 'UnknownError' }; }
+        finally {
+          const diagEnd = diagnosticClock();
+          try {
+            const diagnostic = state.frames[state.frames.length - 1].diagnostic;
+            if (diagnostic) Object.assign(diagnostic, { entry, strictEnd, diagEnd });
+          } catch { /* diagnostic only */ }
+        }
       }
       if (state.frames.length < 300) raf = requestAnimationFrame(tick);
     }
