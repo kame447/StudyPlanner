@@ -124,3 +124,9 @@ The null-response correction passed a new frozen full at local `dc1fe643` (8225 
 - Final UI main `c32b0e27844453ffa800a6e4c733c009c2864ed5`, tree `e08d3b42cc30d5103d83ffd6b724c3c4bdb830b7`, now contains PRs #631–634. It is merged into this existing branch without changing durable runtime code. The client-runtime README conflict retains all three active-work links; the cross-browser test selection keeps the new UI suites and existing dedicated durable harness. Package manifests, lockfile and production Worker configuration are unchanged by this integration.
 - This new combined source requires one fresh full verification and native CI; prior green evidence is limited to its exact prior tree. The release coordinator owns main integration. This PR remains unmerged and production Durable Object resources, binding/migration and flags remain off/unchanged.
 - Existing live-model test authorization is present. The branch-filtered workflow-dispatch history at 22:30 UTC contained zero runs; the available connector has no dispatch operation. Wait for the already-requested manual run of the existing Completion-Based Evaluation workflow. Do not add a trigger or read/change secrets.
+
+## 2026-12-13 防御強化: 状態確認・キャンセルの別枠制限
+
+基点 `d3d7b47f`。認証済みのターン操作に、新規受付・状態確認・キャンセルごとのストレージ用予算を設け、それぞれを推論呼び出し予算から分離する。受付の分・日次上限は維持し、状態確認とキャンセルは分単位だけにする。新規受付や状態確認の上限に達しても、受理済みターンのキャンセルはキャンセル自身の予算で扱う。通常の約2秒間隔の確認は維持する。状態確認の429は `Retry-After` を待って同じリクエストを確認し、フォーカス復帰でその待機を解除しない。受付の429は従来どおり自動再送しない。
+
+既存の認証・所有者チェック、保存期間、機能フラグ、DO binding、デプロイ設定に変更なし。状態確認1件に既存予算DOへの照会が加わるため、本番でのレイテンシー、共有IPの混雑、Edge側の制限はローカル確認と区別する。

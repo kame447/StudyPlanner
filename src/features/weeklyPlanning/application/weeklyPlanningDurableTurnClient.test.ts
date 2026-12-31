@@ -66,6 +66,26 @@ describe('durable browser turn transport', () => {
     await executeDurableWeeklyTurn(h.receipt, { ports: h.ports });
     expect(h.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'GET']);
   });
+  it('honors the polling retry delay without a visibility wake or another submission', async () => {
+    const h = harness();
+    const wait = vi.fn(h.ports.wait); h.ports.wait = wait;
+    h.fetch.mockResolvedValueOnce(h.response('queued'))
+      .mockResolvedValueOnce(Response.json({}, { status: 429, headers: { 'Retry-After': '20' } }))
+      .mockResolvedValueOnce(h.response('completed'));
+    expect(await executeDurableWeeklyTurn(h.receipt, { ports: h.ports })).toEqual(h.completed);
+    expect(wait.mock.calls).toEqual([[2000], [20_000, false]]);
+    expect(h.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'GET', 'GET']);
+  });
+  it('keeps reconciling the same turn after a transient polling limit, even if POST response was lost', async () => {
+    const h = harness();
+    const wait = vi.fn(h.ports.wait); h.ports.wait = wait;
+    h.fetch.mockRejectedValueOnce(new TypeError('connection closed'))
+      .mockResolvedValueOnce(Response.json({}, { status: 429, headers: { 'Retry-After': 'invalid' } }))
+      .mockResolvedValueOnce(h.response('completed'));
+    expect(await executeDurableWeeklyTurn(h.receipt, { ports: h.ports })).toEqual(h.completed);
+    expect(wait.mock.calls).toEqual([[2000], [3000, false]]);
+    expect(h.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'GET', 'GET']);
+  });
   it('only resends the same identity after status proves the first POST was not accepted', async () => {
     const h = harness(); h.fetch.mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(h.response('queued')).mockResolvedValueOnce(h.response('completed'));
