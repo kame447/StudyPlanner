@@ -410,8 +410,8 @@ export function getCalendarDayTone(dateString: string): CalendarDayTone {
 export type TimeBoundaryRole = 'start' | 'end';
 
 export function minutesFromTime(time: string): number {
-  const [hours, minutes] = time.split(':').map(Number);
-  return hours * 60 + minutes;
+  const parts = time.split(':');
+  return Number(parts[0]) * 60 + Number(parts[1]);
 }
 
 export function parseTimeToMinutes(
