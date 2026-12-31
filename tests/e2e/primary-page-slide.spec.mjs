@@ -440,8 +440,20 @@ async function arm(page, from, to, nativeProbeId = null) {
       }
       return state;
     } };
+    if (diagnoseReturn) {
+      try {
+        const timeOrigin = performance.timeOrigin;
+        const pageBefore = performance.now();
+        const wall = Date.now();
+        const pageAfter = performance.now();
+        if ([timeOrigin, pageBefore, wall, pageAfter].every(Number.isFinite) && pageBefore <= pageAfter) {
+          state.clockAnchor = { kind: 'primary-slide-arm-v1', from, to, nativeProbeId, timeOrigin, pageBefore, wall, pageAfter };
+        }
+      } catch { /* diagnostic only */ }
+    }
     record();
     raf = requestAnimationFrame(tick);
+    return diagnoseReturn ? state.clockAnchor : undefined;
   }, { from, to, observeNative, nativeProbeId });
 }
 
