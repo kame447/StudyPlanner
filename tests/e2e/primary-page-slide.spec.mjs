@@ -114,6 +114,93 @@ async function arm(page, from, to, nativeProbeId = null) {
       const mark = type => { try { if (recording) addEvent({ type }); } catch { /* diagnostic only */ } };
       let restoreIncoming = () => {};
       let restoreSkip = () => {};
+      let restoreReadyTimers = () => {};
+      let firingReadyTimer = null;
+      const observeReadyTimersDuringUpdate = () => {
+        'use strict';
+        // Only timers armed by this native update are candidates; delay alone does not identify the product call.
+        const setDescriptor = Object.getOwnPropertyDescriptor(window, 'setTimeout');
+        const clearDescriptor = Object.getOwnPropertyDescriptor(window, 'clearTimeout');
+        const oldSet = window.setTimeout, oldClear = window.clearTimeout;
+        if ([setDescriptor, clearDescriptor].some(d => d && (!('value' in d) || !d.writable)) ||
+            typeof oldSet !== 'function' || typeof oldClear !== 'function') {
+          mark('diagnostic-ready-timer-unavailable'); return () => {};
+        }
+        const active = new Map(), owned = new Set();
+        let collecting = true, enabled = true, nextId = 0;
+        const noteTimer = (type, timerId, duringFire = false) => {
+          try { if (recording && enabled) addEvent({ type, timerId, duringFire }); } catch { /* diagnostic only */ }
+        };
+        const restoreDescriptor = (name, previous, wrapper) => {
+          if (!owned.has(name)) return;
+          owned.delete(name);
+          try {
+            if (Object.getOwnPropertyDescriptor(window, name)?.value !== wrapper) { mark('diagnostic-ready-timer-ownership-lost'); return; }
+            if (previous) Object.defineProperty(window, name, previous);
+            else delete window[name];
+          } catch { mark('diagnostic-ready-timer-restore-unavailable'); }
+        };
+        const maybeRestoreClear = () => {
+          if (!collecting && active.size === 0) restoreDescriptor('clearTimeout', clearDescriptor, clearAndObserve);
+        };
+        function setAndObserve(...timerArgs) {
+          if (!collecting || !enabled || this !== window || typeof timerArgs[0] !== 'function' || timerArgs[1] !== 75)
+            return Reflect.apply(oldSet, this, timerArgs);
+          if (nextId >= 16) { mark('diagnostic-ready-timer-overflow'); return Reflect.apply(oldSet, this, timerArgs); }
+          const id = ++nextId;
+          const originalCallback = timerArgs[0];
+          let handle;
+          timerArgs[0] = function (...callbackArgs) {
+            if (!enabled) return Reflect.apply(originalCallback, this, callbackArgs);
+            const previous = firingReadyTimer;
+            firingReadyTimer = id;
+            noteTimer('ready-timer-fire', id);
+            try { return Reflect.apply(originalCallback, this, callbackArgs); }
+            finally {
+              firingReadyTimer = previous;
+              if (active.get(handle) === id) active.delete(handle);
+              maybeRestoreClear();
+            }
+          };
+          handle = Reflect.apply(oldSet, this, timerArgs);
+          active.set(handle, id);
+          noteTimer('ready-timer-armed', id);
+          return handle;
+        }
+        function clearAndObserve(...timerArgs) {
+          const id = this === window ? active.get(timerArgs[0]) : undefined;
+          const result = Reflect.apply(oldClear, this, timerArgs);
+          if (id !== undefined) {
+            noteTimer('ready-timer-clear', id, firingReadyTimer === id);
+            active.delete(timerArgs[0]);
+            maybeRestoreClear();
+          }
+          return result;
+        }
+        const finishScope = () => {
+          collecting = false;
+          restoreDescriptor('setTimeout', setDescriptor, setAndObserve);
+          maybeRestoreClear();
+        };
+        const stop = () => {
+          enabled = false; collecting = false; active.clear();
+          restoreDescriptor('setTimeout', setDescriptor, setAndObserve);
+          restoreDescriptor('clearTimeout', clearDescriptor, clearAndObserve);
+        };
+        restoreReadyTimers = stop;
+        try {
+          Object.defineProperty(window, 'clearTimeout', clearDescriptor
+            ? { ...clearDescriptor, value: clearAndObserve }
+            : { configurable: true, writable: true, value: clearAndObserve });
+          owned.add('clearTimeout');
+          Object.defineProperty(window, 'setTimeout', setDescriptor
+            ? { ...setDescriptor, value: setAndObserve }
+            : { configurable: true, writable: true, value: setAndObserve });
+          owned.add('setTimeout');
+          mark('diagnostic-ready-timer-installed');
+          return finishScope;
+        } catch { mark('diagnostic-ready-timer-unavailable'); stop(); return () => {}; }
+      };
       const observeScheduleHomeSkip = transition => {
         try {
           const descriptor = Object.getOwnPropertyDescriptor(transition, 'skipTransition');
@@ -136,7 +223,7 @@ async function arm(page, from, to, nativeProbeId = null) {
                 addEvent({ type: 'native-skip-call', page: main?.getAttribute('data-primary-page') ?? null,
                   live: main?.hasAttribute('data-primary-slide-live') ?? false,
                   homePresent: Boolean(home), homePending: home?.hasAttribute('data-initial-layout-pending') ?? null,
-                  homeInert: home?.hasAttribute('inert') ?? null });
+                  homeInert: home?.hasAttribute('inert') ?? null, readyTimerCallbackId: firingReadyTimer });
               } catch { mark('diagnostic-skip-snapshot-unavailable'); }
             }
             try { return Reflect.apply(originalSkip, this, skipArgs); }
@@ -219,9 +306,15 @@ async function arm(page, from, to, nativeProbeId = null) {
             const originalUpdate = args[0];
             args[0] = function (...updateArgs) {
               mark('native-update-enter');
+              let finishTimerScope = () => {};
+              if (recording && from === 'schedule' && to === 'home') {
+                try { finishTimerScope = observeReadyTimersDuringUpdate(); }
+                catch { mark('diagnostic-ready-timer-unavailable'); restoreReadyTimers(); }
+              }
               let value;
               try { value = Reflect.apply(originalUpdate, this, updateArgs); }
-              catch (error) { mark('native-update-threw'); throw error; }
+              catch (error) { mark('native-update-threw'); restoreReadyTimers(); throw error; }
+              finally { finishTimerScope(); }
               mark(value === undefined ? 'native-update-return-undefined' : 'native-update-return-value');
               return value;
             };
@@ -229,7 +322,7 @@ async function arm(page, from, to, nativeProbeId = null) {
           let result;
           try { result = Reflect.apply(originalStart, this, args); }
           catch (error) {
-            if (matches) { mark('native-call-threw'); restoreStart(); restoreIncoming(); }
+            if (matches) { mark('native-call-threw'); restoreStart(); restoreIncoming(); restoreReadyTimers(); }
             throw error;
           }
           if (matches) {
@@ -243,7 +336,7 @@ async function arm(page, from, to, nativeProbeId = null) {
           }
           return result;
         }
-        stopNativeDiagnostics = () => { observed = true; restoreStart(); restoreIncoming(); restoreSkip(); recording = false; };
+        stopNativeDiagnostics = () => { observed = true; restoreStart(); restoreIncoming(); restoreSkip(); restoreReadyTimers(); recording = false; };
         if (typeof originalStart === 'function') document.startViewTransition = startAndObserve;
       } catch { mark('diagnostic-setup-unavailable'); stopNativeDiagnostics(); }
     }
