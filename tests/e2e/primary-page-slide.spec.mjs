@@ -112,6 +112,56 @@ async function arm(page, from, to, nativeProbeId = null) {
     if (observeNative) {
       let recording = true, observed = false;
       const mark = type => { try { if (recording) addEvent({ type }); } catch { /* diagnostic only */ } };
+      let restoreIncoming = () => {};
+      const observeHomeIncoming = () => {
+        try {
+          const main = document.querySelector('.app-shell:not([hidden]) > main');
+          if (!main) return;
+          const descriptor = Object.getOwnPropertyDescriptor(main, 'animate');
+          if (descriptor && (!('value' in descriptor) || !descriptor.writable)) return;
+          const originalAnimate = main.animate;
+          if (typeof originalAnimate !== 'function') return;
+          let observedIncoming = false;
+          const restore = () => {
+            try {
+              if (Object.getOwnPropertyDescriptor(main, 'animate')?.value !== animateAndObserve) return;
+              if (descriptor) Object.defineProperty(main, 'animate', descriptor);
+              else delete main.animate;
+            } catch { mark('diagnostic-incoming-restore-unavailable'); }
+          };
+          restoreIncoming = restore;
+          function animateAndObserve(...animateArgs) {
+            let matchesIncoming = false;
+            try {
+              const frames = animateArgs[0];
+              matchesIncoming = !observedIncoming && this === main &&
+                root.hasAttribute('data-primary-page-slide') && main.hasAttribute('data-primary-slide-live') &&
+                Array.isArray(frames) && frames.length === 2 &&
+                ['100%', '-100%'].includes(frames[0]?.translate) && frames[1]?.translate === '0px';
+            } catch { /* diagnostic only */ }
+            if (matchesIncoming) { observedIncoming = true; mark('incoming-animate-call'); }
+            let result;
+            try { result = Reflect.apply(originalAnimate, this, animateArgs); }
+            catch (error) {
+              if (matchesIncoming) { mark('incoming-animate-threw'); restore(); }
+              throw error;
+            }
+            if (matchesIncoming) {
+              mark('incoming-animate-return');
+              restore();
+              try {
+                for (const key of ['ready', 'finished']) {
+                  void result[key].then(() => mark('incoming-' + key + '-resolved'), () => mark('incoming-' + key + '-rejected'));
+                }
+              } catch { mark('diagnostic-incoming-capture-unavailable'); }
+            }
+            return result;
+          }
+          Object.defineProperty(main, 'animate', descriptor
+            ? { ...descriptor, value: animateAndObserve }
+            : { configurable: true, writable: true, value: animateAndObserve });
+        } catch { mark('diagnostic-incoming-setup-unavailable'); restoreIncoming(); }
+      };
       try {
         const previousDescriptor = Object.getOwnPropertyDescriptor(document, 'startViewTransition');
         const originalStart = document.startViewTransition;
@@ -129,6 +179,7 @@ async function arm(page, from, to, nativeProbeId = null) {
           if (matches) { observed = true; mark('native-start'); }
           // Home-only observer: bound callback clock, not proof of the timeout.
           if (matches && to === 'home' && typeof args[0] === 'function') {
+            observeHomeIncoming();
             const originalUpdate = args[0];
             args[0] = function (...updateArgs) {
               mark('native-update-enter');
@@ -142,7 +193,7 @@ async function arm(page, from, to, nativeProbeId = null) {
           let result;
           try { result = Reflect.apply(originalStart, this, args); }
           catch (error) {
-            if (matches) { mark('native-call-threw'); restoreStart(); }
+            if (matches) { mark('native-call-threw'); restoreStart(); restoreIncoming(); }
             throw error;
           }
           if (matches) {
@@ -155,7 +206,7 @@ async function arm(page, from, to, nativeProbeId = null) {
           }
           return result;
         }
-        stopNativeDiagnostics = () => { observed = true; restoreStart(); recording = false; };
+        stopNativeDiagnostics = () => { observed = true; restoreStart(); restoreIncoming(); recording = false; };
         if (typeof originalStart === 'function') document.startViewTransition = startAndObserve;
       } catch { mark('diagnostic-setup-unavailable'); stopNativeDiagnostics(); }
     }
