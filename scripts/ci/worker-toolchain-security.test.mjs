@@ -29,7 +29,7 @@ describe('Worker toolchain security and launcher pin contract', () => {
   it('uses the patched transport from the real Miniflare installation', () => {
     const miniflareRequire = createRequire(require.resolve('miniflare'));
     expect(miniflareRequire('undici/package.json').version).toBe('7.30.2');
-    expect(miniflareRequire('ws/package.json').version).toBe('8.23.1');
+    expect(miniflareRequire('ws/package.json').version).toBe('8.23.4');
   });
 
   it('resolves the patched native image dependency from the pinned Miniflare', () => {
