@@ -44,6 +44,7 @@ html:has(.startup-splash) {
 }
 
 .startup-video {
+  position: relative;
   padding: 0;
   border: 0;
   color: inherit;
@@ -55,11 +56,29 @@ html:has(.startup-splash) {
   outline-offset: -6px;
 }
 
+.startup-video__poster,
 .startup-video__media {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
+  pointer-events: none;
+}
+
+.startup-video__poster {
+  position: absolute;
+  inset: 0;
+}
+
+/* Keep native play affordances unpainted during pending/paused autoplay.
+   The original inline video is still mounted and receives the same play attempts. */
+.startup-video__media {
+  position: relative;
+  opacity: 0;
+}
+
+.startup-video__media[data-playback-visible='true'] {
+  opacity: 1;
 }
 
 .startup-video__hint,

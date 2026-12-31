@@ -68,8 +68,8 @@
     "@firebase/firestore@4.15.0": {
       "@grpc/grpc-js": "1.13.6"
     },
-    "miniflare@5.20261119.0-beta": {
-      "ws": "8.23.1"
+    "miniflare@5.20261201.0-beta": {
+      "ws": "8.23.4"
     }
   },
   "engines": {

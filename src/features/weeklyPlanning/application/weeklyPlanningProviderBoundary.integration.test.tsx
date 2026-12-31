@@ -314,6 +314,9 @@ it('consumes real Worker Jev-to-Luna fallback through focused authorization befo
 });
 
 it.each(['preview', 'draft'] as const)('binds the current owner bookshelf through one real acceptance and preserves %s on provider failure', async retained => {
+  // Diagnostic only: preserve the original assertions and rethrow their error.
+  let diagnosticPhase = 'setup';
+  try {
   const userText = '8月17日から23日で金フレ20語を1語2分で計画してください';
   const shelf: StudyMaterial = {
     id: 'gold-phrase', userId: OWNER, name: '金フレ', aliases: ['金フレ'],
@@ -358,14 +361,18 @@ it.each(['preview', 'draft'] as const)('binds the current owner bookshelf throug
   const append = vi.spyOn(traceRepository, 'appendEntries').mockRejectedValueOnce(new Error('material trace append failed'));
   setWeeklyPlanningTraceRepositoryForTests(traceRepository);
   vi.stubEnv('VITE_WEEKLY_PLANNING_TRACE_ENABLED', 'true');
+  diagnosticPhase = 'mount-material';
   await renderMaterial();
+  diagnosticPhase = 'initial-acceptance';
   await act(async () => { expect((await ref.current!.submitTurn(userText)).accepted).toBe(true); });
   expect(calls.map(call => call.schema)).toEqual([
     'weekly_planning_semantic_document_v5', 'weekly_planning_stable_v5_dialogue_response',
   ]);
   expect(semanticCount).toBe(1); expect(JSON.stringify(responseDocument)).toBe(rawProviderResponse);
+  diagnosticPhase = 'initial-result';
   const execution = await spy.mock.results[0].value;
   expect(execution.failure).toBeUndefined(); expect(execution.responseSource).toBe('ai');
+  diagnosticPhase = 'provider-input';
   const pending = spy.mock.calls[0][0].pending;
   const request = calls[0].body;
   for (const message of request.messages) expect(new TextEncoder().encode(message.content).byteLength).toBeLessThanOrEqual(MAX_PROVIDER_MESSAGE_BYTES);
@@ -374,6 +381,7 @@ it.each(['preview', 'draft'] as const)('binds the current owner bookshelf throug
     expect.objectContaining({ materialId: shelf.id, name: shelf.name, remainingUnits: 800 }),
   ]);
   expect(JSON.stringify(providerInput)).not.toContain('foreign-shelf');
+  diagnosticPhase = 'graph';
   const graph = structuredClone(ref.current!.exportConversationSnapshot()!.graph);
   expect(graph.tasks).toHaveLength(1); expect(graph.components).toHaveLength(1);
   expect(graph.workloads).toHaveLength(1); expect(graph.effortEstimates).toHaveLength(1);
@@ -385,27 +393,33 @@ it.each(['preview', 'draft'] as const)('binds the current owner bookshelf throug
   const factIds = graph.factLifecycles.map(fact => fact.factId);
   expect(factIds).not.toContain(shelf.id); expect(factIds).not.toContain('foreign-shelf');
   const roots = [graph.tasks[0].id, graph.components[0].id, graph.workloads[0].id, graph.effortEstimates[0].id];
+  diagnosticPhase = 'preview-candidates';
   const candidates = structuredClone(ref.current!.state.previewCandidates!);
   expect(candidates).toEqual([expect.objectContaining({ title: '金フレ 20語', durationMinutes: 45,
     stableV5Metadata: expect.objectContaining({ sourceFactRefs: roots }) })]);
   expect(measureWeeklyPlanningTraceJsonBytes(candidates[0])).toBeLessThanOrEqual(1_000);
   expect(measureWeeklyPlanningTraceJsonBytes(providerInput.publicStateSummary)).toBeLessThanOrEqual(3_000);
   expect(new TextEncoder().encode(rawProviderResponse).byteLength).toBeLessThanOrEqual(4_000);
+  diagnosticPhase = 'checkpoint';
   expect(checkpoint().graph).toEqual(graph); expect(checkpoint().planningState.previewCandidates).toEqual(candidates);
   expect(save).not.toHaveBeenCalled(); expect(await planRepository.getPlans(OWNER)).toEqual([]);
 
   // The real controller generated this trace. The failed append's actual input
   // is read from persistent outbox storage, not a reconstructed semantic event.
+  diagnosticPhase = 'trace-outbox';
   expect(append).toHaveBeenCalledTimes(1);
   const queued = listWeeklyPlanningTraceOutboxItems({ userId: OWNER, conversationId: pending.conversationId });
   expect(queued).toHaveLength(1); expect(queued[0].input.requestId).toBe(pending.requestId);
   const persistedOutbox = JSON.parse(storage.storage.getItem('studyplanner.weeklyPlanning.trace.outbox.v1')!);
+  diagnosticPhase = 'outbox-equality';
   expect(persistedOutbox.items).toEqual(queued);
+  diagnosticPhase = 'provider-trace-matcher';
   expect(queued[0].input.debugTraceEvents).toContainEqual(expect.objectContaining({
     stage: 'semantic_provider_request', data: expect.objectContaining({
       attempt: 'initial', request: expect.objectContaining({ messages: request.messages }),
     }),
   }));
+  diagnosticPhase = 'canonicalization-matcher';
   expect(queued[0].input.debugTraceEvents).toContainEqual(expect.objectContaining({
     stage: 'semantic_canonicalization_evaluated', data: expect.objectContaining({
       result: { status: 'applied' }, localReferenceResolution: expect.objectContaining({
@@ -413,9 +427,11 @@ it.each(['preview', 'draft'] as const)('binds the current owner bookshelf throug
       }),
     }),
   }));
+  diagnosticPhase = 'trace-reread';
   resetWeeklyPlanningStableV5TraceRuntimeMemoryForTest();
   const reread = listWeeklyPlanningTraceOutboxItems({ userId: OWNER, conversationId: pending.conversationId });
   expect(reread).toEqual(persistedOutbox.items);
+  diagnosticPhase = 'trace-replay';
   await recordWeeklyPlanningStableV5TurnTrace(reread[0].input);
   expect(append).toHaveBeenCalledTimes(2);
   expect(listWeeklyPlanningTraceOutboxItems({ userId: OWNER, conversationId: pending.conversationId })).toEqual([]);
@@ -434,21 +450,26 @@ it.each(['preview', 'draft'] as const)('binds the current owner bookshelf throug
     ] } } },
   };
   for (const [write] of append.mock.calls) {
+    diagnosticPhase = 'local-diagnostic-matcher';
     expect(write.entries).toHaveLength(1); expect(write.entries[0]).toMatchObject(expectedDiagnostic);
     expect(measureWeeklyPlanningTraceJsonBytes(write.entries[0])).toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.clientDocumentTargetBytes);
+    diagnosticPhase = 'server-write';
     const prepared = prepareWeeklyPlanningTraceServerWrite({ session: { ...write.session }, entries: write.entries.map(entry => ({ ...entry })) },
       { token: `wpt_${'b'.repeat(43)}`, epoch: '101' }, {
         sessionId: 'weekly-trace-223e4567-e89b-52d3-a456-426614174000', logicalConversationId: pending.conversationId,
       }, new Date().toISOString());
+    diagnosticPhase = 'server-diagnostic-matcher';
     expect(prepared.entries).toHaveLength(1); expect(prepared.entries[0]).toMatchObject(expectedDiagnostic);
     expect(measureWeeklyPlanningTraceJsonBytes(prepared.entries[0])).toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.maxDocumentBytes);
   }
   // Derive transport-extension probes from the real generated input event.
   // Only future fields are added; these are not additional planning/provider turns.
+  diagnosticPhase = 'extension-fixture';
   const actualInputEvent = reread[0].input.debugTraceEvents!.find(event => event.stage === 'semantic_pipeline_input');
   expect(actualInputEvent).toBeDefined();
   for (const oversized of [false, true]) {
     const requestId = `${pending.requestId}:material-extension:${oversized}`;
+    diagnosticPhase = 'extension-clone-' + (oversized ? 'oversized' : 'normal');
     const data = structuredClone(actualInputEvent!.data) as {
       publicStateSummary: { registeredMaterials: Array<Record<string, unknown>> };
     };
@@ -456,9 +477,11 @@ it.each(['preview', 'draft'] as const)('binds the current owner bookshelf throug
     if (oversized) data.publicStateSummary.registeredMaterials[0].futureOversizedMaterialFields = [
       'HEAD-' + 'あ'.repeat(8000) + '-TAIL', 'HEAD-' + 'あ'.repeat(8000) + '-TAIL',
     ];
+    diagnosticPhase = 'extension-record-' + (oversized ? 'oversized' : 'normal');
     recordWeeklyPlanningStableV5DebugTrace({ requestId, stage: actualInputEvent!.stage, data });
     const [projectedEvent] = takeWeeklyPlanningStableV5DebugTrace(requestId);
     expect(projectedEvent.stage).toBe(actualInputEvent!.stage);
+    diagnosticPhase = 'extension-replay-' + (oversized ? 'oversized' : 'normal');
     await recordWeeklyPlanningStableV5TurnTrace({ ...reread[0].input, requestId,
       debugTraceEvents: reread[0].input.debugTraceEvents!.map(event => event === actualInputEvent
         ? { ...event, data: projectedEvent.data } : event),
@@ -472,66 +495,96 @@ it.each(['preview', 'draft'] as const)('binds the current owner bookshelf throug
     const expected = { ...expectedDiagnostic, requestId,
       aiInterpreter: { ...expectedDiagnostic.aiInterpreter, input: { planningStateSummary: expectedSummary } },
     };
+    diagnosticPhase = 'extension-local-matcher-' + (oversized ? 'oversized' : 'normal');
     expect(write.entries[0]).toMatchObject(expected);
     if (oversized) {
+      diagnosticPhase = 'extension-truncation-matcher-' + (oversized ? 'oversized' : 'normal');
       expect(write.entries[0]).toMatchObject({ diagnostics: { truncation: { applied: true,
         fields: expect.arrayContaining(['aiInterpreter.input.planningStateSummary']) } } });
+      diagnosticPhase = 'extension-json-check-' + (oversized ? 'oversized' : 'normal');
       expect(JSON.stringify(write.entries[0])).not.toContain('あ'.repeat(8000));
     }
     expect(measureWeeklyPlanningTraceJsonBytes(write.entries[0])).toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.clientDocumentTargetBytes);
+    diagnosticPhase = 'extension-server-write-' + (oversized ? 'oversized' : 'normal');
     const prepared = prepareWeeklyPlanningTraceServerWrite({ session: { ...write.session }, entries: write.entries.map(entry => ({ ...entry })) },
       { token: `wpt_${'b'.repeat(43)}`, epoch: '101' }, {
         sessionId: 'weekly-trace-223e4567-e89b-52d3-a456-426614174000', logicalConversationId: pending.conversationId,
       }, new Date().toISOString());
+    diagnosticPhase = 'extension-server-matcher-' + (oversized ? 'oversized' : 'normal');
     expect(prepared.entries).toHaveLength(1); expect(prepared.entries[0]).toMatchObject(expected);
     expect(measureWeeklyPlanningTraceJsonBytes(prepared.entries[0])).toBeLessThanOrEqual(WEEKLY_PLANNING_TRACE_TRANSPORT_LIMITS.maxDocumentBytes);
   }
+  diagnosticPhase = 'extension-complete';
   expect(append).toHaveBeenCalledTimes(4);
   // Deep validated component payloads have the existing collector depth bound;
   // raw provider output + actual canonical diff/roots prove projection instead.
+  diagnosticPhase = 'reload-preview';
   await reloadMaterial();
   expect(ref.current!.state.previewCandidates).toEqual(candidates); expect(checkpoint().graph).toEqual(graph);
+  diagnosticPhase = 'draft-blocks';
   const blocks = createWeeklyDraftBlocksFromPreviewCandidates({ candidates, userId: OWNER, createdAt: new Date().toISOString() });
+  diagnosticPhase = 'draft-create';
   if (retained === 'draft') await act(async () => { ref.current!.createDraftBlocks(blocks); });
+  diagnosticPhase = 'draft-snapshots';
   const previewBefore = structuredClone(ref.current!.state.previewCandidates);
   const draftsBefore = structuredClone(ref.current!.pendingDraftBlocks);
   const intakeBefore = structuredClone(ref.current!.state.intakeState);
+  diagnosticPhase = 'draft-comparison';
   expect(previewBefore).toEqual(retained === 'draft' ? [] : candidates);
   expect(draftsBefore).toEqual(retained === 'draft' ? blocks : []);
+  diagnosticPhase = 'provider-failure-setup';
   mode = 'network'; calls = []; semanticCount = 0;
+  diagnosticPhase = 'provider-failure-submit';
   await act(async () => { expect(await ref.current!.submitTurn(userText)).toEqual({ accepted: true, draftCandidates: [] }); });
+  diagnosticPhase = 'provider-failure-result';
   const failure = await spy.mock.results[1].value;
   expect(failure.failure).toMatchObject({ code: 'stable_v5_provider_failure', diagnostics: { attemptCount: 1, repairAttempted: false } });
   expect(calls.map(call => call.schema)).toEqual(['weekly_planning_semantic_document_v5']);
+  diagnosticPhase = 'provider-failure-preservation';
   expect(ref.current!.state.intakeState).toEqual(intakeBefore);
   expect(ref.current!.exportConversationSnapshot()!.graph).toEqual(graph);
   expect(ref.current!.state.previewCandidates).toEqual(previewBefore); expect(ref.current!.pendingDraftBlocks).toEqual(draftsBefore);
   expect(checkpoint().graph).toEqual(graph); expect(save).not.toHaveBeenCalled();
   expect(await planRepository.getPlans(OWNER)).toEqual([]);
+  diagnosticPhase = 'post-failure-reload';
   await reloadMaterial();
   expect(checkpoint().graph).toEqual(graph);
   expect(ref.current!.state.previewCandidates).toEqual(previewBefore); expect(ref.current!.pendingDraftBlocks).toEqual(draftsBefore);
+  diagnosticPhase = 'create-preview-draft';
   if (retained === 'preview') await act(async () => { ref.current!.createDraftBlocks(blocks); });
   expect(ref.current!.pendingDraftBlocks[0].behaviorMetadata?.sourceFactRefs).toEqual(roots);
   expect(ref.current!.approvalAvailability.kind).toBe('eligible');
+  diagnosticPhase = 'explicit-approval';
   await act(async () => { await ref.current!.approveDraftBlocks(); });
   expect(save).toHaveBeenCalledTimes(1);
+  diagnosticPhase = 'persisted-plan';
   const plans = await createLocalPlannerRepository(storage.storage).getPlans(OWNER);
   expect(plans).toEqual([expect.objectContaining({ userId: OWNER, title: candidates[0].title,
     date: candidates[0].date, startTime: candidates[0].startTime, endTime: candidates[0].endTime,
     sourceType: WEEKLY_PLANNING_PLAN_SOURCE_TYPE })]);
+  diagnosticPhase = 'persisted-approval';
   const operations = loadWeeklyPlanningApprovalOperations(OWNER);
   expect(operations).toEqual([expect.objectContaining({ status: 'completed', conversationId: pending.conversationId,
     items: [expect.objectContaining({ sourceDraftBlockId: blocks[0].id, status: 'saved' })] })]);
   expect(parseWeeklyPlanningPlanSourceId(plans[0].sourceId)).toEqual({ approvalOperationId: operations[0].approvalOperationId, sourceDraftBlockId: blocks[0].id });
+  diagnosticPhase = 'persisted-occurrence';
   expect(JSON.parse(storage.storage.getItem('studyplanner.scheduleEvents.v1')!)).toEqual([
     expect.objectContaining({ id: `plan:${plans[0].id}`, provenance: expect.objectContaining({ sourceId: plans[0].sourceId }) }),
   ]);
+  diagnosticPhase = 'final-reload';
   await reloadMaterial();
   expect(ref.current!.pendingDraftBlocks).toEqual([]); expect(checkpoint().graph).toEqual(graph);
   expect(await createLocalPlannerRepository(storage.storage).getPlans(OWNER)).toEqual(plans);
+  diagnosticPhase = 'idempotent-approval';
   await act(async () => { await ref.current!.approveDraftBlocks(); });
   expect(save).toHaveBeenCalledTimes(1); expect(studyMaterials).toEqual(materialBefore);
+  } catch (error) {
+    try {
+      const frames = error instanceof Error ? (error.stack ?? '').split('\n').filter(line => /^\s*at\s/.test(line)).slice(0, 8) : [];
+      console.error('[ProviderBoundary fixture failure]', { retained, phase: diagnosticPhase, name: error instanceof Error ? error.name : 'unknown', frames });
+    } catch { /* The diagnostic must not replace the original failure. */ }
+    throw error;
+  }
 });
 
 it('versions an explicit material correction through the real app, invalidates stale preview and preserves context through save/reload', async () => {

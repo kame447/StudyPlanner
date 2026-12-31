@@ -19,6 +19,7 @@ export function StartupVideo({ src, poster, canSkip = false, onComplete, childre
   const reportOutcome = useRef(onComplete);
   reportOutcome.current = onComplete;
   const [hasBeenVisible, setHasBeenVisible] = useState(() => !isHidden());
+  const [playingSrc, setPlayingSrc] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const retryPlayback = useRef<(() => void) | null>(null);
   const waitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -58,6 +59,11 @@ export function StartupVideo({ src, poster, canSkip = false, onComplete, childre
     if (progressed()) clearWait();
     allowMediaWait();
   }, [allowMediaWait, clearWait, progressed]);
+  const showPlayback = (playingEvent: boolean) => {
+    const video = videoRef.current;
+    if (watching.current && !outcomeNow.current && !isHidden() && video && !video.paused && !video.ended
+      && (playingEvent || video.currentTime > 0)) setPlayingSrc(src);
+  };
   const skip = useCallback(() => { if (skipAllowed.current) finish('skipped'); }, [finish]);
 
   useEffect(() => { if (initialReducedMotion) reportOutcome.current?.('reduced-motion'); }, [initialReducedMotion]);
@@ -84,6 +90,7 @@ export function StartupVideo({ src, poster, canSkip = false, onComplete, childre
     };
     const onPlaybackFailure = (error: unknown, currentAttempt: number) => {
       if (!active || currentAttempt !== attempt || isHidden() || outcomeNow.current) return;
+      if (video.paused) setPlayingSrc(null);
       if (error && typeof error === 'object' && 'name' in error && error.name === 'NotAllowedError') {
         // Never turn an automatic intro into a manual-play gate. A transient
         // startup denial gets bounded automatic retries; persistent denial uses
@@ -97,6 +104,7 @@ export function StartupVideo({ src, poster, canSkip = false, onComplete, childre
       if (!active || outcomeNow.current || isHidden()) return;
       clearRetry();
       const currentAttempt = ++attempt;
+      if (video.paused) setPlayingSrc(null);
       watching.current = true;
       lastProgress.current = video.currentTime || 0;
       allowMediaWait();
@@ -109,6 +117,7 @@ export function StartupVideo({ src, poster, canSkip = false, onComplete, childre
     const onVisibility = () => {
       if (isHidden()) {
         ++attempt;
+        setPlayingSrc(null);
         clearRetry();
         watching.current = false;
         clearWait();
@@ -138,11 +147,15 @@ export function StartupVideo({ src, poster, canSkip = false, onComplete, childre
     aria-label={canSkip ? '起動アニメーションをスキップ' : '起動アニメーション'}
     style={!canSkip ? { opacity: 1, cursor: 'default' } : undefined}
     onClick={skip} onKeyDown={event => { if (event.key === 'Escape' && skipAllowed.current) { event.preventDefault(); skip(); } }}>
+    <img src={poster} alt="" aria-hidden="true" className="startup-video__poster" />
     <video ref={videoRef} src={src} poster={poster} className="startup-video__media"
+      data-playback-visible={playingSrc === src}
       autoPlay muted playsInline preload="auto" aria-hidden="true" tabIndex={-1}
       onCanPlay={() => { if (videoRef.current?.paused) retryPlayback.current?.(); }}
       onEnded={() => finish('ended')} onError={() => finish('media-error')}
-      onPlaying={observeProgress} onTimeUpdate={observeProgress} onWaiting={allowMediaWait} onStalled={allowMediaWait} onPause={allowMediaWait} />
+      onPlaying={() => { showPlayback(true); observeProgress(); }}
+      onTimeUpdate={() => { showPlayback(false); observeProgress(); }} onWaiting={allowMediaWait} onStalled={allowMediaWait}
+      onPause={() => { setPlayingSrc(null); allowMediaWait(); }} />
     {canSkip ? <span className="startup-video__hint" aria-hidden="true">タップしてスキップ</span> : null}
   </button>;
 }
