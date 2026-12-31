@@ -147,6 +147,71 @@ it('same-render duplicate saves dispatch exactly one standalone creation', async
   expect(renderer!.root.findAllByProps({ role: 'dialog' })).toHaveLength(0);
 });
 
+it('does not accept record edits that cannot be included in a pending save', async () => {
+  await mount(); await click('勉強を開始'); await startAndFinish();
+  const memo = () => renderer!.root.findByProps({ rows: 3 });
+  const end = () => renderer!.root.findAllByType('input').filter(node => node.props.type === 'time')[1];
+  await change({ rows: 3 }, '送信したメモ');
+  const pending = deferred();
+  standalone.mockImplementationOnce(async draft => {
+    await pending.promise;
+    await state.saveStandaloneActual(draft);
+  });
+  const save = button('記録を保存').props.onClick;
+  const changeMemo = memo().props.onChange;
+  try {
+    await act(async () => {
+      save();
+      changeMemo({ target: { value: '送信後のメモ' } });
+      save();
+    });
+    await act(async () => { end().props.onChange({ target: { value: '12:06' } }); });
+    expect(standalone).toHaveBeenCalledOnce();
+    const displayed = { note: memo().props.value, actualEndTime: end().props.value };
+    const fieldsDisabled = [memo().props.disabled, end().props.disabled];
+    expect(button('保存中...').props.disabled).toBe(true);
+    await act(async () => { pending.resolve(); });
+    const saved = await fixture.repository.getActuals('owner');
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ note: '送信したメモ', actualStartTime: '12:00', actualEndTime: '12:05' });
+    expect(renderer!.root.findAllByProps({ role: 'dialog' })).toHaveLength(0);
+    expect(displayed).toEqual({ note: saved[0].note, actualEndTime: saved[0].actualEndTime });
+    expect(fieldsDisabled).toEqual([true, true]);
+  } finally {
+    await act(async () => { pending.resolve(); });
+  }
+});
+
+it('does not replace a pending record with measurement from a Back round trip', async () => {
+  await mount(); await click('勉強を開始'); await startAndFinish();
+  await change({ rows: 3 }, '保存するメモ');
+  const pending = deferred();
+  standalone.mockImplementationOnce(async draft => {
+    await pending.promise;
+    await state.saveStandaloneActual(draft);
+  });
+  try {
+    await click('記録を保存');
+    await back();
+    const controlsDisabled = ['再開', '終了する'].map(label => button(label).props.disabled);
+    // Invoke the handlers as well as checking the buttons, so a queued callback cannot bypass the lock.
+    await click('再開');
+    vi.setSystemTime(new Date('2026-10-07T12:06:00'));
+    await click('終了する');
+    const replacementEnd = renderer!.root.findAllByType('input').filter(node => node.props.type === 'time')[1]?.props.value;
+    await act(async () => { pending.resolve(); });
+    expect(standalone).toHaveBeenCalledOnce();
+    expect(await fixture.repository.getActuals('owner')).toEqual([
+      expect.objectContaining({ note: '保存するメモ', actualStartTime: '12:00', actualEndTime: '12:05' }),
+    ]);
+    expect(renderer!.root.findAllByProps({ role: 'dialog' })).toHaveLength(0);
+    expect(replacementEnd).toBeUndefined();
+    expect(controlsDisabled).toEqual([true, true]);
+  } finally {
+    await act(async () => { pending.resolve(); });
+  }
+});
+
 it('pause/resume keeps the local start date, and returning from record retains edited input', async () => {
   await mount(); await click('勉強を開始'); await click('スタート');
   vi.setSystemTime(new Date('2026-10-07T12:02:00')); await click('一時停止');
@@ -190,15 +255,18 @@ it('busy rejection permits explicit retry and uncertain failure retains the draf
   standalone.mockRejectedValueOnce(new ActualMutationAdmissionError('保存・更新中です'));
   await click('記録を保存');
   expect(button('記録を保存').props.disabled).toBe(false);
+  expect(renderer!.root.findByProps({ rows: 3 }).props.disabled).toBe(false);
+  await change({ rows: 3 }, '拒否後に直したメモ');
   standalone.mockRejectedValueOnce(new Error('ack lost'));
   const retainedSave = button('記録を保存').props.onClick;
   await click('記録を保存');
-  expect(renderer!.root.findByProps({ rows: 3 }).props.value).toBe('失いたくない入力');
+  expect(standalone).toHaveBeenLastCalledWith(expect.objectContaining({ note: '拒否後に直したメモ' }));
+  expect(renderer!.root.findByProps({ rows: 3 }).props.value).toBe('拒否後に直したメモ');
   expect(button('記録を保存').props.disabled).toBe(true);
   await act(async () => { retainedSave(); });
   await click('記録を保存'); await back(); await click('終了する'); await click('記録を保存');
   expect(standalone).toHaveBeenCalledTimes(2);
-  expect(renderer!.root.findByProps({ rows: 3 }).props.value).toBe('失いたくない入力');
+  expect(renderer!.root.findByProps({ rows: 3 }).props.value).toBe('拒否後に直したメモ');
 });
 
 it('owner replacement discards visible old sessions and rejects retained save/launch callbacks', async () => {
