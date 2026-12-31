@@ -89,9 +89,10 @@ for (const width of [390, 1280]) {
     await boot(page, width);
     const video = page.locator('video');
     await expect(video).toHaveCount(1);
-    await expect.poll(() => video.evaluate(node => node.currentTime)).toBeGreaterThan(0);
-    await expect(video).toHaveCSS('opacity', '1');
-    await expect(video).toHaveCSS('pointer-events', 'none');
+    await expect.poll(() => video.evaluate(node => {
+      const style = getComputedStyle(node);
+      return { advancing: node.currentTime > 0, opacity: style.opacity, pointerEvents: style.pointerEvents };
+    })).toEqual({ advancing: true, opacity: '1', pointerEvents: 'none' });
     await expect.poll(() => transfers.requests.length).toBeGreaterThan(0);
     await expect.poll(() => transfers.responses.length).toBeGreaterThan(0);
     const original = await page.locator('.splash-screen:visible').elementHandle();
@@ -101,15 +102,33 @@ for (const width of [390, 1280]) {
       .toEqual({ muted: true, inline: true, controls: false, loop: false, width: 512, height: 910, fit: 'contain' });
     await startPlanner(page);
     await expect(video).toHaveCount(1);
-    await expect(page.getByRole('button', { name: '起動アニメーション', exact: true })).toBeDisabled();
-    await expect(page.locator('.startup-video__hint')).toHaveCount(0);
     await expect(page.locator('.home-main:visible')).toHaveCount(0);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await expect.poll(() => page.evaluate(() => {
+      const buttons = document.querySelectorAll('button.startup-video[aria-label="起動アニメーション"]');
+      return { fits: document.documentElement.scrollWidth <= window.innerWidth,
+        pendingButton: buttons.length === 1 && buttons[0].disabled,
+        hints: document.querySelectorAll('.startup-video__hint').length };
+    })).toEqual({ fits: true, pendingButton: true, hints: 0 });
     expect(await original.evaluate(node => node.isConnected)).toBe(true);
     expect(await page.evaluate(() => ({ body: getComputedStyle(document.body).backgroundColor,
       splash: getComputedStyle(document.querySelector('.startup-splash')).backgroundColor })))
       .toEqual({ body: 'rgb(6, 9, 20)', splash: 'rgb(6, 9, 20)' });
-    await page.evaluate(() => window.__plannerRecoveryRepository.releaseTargetReads());
+    // Capture a trusted click while the same native video is still playing.
+    // A natural end cannot count as a successful touch skip.
+    await page.evaluate(({ original, media, skipName }) => {
+      const target = original.querySelector('button.startup-video');
+      window.__laplansTrustedSkip = null;
+      window.__laplansSkipEnded = false;
+      media.addEventListener('ended', () => { window.__laplansSkipEnded = true; }, { once: true });
+      target.addEventListener('click', event => {
+        window.__laplansTrustedSkip = { trusted: event.isTrusted,
+          ready: !target.disabled && target.getAttribute('aria-label') === skipName,
+          originalConnected: original.isConnected && target.isConnected,
+          sameMedia: media.isConnected && media === document.querySelector('video'),
+          beforeEnd: !media.ended && Number.isFinite(media.duration) && media.currentTime < media.duration };
+      }, { capture: true, once: true });
+      window.__plannerRecoveryRepository.releaseTargetReads();
+    }, { original, media, skipName });
     const button = page.getByRole('button', { name: skipName });
     await expect(button).toBeEnabled();
     await expect(page.locator('.startup-video__hint')).toBeVisible();
@@ -120,6 +139,9 @@ for (const width of [390, 1280]) {
     await expect(page.locator('.home-main')).toBeVisible();
     await expect(page.locator('.splash-screen:visible')).toHaveCount(0);
     await expectUnloaded(media);
+    expect(await page.evaluate(() => ({ click: window.__laplansTrustedSkip, ended: window.__laplansSkipEnded }))).toEqual({
+      click: { trusted: true, ready: true, originalConnected: true, sameMedia: true, beforeEnd: true }, ended: false,
+    });
     // Capture evidence after the real tap: the five-second clip keeps playing
     // while a screenshot is captured and may otherwise remove the skip button.
     await testInfo.attach(`laplans-after-skip-${width}`, { body: await page.screenshot(), contentType: 'image/png' });
