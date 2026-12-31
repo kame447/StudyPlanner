@@ -279,12 +279,23 @@ it.each(['reject', 'throw'])('automatically retries transient playback failure a
   else media.play.mockImplementationOnce(() => { throw denied; });
   await mount();
   const original = video();
+  expect(original.props['data-playback-visible']).toBe(false);
+  expect(renderer!.root.findByType('img').props).toMatchObject({
+    src: '/provided-poster.jpg', 'aria-hidden': 'true', className: 'startup-video__poster',
+  });
   expect(renderer!.root.findAllByProps({ 'aria-label': '起動アニメーションを再生' })).toHaveLength(0);
   expect(media.pause).not.toHaveBeenCalled();
   await act(async () => { await vi.advanceTimersByTimeAsync(250); });
   expect(media.play).toHaveBeenCalledTimes(2);
   expect(video()).toBe(original);
+  expect(video().props['data-playback-visible']).toBe(false);
   expect(onComplete).not.toHaveBeenCalled();
+  Object.assign(media, { paused: false });
+  act(() => video().props.onPlaying());
+  expect(video().props['data-playback-visible']).toBe(true);
+  Object.assign(media, { paused: true });
+  act(() => video().props.onPause());
+  expect(video().props['data-playback-visible']).toBe(false);
   act(() => video().props.onEnded());
   expect(onComplete).toHaveBeenCalledExactlyOnceWith('ended');
 });
